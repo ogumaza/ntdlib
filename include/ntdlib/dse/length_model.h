@@ -136,9 +136,11 @@ private:
 // start's exceptions pass through: xsflib::rip::TryMeasure turns them into nothing. So does a Hang when a track hangs
 // the driver. The player's driver runs a tick of `tick_microseconds`, the tick that the game's settings give
 // (ticks.h): Driver::kTickMicroseconds or Driver::kSlowTickMicroseconds. Any other tick throws std::invalid_argument.
+// The driver holds the voices of `held_voices` (HeldVoicesOf).
 std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, Build build = Build::kLater,
                                                    xsflib::rip::Limit limit = xsflib::rip::Limit::kDefault,
                                                    const StartParameters& song_start = {},
-                                                   int tick_microseconds = Driver::kTickMicroseconds);
+                                                   int tick_microseconds = Driver::kTickMicroseconds,
+                                                   uint16_t held_voices = 0);
 
 } // namespace ntdlib::dse

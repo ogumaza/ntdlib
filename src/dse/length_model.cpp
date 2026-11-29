@@ -195,9 +195,10 @@ int LengthModel::MainTrack() const
 }
 
 std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, Build build, xsflib::rip::Limit limit,
-                                                   const StartParameters& song_start, int tick_microseconds)
+                                                   const StartParameters& song_start, int tick_microseconds,
+                                                   uint16_t held_voices)
 {
-    Player player({.build = build, .tick_microseconds = tick_microseconds});
+    Player player({.build = build, .tick_microseconds = tick_microseconds, .held_voices = held_voices});
     player.LoadBanks(files);
     if (!player.Start(files, song_start))
     {

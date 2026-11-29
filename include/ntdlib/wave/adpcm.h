@@ -159,6 +159,9 @@ struct ImaAdpcmState
 // 88 counts as 88. DecodeImaAdpcm decodes each nibble this way.
 ImaAdpcmState ImaAdpcmNext(ImaAdpcmState state, uint8_t nibble);
 
+// A decoder's step: the state after a nibble.
+using ImaAdpcmStep = ImaAdpcmState (*)(ImaAdpcmState state, uint8_t nibble);
+
 // Decodes up to `samples` samples of the GameCube's 4-bit ADPCM (AFC): 9-byte frames of 16 samples, the high nibble of
 // each byte first. `hist1` and `hist2` are the two samples before the first. A frame that the data cuts short isn't
 // decoded.

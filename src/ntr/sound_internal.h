@@ -71,7 +71,6 @@ constexpr float kOutputScale = 1.0f / (1 << 30);
 
 // SOUNDxCNT's fields.
 constexpr uint32_t kBusy = 1u << 31;
-constexpr uint32_t kHold = 1u << 15;
 
 // SOUNDCNT's fields.
 constexpr uint32_t kMasterEnable = 1u << 15;
@@ -143,16 +142,6 @@ int32_t Factor(uint32_t value)
 
 // The divider's shifts by SOUNDxCNT's bits 8 and 9: 1, 2, 4 and 16.
 constexpr std::array<int, 4> kDivisorShifts = {0, 1, 2, 4};
-
-ChannelFormat FormatOf(uint32_t control)
-{
-    return static_cast<ChannelFormat>((control >> 29) & 3);
-}
-
-uint32_t RepeatOf(uint32_t control)
-{
-    return (control >> 27) & 3;
-}
 
 // The samples that a wave's word holds.
 uint32_t SamplesPerWord(ChannelFormat format)

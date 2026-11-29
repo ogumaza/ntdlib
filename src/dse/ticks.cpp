@@ -2,6 +2,7 @@
 
 #include "ntdlib/dse/ticks.h"
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -99,6 +100,20 @@ GameTick TickOf(std::string_view game_code, std::string_view path)
     }
 
     return tick;
+}
+
+uint16_t HeldVoicesOf(std::string_view game_code)
+{
+    // Ni no Kuni: Shikkoku no Madoushi. The start-up builds the stream player at 651.9 ms (overlay 17's 0x020F5F88).
+    // The player's 0x020F58B4 gives the driver's stream module the voices 10 to 15 (0x02052BC4) and starts the module
+    // (0x02052E1C). The module writes DSE's records of the six voices (0x02077C28 on, 348 bytes each) with the state
+    // 0x3FFFFFFF, and DSE's next tick sets up their channels, silent, and starts them. No code closes the player's
+    // three slots, and the six voices stay held for as long as the game runs.
+    if (game_code.substr(0, 3) == "B2K")
+    {
+        return 0xFC00;
+    }
+    return 0;
 }
 
 } // namespace ntdlib::dse

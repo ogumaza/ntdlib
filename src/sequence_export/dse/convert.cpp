@@ -11,9 +11,11 @@
 // in CC11 (the performer). A zone panned off the centre then plays above full level. Every zone of every SoundFont
 // takes the cut of a zone at full volume panned fully to one side (PanCut), and the SFZ files keep the level. For a
 // mixer that pans linearly (PerformOptions::linear_pans), a zone keeps the pan of its split and plays at its volume,
-// with no cut. For a target that plays no volume LFO (PerformOptions::volume_lfos_as_mean_power), a zone plays at the
-// mean power of the level that its volume LFOs give, and the SoundFont holds no volume LFO. Presets that MIDI channel
-// 10 plays also get a copy in bank 128. Synthesizers look for drums there.
+// with no cut. A zone's velocity modulators give the volume LFO's shift and swing at velocities below 127
+// (AddVelocityModulators). For a target that plays no volume LFO (PerformOptions::volume_lfos_as_mean_power), a split
+// becomes a zone for each range of velocities whose mean power stays within 1 dB (MeanPowerRanges). The SoundFont then
+// holds no volume LFO. A zone can't play above full level, and the mean power stops at the zone's headroom
+// (ZoneHeadroomDb). Presets that MIDI channel 10 plays also get a copy in bank 128. Synthesizers look for drums there.
 
 #include "ntdlib/sequence_export/dse/convert.h"
 
@@ -21,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -69,6 +72,7 @@ struct ZoneTarget
 {
     bool linear_pans = false;
     bool volume_lfos_as_mean_power = false;
+    bool one_velocity_range = false;
 };
 
 // The preset's global zone: seqlib's kGlobalZoneModulators, and the rates and delays of its first pitch LFO and its
@@ -105,25 +109,45 @@ double VolumeLevel(const PresetZone& zone)
     return volume * volume;
 }
 
-// The zone of `tuned` with sample `sample`, `quieter` centibels quieter, for a driver whose ticks take
-// `tick_microseconds`. With `target.linear_pans`, the zone keeps the pan of the split for a mixer that pans linearly.
-// Its level is then the square of its volume alone. With `target.volume_lfos_as_mean_power`, the zone plays at the
-// mean power of its volume LFOs, and holds no volume LFO.
-sf2::Zone RegionZone(const TunedZone& tuned, uint16_t sample, bool loop, double quieter,
+// The velocity modulators onto generator `destination` with `amounts` (VolumeLfoVelocityOf). `concave_base` is the
+// amount of the default modulator that the concave one replaces (section 9.5.1). An amount that rounds to 0 adds
+// nothing.
+void AddVelocityModulators(sf2::Zone& zone, uint16_t destination, const VelocityAmounts& amounts, int concave_base)
+{
+    const auto add = [&](uint16_t source, uint16_t amount_source, double value, int base)
+    {
+        const long amount = std::lround(value);
+        if (amount != 0)
+        {
+            zone.modulators.push_back({source, destination,
+                                       static_cast<int16_t>(std::clamp<long>(base + amount, INT16_MIN, INT16_MAX)),
+                                       amount_source, sf2::kLinear});
+        }
+    };
+    add(sf2::kSrcVelocityLinearNegative, sf2::kNoController, amounts.linear, 0);
+    add(sf2::kSrcVelocityConcaveNegative, sf2::kNoController, amounts.concave, concave_base);
+    add(sf2::kSrcVelocityLinearNegative, sf2::kSrcVelocityConcaveNegative, amounts.linear_concave, 0);
+    add(sf2::kSrcVelocityConcaveNegative, sf2::kSrcVelocityConcaveNegative, amounts.concave_squared, 0);
+}
+
+// The zone of `tuned` with sample `sample`, `lfo_db` louder, for a driver whose ticks take `tick_microseconds`. With
+// `target.linear_pans`, the zone keeps the pan of the split for a mixer that pans linearly. Its level is then the
+// square of its volume alone. Without `target.volume_lfos_as_mean_power`, the zone contains the first volume LFO, and
+// velocity modulators of its shift and swing (VolumeLfoVelocityOf).
+sf2::Zone RegionZone(const TunedZone& tuned, uint16_t sample, bool loop, double lfo_db,
                      const std::vector<LfoShape>& shapes, int tick_microseconds, ZoneTarget target)
 {
     const PresetZone& z = tuned.zone;
     const ZoneTuning& tuning = tuned.tuning;
     const Sf2Envelope e = ConvertEnvelope(z.envelope, tick_microseconds);
-    const double level = target.linear_pans ? VolumeLevel(z) : ZoneLevel(z);
+    const double headroom = ZoneHeadroomDb(z, target.linear_pans);
     const double position = target.linear_pans ? LinearPanPosition(z.pan) : PanPosition(z.pan);
-    const double lfo_db = target.volume_lfos_as_mean_power ? VolumeMeanDb(shapes, z) : VolumeShiftDb(shapes, z);
     sf2::ZoneValues values;
     values.keys = {z.low_key, z.high_key};
     values.velocities = {z.low_velocity, z.high_velocity};
-    values.attenuation =
-        level > 0.0 ? std::clamp<double>(quieter - 200.0 * std::log10(level) - 10.0 * lfo_db, 0.0, sf2::kMaxCentibels)
-                    : double{sf2::kMaxCentibels};
+    values.attenuation = std::isfinite(headroom)
+                             ? std::clamp<double>(10.0 * (headroom - lfo_db), 0.0, sf2::kMaxCentibels)
+                             : double{sf2::kMaxCentibels};
     values.pan = std::clamp(static_cast<int>(std::lround(500.0 * position)), -500, 500);
     values.attack = e.attack;
     values.hold = e.hold;
@@ -143,8 +167,35 @@ sf2::Zone RegionZone(const TunedZone& tuned, uint16_t sample, bool loop, double 
     {
         sf2::AddGenerator(zone, sf2::kModLfoToVolume,
                           std::clamp<int>(sf2::ToAmount(10.0 * VolumeSwingOf(*volume, z).swing), -960, 960));
+        const VolumeLfoVelocity velocity = VolumeLfoVelocityOf(shapes, z);
+        AddVelocityModulators(zone, sf2::kInitialAttenuation, velocity.attenuation, sf2::kDefaultVelocityAttenuation);
+        AddVelocityModulators(zone, sf2::kModLfoToVolume, velocity.swing, 0);
     }
     return zone;
+}
+
+// Adds the zones of `tuned` to `instrument`, as RegionZone makes them. The zone's level includes the shift of its
+// volume LFOs. With `target.volume_lfos_as_mean_power`, it takes a zone for each range of its velocities that plays at
+// one mean power of its volume LFOs (MeanPowerRanges), or one zone with `target.one_velocity_range`.
+void AddTunedZones(sf2::Instrument& instrument, const TunedZone& tuned, uint16_t sample, bool loop,
+                   const std::vector<LfoShape>& shapes, int tick_microseconds, ZoneTarget target)
+{
+    if (!target.volume_lfos_as_mean_power)
+    {
+        instrument.zones.push_back(
+            RegionZone(tuned, sample, loop, VolumeShiftDb(shapes, tuned.zone), shapes, tick_microseconds, target));
+        return;
+    }
+
+    const double headroom = ZoneHeadroomDb(tuned.zone, target.linear_pans);
+    for (const MeanPowerRange& range :
+         MeanPowerRanges(shapes, tuned.zone, headroom, target.one_velocity_range ? 1 : kMostMeanPowerRanges))
+    {
+        TunedZone part = tuned;
+        part.zone.low_velocity = range.low_velocity;
+        part.zone.high_velocity = range.high_velocity;
+        instrument.zones.push_back(RegionZone(part, sample, loop, range.power_mean, shapes, tick_microseconds, target));
+    }
 }
 
 // The samples of a sequence's SoundFont: each wave's sample, added once, on first use.
@@ -194,6 +245,13 @@ double ZoneLevel(const PresetZone& zone)
     return VolumeLevel(zone) * PanGain(zone.pan) / PanGain(64);
 }
 
+double ZoneHeadroomDb(const PresetZone& zone, bool linear_pans)
+{
+    const double level = linear_pans ? VolumeLevel(zone) : ZoneLevel(zone);
+    const double cut = linear_pans ? 0.0 : ntdlib::sequence_export::PanCut();
+    return level > 0.0 ? (cut - 200.0 * std::log10(level)) / 10.0 : std::numeric_limits<double>::infinity();
+}
+
 std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys)
 {
     std::vector<std::pair<uint32_t, uint32_t>> programs;
@@ -222,11 +280,11 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
         ntdlib::sequence_export::WriteMidiFile(c, name, {seqlib::midi::FrameTiming::kFrameStart});
 
     // SoundFont zones can't amplify their samples. Every zone takes the cut of a zone at full volume panned fully to
-    // one side. A zone for a mixer that pans linearly plays at its volume, and takes none.
+    // one side. A zone for a mixer that pans linearly plays at its volume, and takes none (ZoneHeadroomDb).
     BankSet banks(files);
-    const double quieter = options.linear_pans ? 0.0 : ntdlib::sequence_export::PanCut();
     const ZoneTarget target{.linear_pans = options.linear_pans,
-                            .volume_lfos_as_mean_power = options.volume_lfos_as_mean_power};
+                            .volume_lfos_as_mean_power = options.volume_lfos_as_mean_power,
+                            .one_velocity_range = options.one_velocity_range};
 
     sf2::SoundFont sf;
     SoundFontSamples samples(sf);
@@ -252,10 +310,10 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
         {
             if (const auto sample = samples.Get(banks, key.bank, z.wave))
             {
-                for (const TunedZone& tuned : TunedZones(z, sample->rate, &keys))
+                for (const TunedZone& tuned : TunedZones(CentredZone(z, shapes, false), sample->rate, &keys))
                 {
-                    instrument.zones.push_back(RegionZone(tuned, sample->id, sample->loop, quieter, shapes,
-                                                          c.performance.tick_microseconds, target));
+                    AddTunedZones(instrument, tuned, sample->id, sample->loop, shapes, c.performance.tick_microseconds,
+                                  target);
                 }
             }
         }
@@ -276,7 +334,7 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
     banks.SetSfzNames(sfz_bank_names);
     if (!options.linear_pans)
     {
-        c.sfz = BuildSfz(c.performance, midi, banks, name, names, program);
+        c.sfz = BuildSfz(c.performance, midi, banks, name, names, program, c.performance.approximations);
     }
     ntdlib::sequence_export::CollectWarnings(c, midi, warnings, banks.Warnings());
 
@@ -307,9 +365,7 @@ ntdlib::sequence_export::BankConversion ConvertBank(const ntdlib::dse::WaveBank&
     const std::vector<uint32_t> playing = detail::PlayingPrograms(programs, id, plays, c.warnings);
 
     // SoundFont zones can't amplify their samples. Every zone takes the cut of a zone at full volume panned fully to
-    // one side.
-    const double quieter = ntdlib::sequence_export::PanCut();
-
+    // one side (ZoneHeadroomDb).
     const auto part = [&](std::span<const uint32_t> run)
     {
         sf2::SoundFont sf;
@@ -326,10 +382,9 @@ ntdlib::sequence_export::BankConversion ConvertBank(const ntdlib::dse::WaveBank&
             {
                 if (const auto sample = samples.Get(banks, id, z.wave))
                 {
-                    for (const TunedZone& tuned : TunedZones(z, sample->rate))
+                    for (const TunedZone& tuned : TunedZones(CentredZone(z, shapes, false), sample->rate))
                     {
-                        instrument.zones.push_back(
-                            RegionZone(tuned, sample->id, sample->loop, quieter, shapes, tick_microseconds, {}));
+                        AddTunedZones(instrument, tuned, sample->id, sample->loop, shapes, tick_microseconds, {});
                     }
                 }
             }
@@ -340,7 +395,7 @@ ntdlib::sequence_export::BankConversion ConvertBank(const ntdlib::dse::WaveBank&
     };
     sf2::SoundFont whole = part(playing);
     c.sound_fonts = ntdlib::sequence_export::BankSoundFonts(whole, playing, part, name, program);
-    c.sfz = BuildBankSfz(playing, banks, id, tick_microseconds, name, program, build);
+    c.sfz = BuildBankSfz(playing, banks, id, tick_microseconds, name, program, build, c.warnings);
     c.warnings.insert(c.warnings.end(), banks.Warnings().begin(), banks.Warnings().end());
 
     return c;

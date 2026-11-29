@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "seqlib/midi/performance.h"
+#include "xsflib/known_bugs.h"
 
 #include "ntdlib/sequence_export/envelope.h"
 #include "ntdlib/sequence_export/filter.h"
@@ -344,6 +345,11 @@ struct PerformOptions
     // Whether the game keeps a delay on aux bus A (sar::ArchiveRules::bus_a_delay). CC91 stands in for one kind of
     // effect. Where a reverb on bus B or C takes CC91, the send on bus A then leaves it.
     bool bus_a_delay = false;
+
+    // How the conversion plays the known bugs of the driver (xsflib/known_bugs.h), from --fix-driver-bugs. By default
+    // it plays them as the game does. kFix plays their fixes. The conversion resolves the setting as a run in the
+    // console's mode: KnownBugs(known_bugs, false).
+    xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
 };
 
 } // namespace ntdlib::sequence_export

@@ -3,6 +3,7 @@
 // The DMAs, the IPC's FIFO and the maths unit (the divider and the square root) of the DS machine.
 
 #include "machine_internal.h"
+#include "ntdlib/ntr/divider.h"
 
 namespace ntdlib::ntr
 {
@@ -142,38 +143,13 @@ void Machine::WriteFifoControl(uint16_t value)
 void Machine::Divide()
 {
     // DIVCNT's mode: 32 bits by 32 (0), 64 by 32 (1 and 3) or 64 by 64 (2).
+    // The flag in bit 14 looks at all 64 bits of the denominator.
     const uint16_t control = Stored(kDivControl);
     const auto numerator64 = static_cast<int64_t>(xsflib::LoadLe64(&io_[kDivNumerator]));
     const auto denominator64 = static_cast<int64_t>(xsflib::LoadLe64(&io_[kDivDenominator]));
-    const uint32_t mode = control & 3;
-    const int64_t numerator = mode == 0 ? static_cast<int32_t>(numerator64) : numerator64;
-    const int64_t denominator = mode == 2 ? denominator64 : static_cast<int32_t>(denominator64);
-
-    // A denominator of 0 gives the numerator as the remainder and -1 or 1 as the result, with the high word of the
-    // result inverted in mode 0. The flag in bit 14 looks at all 64 bits of the denominator.
-    int64_t result = 0;
-    int64_t remainder = 0;
-    if (denominator == 0)
-    {
-        remainder = numerator;
-        result = numerator >= 0 ? -1 : 1;
-        if (mode == 0)
-        {
-            result = static_cast<int64_t>(static_cast<uint64_t>(result) ^ 0xFFFFFFFF00000000);
-        }
-    }
-    else if (numerator == std::numeric_limits<int64_t>::min() && denominator == -1)
-    {
-        result = numerator;
-    }
-    else
-    {
-        result = numerator / denominator;
-        remainder = numerator % denominator;
-    }
-
-    xsflib::StoreLe64(&io_[kDivResult], static_cast<uint64_t>(result));
-    xsflib::StoreLe64(&io_[kDivRemainder], static_cast<uint64_t>(remainder));
+    const DivisionResult d = ntr::Divide(numerator64, denominator64, control & 3);
+    xsflib::StoreLe64(&io_[kDivResult], static_cast<uint64_t>(d.result));
+    xsflib::StoreLe64(&io_[kDivRemainder], static_cast<uint64_t>(d.remainder));
     const uint16_t flags = static_cast<uint16_t>((control & 3) | (denominator64 == 0 ? 1u << 14 : 0u));
     xsflib::StoreLe16(&io_[kDivControl], flags);
 }

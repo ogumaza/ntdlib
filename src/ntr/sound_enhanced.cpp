@@ -19,7 +19,7 @@ void SoundUnit::StartVoice(int index)
     fresh.run_gains = std::move(voice.run_gains);
     voice = std::move(fresh);
 
-    const ChannelFormat format = FormatOf(Control(index));
+    const ChannelFormat format = ControlOf(index).format;
     voice.psg = format == ChannelFormat::kPsg;
     voice.sounding = !voice.psg;
     voice.fresh = true;
@@ -45,7 +45,7 @@ void SoundUnit::StopVoice(int index, uint64_t at, uint64_t now)
     voice.stopped = true;
     voice.stopped_at = at;
     voice.end = std::min(voice.end, static_cast<int64_t>(std::floor(voice.place)) + 1);
-    voice.holds = (Control(index) & kHold) != 0;
+    voice.holds = ControlOf(index).hold;
     voice.held = channels_[static_cast<std::size_t>(index)].sample;
     for (int64_t sample = std::max(voice.end, voice.first); sample < voice.decoded; sample++)
     {
@@ -59,7 +59,7 @@ void SoundUnit::StepLevel(int index, uint64_t tick)
     EnhancedState& enhanced = *enhanced_;
     Voice& voice = enhanced.voices[static_cast<std::size_t>(index)];
     const Channel& channel = channels_[static_cast<std::size_t>(index)];
-    const bool held = !channel.playing && !channel.busy && (Control(index) & kHold) != 0;
+    const bool held = !channel.playing && !channel.busy && ControlOf(index).hold;
     const float level = voice.psg && (channel.playing || held) ? static_cast<float>(channel.sample) : 0.0f;
     if (level == voice.level)
     {
@@ -181,32 +181,30 @@ float SoundUnit::DecodeNext(int index)
         return voice.holds ? voice.held : 0.0f;
     }
 
-    const uint32_t control = Control(index);
-    const ChannelFormat format = FormatOf(control);
+    const ChannelControl settings = ControlOf(index);
     const uint32_t loop_words = ChannelWord(index, 0x8) >> 16;
     const uint32_t words = loop_words + ChannelWord(index, 0xC);
-    if (format == ChannelFormat::kPsg || words < kMinimumWords)
+    if (settings.format == ChannelFormat::kPsg || words < kMinimumWords)
     {
         return 0.0f;
     }
 
-    const uint32_t end = SamplesIn(format, words);
-    const uint32_t loop_start = SamplesIn(format, loop_words);
-    const uint32_t repeat = RepeatOf(control);
+    const uint32_t end = SamplesIn(settings.format, words);
+    const uint32_t loop_start = SamplesIn(settings.format, loop_words);
     uint32_t at = voice.wave_sample;
-    if (at >= end && repeat == 1)
+    if (at >= end && settings.repeat == ChannelRepeat::kLoop)
     {
         at = loop_start;
         voice.adpcm = voice.loop_adpcm;
     }
-    else if (at >= end && repeat == 2)
+    else if (at >= end && settings.repeat == ChannelRepeat::kOneShot)
     {
-        return (control & kHold) ? voice.last : 0.0f;
+        return settings.hold ? voice.last : 0.0f;
     }
 
     const uint32_t address = ChannelWord(index, 0x4);
     float value = 0.0f;
-    switch (format)
+    switch (settings.format)
     {
     case ChannelFormat::kPcm8:
         value = static_cast<float>(static_cast<int8_t>(Byte(address + at))) * 256.0f;
@@ -242,10 +240,10 @@ float SoundUnit::DecodeNext(int index)
 std::array<float, 2> SoundUnit::Gains(int index) const
 {
     // The volume, the divider and the pan of Sides, on the scale of the mixer's 16.8 bits.
-    const uint32_t control = Control(index);
+    const ChannelControl settings = ControlOf(index);
     const float scale =
-        static_cast<float>(Factor(control & 0x7F)) / static_cast<float>(64 << kDivisorShifts[(control >> 8) & 3]);
-    const int32_t pan = Factor((control >> 16) & 0x7F);
+        static_cast<float>(Factor(settings.volume)) / static_cast<float>(64 << kDivisorShifts[settings.divider]);
+    const int32_t pan = Factor(settings.pan);
     return {scale * static_cast<float>(128 - pan), scale * static_cast<float>(pan)};
 }
 

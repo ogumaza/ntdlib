@@ -115,7 +115,9 @@ public:
 
     // Runs the machine until the clock reaches `until` or the ARM9 reaches its stop address (arm::Cpu's
     // SetStopAddress), and appends the sound unit's output samples to `out`. Returns whether the ARM9 reached the stop
-    // address. Throws std::runtime_error when a CPU stops on a fault, or on an SWI that the BIOS doesn't model.
+    // address. Throws std::runtime_error when a CPU stops on a fault, or on an SWI that the BIOS doesn't model. A burst
+    // of the ARM9 (a slice, a poll or a WaitByLoop) passes its whole time, past `until`. Run stops at `until` exactly
+    // only with the ARM9 halted.
     bool Run(uint64_t until, std::vector<SoundOutput>& out);
 
     // Calls the ARM9's function at `address` with `args` in the registers and on the stack, like arm::Cpu's Call. The

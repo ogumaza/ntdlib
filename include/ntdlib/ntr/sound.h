@@ -108,6 +108,40 @@ enum class ChannelFormat
     kPsg, // a rectangular wave on channels 8 to 13, noise on channels 14 and 15, and silence on the others
 };
 
+// The channels' repeat modes, by bits 27 and 28 of SOUNDxCNT.
+enum class ChannelRepeat
+{
+    kManual,     // the wave plays on past its end
+    kLoop,       // the wave returns to its loop's start after its end
+    kOneShot,    // the channel stops at the wave's end
+    kProhibited, // GBATEK's name. The unit plays it as kManual
+};
+
+// A channel's settings in its SOUNDxCNT, decoded.
+struct ChannelControl
+{
+    friend bool operator==(const ChannelControl&, const ChannelControl&) = default;
+
+    uint32_t volume = 0;  // bits 0 to 6
+    uint32_t divider = 0; // bits 8 and 9: the code of the divider, 0 to 3 for 1, 2, 4 and 16
+    bool hold = false;    // bit 15: the channel keeps its last sample after it stops
+    uint32_t pan = 0;     // bits 16 to 22: 0 on the left, 64 at the centre, 127 on the right
+    uint32_t duty = 0;    // bits 24 to 26: a rectangular wave's duty, high for duty + 1 of 8 samples, 7 for low only
+    ChannelRepeat repeat = ChannelRepeat::kManual;
+    ChannelFormat format = ChannelFormat::kPcm8;
+};
+
+constexpr ChannelControl DecodeChannelControl(uint32_t control)
+{
+    return {.volume = control & 0x7F,
+            .divider = (control >> 8) & 3,
+            .hold = (control & (1u << 15)) != 0,
+            .pan = (control >> 16) & 0x7F,
+            .duty = (control >> 24) & 7,
+            .repeat = static_cast<ChannelRepeat>((control >> 27) & 3),
+            .format = static_cast<ChannelFormat>((control >> 29) & 3)};
+}
+
 // The DS's IMA-ADPCM decoder's state after the nibble `nibble` (0 to 15) from `state`. The DS clamps a step down to
 // -0x7FFF and a step up to 0x7FFF. A sample of -0x8000 from a block's first word therefore stays until a step moves
 // it. An index past 88 steps by 0, and the next index comes from it clamped to 0 to 88.
@@ -205,6 +239,10 @@ public:
     // Whether channel `channel` plays: bit 31 of its SOUNDxCNT.
     bool Busy(int channel) const;
 
+    // The settings of channel `channel`, a grown channel included: its SOUNDxCNT decoded. The mixer plays the channel
+    // at these settings.
+    ChannelControl ControlOf(int channel) const;
+
     // Whether a capture runs: bit 7 of SNDCAP0CNT or SNDCAP1CNT. The SDK's reverb and output effect run both.
     bool CapturesRun() const;
 
@@ -213,11 +251,13 @@ public:
 
     // Where a channel plays, for a length analysis: whether it's busy, whether what it plays repeats, and the place it
     // has reached. A wave's place is its sample, and the wave repeats when it loops. A rectangular wave repeats every 8
-    // steps, and noise every 32,767. Their places count the steps of the cycle.
+    // steps, and noise every 32,767. Their places count the steps of the cycle. A channel that has started waits a few
+    // overflows of its timer before its first sample, and its place is 0 meanwhile: `started` tells the two apart.
     struct ChannelPlace
     {
         bool playing = false;
         bool loops = false;
+        bool started = true; // false while the channel waits for its first sample after its start
         uint32_t position = 0;
     };
 

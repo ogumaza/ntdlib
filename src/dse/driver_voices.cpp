@@ -207,6 +207,12 @@ Voice* Driver::State::TakeVoice(Channel& channel, const std::array<uint8_t, 8>& 
     int pick = high + 1;
     for (int i = low; i <= high; i++)
     {
+        // A held voice's state, 0x3FFFFFFF in the game's records, is above every threshold.
+        if (held_mask & VoiceAt(i).bit)
+        {
+            continue;
+        }
+
         const uint32_t state = VoiceAt(i).state;
         if (threshold > state)
         {

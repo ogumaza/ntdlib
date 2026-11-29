@@ -363,6 +363,43 @@ void TestVoicesOption()
     XSFLIB_CHECK(error("all") == "--voices requires a number or off, not all");
 }
 
+// --fix-driver-bugs sets the known bugs to their fixes, for options with a member known_bugs. By default the bugs
+// follow the mode, which a conversion resolves as the console's: every bug plays. Options without the member take the
+// option and change nothing, so that every program that parses its command line a second time accepts it.
+void TestFixDriverBugs()
+{
+    struct NoKnownBugs
+    {
+        int loops = 1;
+        uint32_t seed = 0;
+    };
+
+    const Options<PerformOptions> fixed = ParseOptions<PerformOptions>({"fake", "--fix-driver-bugs", "a.bin"}, {});
+    const Options<PerformOptions> plain = ParseOptions<PerformOptions>({"fake", "a.bin"}, {});
+    const Options<NoKnownBugs> other = ParseOptions<NoKnownBugs>({"fake", "--fix-driver-bugs", "a.bin"}, {});
+
+    XSFLIB_CHECK(fixed.perform.known_bugs == xsflib::KnownBugSetting::kFix);
+    XSFLIB_CHECK(fixed.archives == std::vector<std::string>{"a.bin"});
+    XSFLIB_CHECK(plain.perform.known_bugs == xsflib::KnownBugSetting::kFollowMode);
+    XSFLIB_CHECK(xsflib::KnownBugs(plain.perform.known_bugs, false) == xsflib::KnownBugs());
+    XSFLIB_CHECK(other.archives == std::vector<std::string>{"a.bin"} && other.perform.loops == 1);
+}
+
+// A performance lists each fixed bug once, in the order first played.
+void TestFixedBugs()
+{
+    constexpr xsflib::KnownBug kWrap{.id = "xyz-wrap", .console = "XYZ", .driver = "XYZ", .description = "A wrap."};
+    constexpr xsflib::KnownBug kClick{.id = "xyz-click", .console = "XYZ", .driver = "XYZ", .description = "A click."};
+    Performance performance;
+
+    performance.AddFixedBug(kWrap);
+    performance.AddFixedBug(kClick);
+    performance.AddFixedBug(kWrap);
+
+    XSFLIB_CHECK(performance.fixed_bugs.size() == 2);
+    XSFLIB_CHECK(performance.fixed_bugs[0].id == "xyz-wrap" && performance.fixed_bugs[1].id == "xyz-click");
+}
+
 void TestArchiveOptions()
 {
     // --voices is an option only where the console has a voice count. The program's options still follow.
@@ -736,6 +773,8 @@ void TestUsage()
                     "  --only REGEX   convert matching sequence names (for example --only BGM)\n"
                     "  --loops N") != std::string::npos,
           "the --output and --only lines for archives, before --loops");
+    Check(text.find(std::string(kLoopsHelp) + std::string(kFixDriverBugsHelp) + "  --seed N") != std::string::npos,
+          "the --fix-driver-bugs lines after --loops");
     Check(text.find("  --seed N       initial game PRNG state (default 0x12345678)\n") != std::string::npos,
           "the --seed line's default wording");
     Check(text.find("repeat for more variables\n  --list") != std::string::npos, "no extra options");
@@ -783,6 +822,8 @@ int main()
     TestGroupFilesOfThe3ds();
     TestOptions();
     TestVoicesOption();
+    TestFixDriverBugs();
+    TestFixedBugs();
     TestArchiveOptions();
     TestSwitchHasNoVoices();
     TestBatch();

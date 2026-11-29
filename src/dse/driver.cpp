@@ -273,7 +273,8 @@ void Driver::State::CheckEndedChannels(uint16_t channel_status)
     for (int i = 0; i < voice_count; i++)
     {
         Voice& voice = VoiceAt(i);
-        if (static_cast<int8_t>(voice.envelope.active) == 1)
+        const bool checked = (held_mask & voice.bit) == 0; // the game's record of a held voice is active, and plays
+        if (checked && static_cast<int8_t>(voice.envelope.active) == 1)
         {
             if (!(status & 1))
             {
@@ -281,7 +282,7 @@ void Driver::State::CheckEndedChannels(uint16_t channel_status)
                 voice.state &= ~uint32_t{0xFFFF};
             }
         }
-        else if (status & 1)
+        else if (checked && (status & 1))
         {
             MarkStopped(voice);
         }
@@ -425,6 +426,11 @@ Driver& Driver::operator=(const Driver& other)
         state_ = std::move(copy);
     }
     return *this;
+}
+
+void Driver::HoldVoices(uint16_t voices)
+{
+    state_->held_mask = voices;
 }
 
 std::optional<uint16_t> Driver::AddBank(const WaveBank& bank, uint32_t samples)

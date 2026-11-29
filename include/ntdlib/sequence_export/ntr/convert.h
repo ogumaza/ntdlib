@@ -24,6 +24,7 @@
 #include "ntdlib/ntr/archive_player.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/sdat/formats.h"
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/convert.h"
 #include "ntdlib/sequence_export/ntr/instruments.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
@@ -32,15 +33,8 @@ namespace ntdlib::sequence_export::ntr
 {
 
 // The files of a converted sequence, its performance, and its statistics for the conversion's report.
-struct Conversion
+struct Conversion : ntdlib::sequence_export::ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    seqlib::sfz::Instruments sfz;
-    std::size_t samples = 0; // SoundFont samples
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Plays `sequence` of `archive` and builds its files. `name` is the sequence's name in the files, and `program` the

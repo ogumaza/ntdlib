@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -18,10 +19,28 @@
 #include "seqlib/midi/performance_writer.h"
 #include "seqlib/sf2/soundfont.h"
 #include "seqlib/sf2/writer.h"
+#include "seqlib/sfz/track_file.h"
 #include "xsflib/binary.h"
 
 namespace ntdlib::sequence_export
 {
+
+// A program's Conversion with a performance of type `P`, a PerformanceBase with the program's presets. A conversion
+// that writes its levels by the linear law of a LevelLaw gives `track_levels`: the highest level of each track of the
+// MIDI file, by the track's place in the file (TrackLevels). A level above 1 is louder than one channel of the mixer
+// plays. The other conversions leave it empty.
+template <typename P>
+struct ConversionOf
+{
+    P performance;
+    std::vector<uint8_t> midi;
+    std::vector<uint8_t> sf2;
+    seqlib::sfz::Instruments sfz;
+    std::size_t samples = 0; // SoundFont samples
+    int channels = 0;        // MIDI channels used
+    std::vector<std::string> warnings;
+    std::vector<double> track_levels;
+};
 
 // Writes the MIDI file of `c.performance`, titled `title`, with `options`, and notes how many channels it uses. Counts
 // the notes that the writer cut short among the performance's approximations. Returns the writer's report.

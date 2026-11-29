@@ -40,6 +40,7 @@
 #include "ntdlib/sequence_export/dse/convert.h"
 #include "ntdlib/sequence_export/dse/sequence_input.h"
 #include "ntdlib/sequence_export/frame.h"
+#include "ntdlib/sequence_export/krawall/ntr.h"
 #include "ntdlib/sequence_export/ntr/convert.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
 #include "ntdlib/sequence_export/spd/convert.h"
@@ -53,6 +54,7 @@ namespace ntdlib::sequence_export::ntr
 namespace dse = ntdlib::sequence_export::dse;
 namespace ums = ntdlib::sequence_export::universomo;
 namespace sps = ntdlib::sequence_export::spd;
+namespace krs = ntdlib::sequence_export::krawall;
 namespace fs = std::filesystem;
 
 namespace
@@ -82,6 +84,34 @@ std::string FolderName(const std::string& path, std::size_t number)
     }
 
     return seqlib::SafeFileName(name);
+}
+
+// Returns `base`, or `base` with "_2", "_3" and so on where `folders` contains it already, without regard to case, and
+// adds the name to `folders`.
+std::string UniqueFolder(const std::string& base, std::set<std::string>& folders)
+{
+    std::string folder = base;
+    for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
+    {
+        folder = base + "_" + std::to_string(n);
+    }
+
+    return folder;
+}
+
+// Makes the output folder `folder` in `out_dir` for the `count` sequences of the input that `label` names, and reports
+// it unless `quiet`. Returns the folder's path.
+fs::path MakeOutputFolder(const fs::path& out_dir, const std::string& folder, const std::string& label,
+                          std::size_t count, bool quiet)
+{
+    const fs::path path = out_dir / PathFromUtf8(folder);
+    fs::create_directories(path);
+    if (!quiet)
+    {
+        std::printf("%s: %zu sequences -> %s\n", label.c_str(), count, Utf8(path).c_str());
+    }
+
+    return path;
 }
 
 // The sequences of `input` whose labels or names match `only`.
@@ -141,12 +171,15 @@ std::string UsageText(const ArchiveConverter& archive_converter)
     text += "universomo, each named after its file: au81.\n";
     text += "The sounds of Nintendo SPD's driver (sounddata.bin, as in Super Princess Peach)\n";
     text += "go in the folder spd, each named after its block and its sound: 01_000.\n";
+    text += "The music files of Krawall on the DS (.mus, as in M&M's Break 'Em) go in the\n";
+    text += "folder krawall, each named after its file: 1_Menu. They get no SFZ files.\n";
     text += "You can also drop inputs onto " + c.program + ".exe on Windows or " + app + ".app on\n";
     text += "macOS.\n";
     text += "\n";
     text += "options:\n";
     text += OutputOnlyHelp("input", "BGM");
     text += kLoopsHelp;
+    text += kFixDriverBugsHelp;
     text += "  --seed N       the driver's initial random state (default 0x12345678)\n";
     text += "  --var N=V      set variable N (0-15 player, 16-31 global) to V before each\n";
     text += "                 sequence starts; repeat for more variables\n";
@@ -320,14 +353,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         const std::string file_path = file.path.empty() ? "file " + std::to_string(file.id) : file.path;
         for (std::size_t i = 0; i < archives.size(); i++)
         {
-            std::string folder = FolderName(file_path, i);
-            for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
-            {
-                folder = FolderName(file_path, i) + "_" + std::to_string(n);
-            }
-
             Found item{name + "/" + file_path,
-                       folder,
+                       UniqueFolder(FolderName(file_path, i), folders),
                        {bytes, std::move(archives[i]), build, {}, {}, rom->Header().game_code, file.path, i},
                        {}};
             item.input.sequences = ntdlib::ntr::Sequences(item.input.archive);
@@ -436,14 +463,9 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             const std::string dse_path =
                 dse_inputs[i].folder.empty() ? "dse" : dse_inputs[i].folder.substr(0, dse_inputs[i].folder.size() - 1);
             const std::string base = seqlib::SafeFileName(ntdlib::detail::FileNameOf(dse_path));
-            std::string folder = base;
-            for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
-            {
-                folder = base + "_" + std::to_string(n);
-            }
             found_dse.push_back(
                 {.label = name + "/" + dse_path,
-                 .folder = folder,
+                 .folder = UniqueFolder(base, folders),
                  .tick_microseconds = tick.tick_microseconds.value_or(ntdlib::dse::Driver::kTickMicroseconds)});
         }
 
@@ -499,14 +521,9 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
     std::vector<FoundGroup> found_ums;
     for (const ums::SongSet& set : ums_sets)
     {
-        std::string folder = "universomo";
-        for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
-        {
-            folder = "universomo_" + std::to_string(n);
-        }
-
-        FoundGroup group{
-            name + "/" + (set.folder.empty() ? "universomo" : set.folder.substr(0, set.folder.size() - 1)), folder, {}};
+        FoundGroup group{name + "/" + (set.folder.empty() ? "universomo" : set.folder.substr(0, set.folder.size() - 1)),
+                         UniqueFolder("universomo", folders),
+                         {}};
         for (std::size_t i = 0; i < set.songs.size(); i++)
         {
             if (std::regex_search(set.songs[i].name, only))
@@ -541,13 +558,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
     std::vector<std::vector<std::string>> spd_notes;
     for (const sps::SongSet& set : spd_sets)
     {
-        std::string folder = "spd";
-        for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
-        {
-            folder = "spd_" + std::to_string(n);
-        }
-
-        FoundGroup group{name + "/" + set.info.path, folder, {}};
+        FoundGroup group{name + "/" + set.info.path, UniqueFolder("spd", folders), {}};
         std::vector<SpdFile> files;
         std::vector<std::string> notes;
         for (std::size_t i = 0; i < set.info.songs.size(); i++)
@@ -599,6 +610,37 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         }
     }
 
+    // Krawall's music files, with an output folder. Each is named after its file.
+    std::vector<std::string> krawall_warnings;
+    const std::optional<krs::NtrPieces> krawall = krs::FindNtrPieces(*rom, krawall_warnings);
+    std::vector<FoundGroup> found_krawall;
+    if (krawall && !krawall->files.empty())
+    {
+        FoundGroup group{
+            name + "/" + ntdlib::detail::FolderOf(krawall->files.front().path), UniqueFolder("krawall", folders), {}};
+        if (group.label.ends_with('/'))
+        {
+            group.label.pop_back();
+        }
+
+        for (std::size_t i = 0; i < krawall->files.size(); i++)
+        {
+            if (std::regex_search(krawall->files[i].name, only))
+            {
+                group.selected.push_back({i, krawall->files[i].name});
+            }
+        }
+
+        found_krawall.push_back(std::move(group));
+    }
+    if (!options.quiet)
+    {
+        for (const std::string& warning : krawall_warnings)
+        {
+            std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
+        }
+    }
+
     if (options.list)
     {
         if (several)
@@ -621,7 +663,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
                 std::printf("%s  %s\n", several ? "  " : "", sequence.name.c_str());
             }
         }
-        for (const std::vector<FoundGroup>* groups : {&found_ums, &found_spd})
+        for (const std::vector<FoundGroup>* groups : {&found_ums, &found_spd, &found_krawall})
         {
             for (const FoundGroup& group : *groups)
             {
@@ -638,7 +680,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
     if (std::ranges::none_of(found, [](const Found& item) { return !item.selected.empty(); }) &&
         std::ranges::none_of(found_dse, [](const FoundDse& group) { return !group.selected.empty(); }) &&
         std::ranges::none_of(found_ums, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
-        std::ranges::none_of(found_spd, [](const FoundGroup& group) { return !group.selected.empty(); }))
+        std::ranges::none_of(found_spd, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
+        std::ranges::none_of(found_krawall, [](const FoundGroup& group) { return !group.selected.empty(); }))
     {
         std::fprintf(stderr, "%s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
         return 1;
@@ -668,12 +711,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             continue;
         }
 
-        const fs::path folder = out_dir / PathFromUtf8(item.folder);
-        fs::create_directories(folder);
-        if (!options.quiet)
-        {
-            std::printf("%s: %zu sequences -> %s\n", item.label.c_str(), item.selected.size(), Utf8(folder).c_str());
-        }
+        const fs::path folder = MakeOutputFolder(out_dir, item.folder, item.label, item.selected.size(), options.quiet);
 
         PerformOptions perform = options.perform;
         perform.build = build;
@@ -691,12 +729,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             continue;
         }
 
-        const fs::path folder = out_dir / PathFromUtf8(group.folder);
-        fs::create_directories(folder);
-        if (!options.quiet)
-        {
-            std::printf("%s: %zu sequences -> %s\n", group.label.c_str(), group.selected.size(), Utf8(folder).c_str());
-        }
+        const fs::path folder =
+            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
 
         // The folder's sequences share its samples. Two banks of one id get distinct names for their waves.
         std::vector<const dse::SequenceInput*> sequences;
@@ -713,7 +747,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             const dse::PerformOptions perform{.loops = options.perform.loops,
                                               .build = *dse_build,
                                               .tick_microseconds = group.tick_microseconds,
-                                              .song_start = ntdlib::dse::StartOf(file.state)};
+                                              .song_start = ntdlib::dse::StartOf(file.state),
+                                              .held_voices = ntdlib::dse::HeldVoicesOf(game_code)};
             return dse::ConvertSequence(sequence.Files(), sequence.name + file.state.suffix, perform, converter.program,
                                         sfz_names.at(file.input));
         };
@@ -728,12 +763,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             continue;
         }
 
-        const fs::path folder = out_dir / PathFromUtf8(group.folder);
-        fs::create_directories(folder);
-        if (!options.quiet)
-        {
-            std::printf("%s: %zu sequences -> %s\n", group.label.c_str(), group.selected.size(), Utf8(folder).c_str());
-        }
+        const fs::path folder =
+            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
 
         const ums::SongSet& set = ums_sets[g];
         const auto convert = [&](std::size_t index)
@@ -753,11 +784,10 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             continue;
         }
 
-        const fs::path folder = out_dir / PathFromUtf8(group.folder);
-        fs::create_directories(folder);
+        const fs::path folder =
+            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
         if (!options.quiet)
         {
-            std::printf("%s: %zu sequences -> %s\n", group.label.c_str(), group.selected.size(), Utf8(folder).c_str());
             for (const std::string& note : spd_notes[g])
             {
                 std::printf("  %s\n", note.c_str());
@@ -784,6 +814,24 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             }
         };
         failed += ConvertAll<sps::Conversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
+    }
+
+    for (const FoundGroup& group : found_krawall)
+    {
+        if (group.selected.empty())
+        {
+            continue;
+        }
+
+        const fs::path folder =
+            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
+
+        const auto convert = [&](std::size_t index)
+        {
+            return krs::ConvertNtrPiece(*rom, *krawall, index, options.perform.loops, converter.program);
+        };
+        failed +=
+            ConvertAll<krs::NtrConversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
     }
 
     return failed > 0 ? 1 : 0;

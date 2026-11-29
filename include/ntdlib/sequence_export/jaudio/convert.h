@@ -14,6 +14,7 @@
 
 #include "seqlib/sf2/soundfont.h"
 
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/jaudio/envelope.h"
 #include "ntdlib/sequence_export/jaudio/instruments.h"
 #include "ntdlib/sequence_export/jaudio/performance.h"
@@ -24,15 +25,8 @@ namespace ntdlib::sequence_export::jaudio
 {
 
 // Converted files, performance data and statistics for the conversion report.
-struct Conversion
+struct Conversion : ntdlib::sequence_export::ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    SfzInstruments sfz;
-    std::size_t samples = 0; // SoundFont samples
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Perform `sound` and build its MIDI, SoundFont and SFZ files from the banks and waves in `banks`. `program` is the

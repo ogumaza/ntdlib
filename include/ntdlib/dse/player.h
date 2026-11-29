@@ -71,6 +71,9 @@ struct PlayerOptions
     // Mixes in the sound unit's enhanced mode (ntr::SoundUnit::StartEnhanced), from clock 0. Run(clocks,
     // std::vector<float>&) then gives the samples. DSE's driver keeps its 16 voices.
     bool enhanced = false;
+
+    // The voices that the game holds from its start-up on (HeldVoicesOf, Driver::HoldVoices).
+    uint16_t held_voices = 0;
 };
 
 class Player

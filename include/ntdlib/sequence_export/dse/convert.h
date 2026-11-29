@@ -12,9 +12,14 @@
 // (TunedZones).
 //
 // A pitch LFO is SoundFont's vibrato LFO, and a volume LFO its modulation LFO. Both are triangles in SoundFont. A pan
-// LFO, an LFO's fade and the other waveforms are SFZ's alone. The driver adds a volume LFO to the note's level before
-// it squares the level. Its swing in dB therefore depends on the note's level. The zones and regions take the swing at
-// a velocity of 127.
+// LFO, an LFO's fade and the other waveforms are only in the SFZ files. A pitch or pan LFO of a waveform that swings to
+// one side has a middle off the zone's tuning or pan. The zones and regions add that middle to their tuning and pan
+// (CentredZone). An SFZ region sets the middle of an LFO with a delay or a fade in the LFO's offset instead. The
+// driver adds a volume LFO to the note's level before it squares the level. The LFO's shift and swing in dB therefore
+// depend on the note's velocity. A zone sets them at 127, and velocity modulators onto its attenuation and its
+// modulation LFO's depth give the rest (VolumeLfoVelocityOf). An SFZ region takes an amp_velcurve and a curve of the
+// LFO's depth by velocity. For a target that plays no volume LFO, a split's velocities split into ranges that each
+// play the LFO's mean power (MeanPowerRanges).
 
 #pragma once
 
@@ -67,12 +72,17 @@ std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys);
 // centre's (linear_pan.h). A zone off the centre plays above full level.
 double ZoneLevel(const PresetZone& zone);
 
+// The most in dB that a zone of the SoundFont can play above its level: the cut that its attenuation contains before it
+// reaches 0. Every zone takes the cut of a zone at full volume panned fully to one side (PanCut). For a mixer that
+// pans linearly (PerformOptions::linear_pans), the zone's level is the square of its volume, and it takes no cut.
+double ZoneHeadroomDb(const PresetZone& zone, bool linear_pans);
+
 // The sequence's SFZ files: one for each MIDI track, with the presets that it plays, and the WAV files of the samples,
 // named after the waves (BankSet::SfzWaveName). The bend ranges come from `midi`, and the names from `title` and
-// `preset_names`. `program` goes in each file's first comment.
+// `preset_names`. `program` goes in each file's first comment. The approximations of the files go in `approximations`.
 seqlib::sfz::Instruments BuildSfz(const Performance& perf, const seqlib::midi::MidiReport& midi, BankSet& banks,
                                   const std::string& title, const std::vector<std::string>& preset_names,
-                                  const std::string& program);
+                                  const std::string& program, std::map<std::string, uint32_t>& approximations);
 
 // Builds SoundFonts and SFZ files of the programs at `programs` of `bank`, in ascending order, each once. `main_bank`
 // is the bank that holds the waves of a bank without samples, or null. Each program p that plays something becomes
@@ -93,9 +103,9 @@ ntdlib::sequence_export::BankConversion ConvertBank(const ntdlib::dse::WaveBank&
 // plays it when it selects the program, and the WAV files of the samples, named after the waves (BankSet::WaveName).
 // Program p's file is "<title>_<p>.sfz", with p padded to the digits of the last program. The envelopes take a tick of
 // `tick_microseconds`. `title` names the bank. `program` goes in each file's first comment. The zones and the LFOs
-// follow the rules of `build`.
+// follow the rules of `build`. The approximations of the files go in `warnings`, with the program of each.
 seqlib::sfz::Instruments BuildBankSfz(std::span<const uint32_t> programs, BankSet& banks, uint16_t id,
                                       int tick_microseconds, const std::string& title, const std::string& program,
-                                      ntdlib::dse::Build build = ntdlib::dse::Build::kLater);
+                                      ntdlib::dse::Build build, std::vector<std::string>& warnings);
 
 } // namespace ntdlib::sequence_export::dse

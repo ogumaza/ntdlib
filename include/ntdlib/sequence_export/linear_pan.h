@@ -12,14 +12,19 @@
 //
 // Files for a mixer that pans linearly by itself keep the pans as they are. CC10 contains the pan. The pan generator of
 // a zone contains the position that a CC10 of the same value gives (LinearPanPosition). Neither contains a level of the
-// pan.
+// pan. A driver that gives a voice a level on each side, rather than a pan, writes the levels by a LevelLaw.
 
 #pragma once
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <string>
+#include <vector>
+
+#include "seqlib/midi/builder.h"
 
 namespace ntdlib::sequence_export
 {
@@ -55,6 +60,127 @@ inline double PanGain(int pan)
 inline double PanCut()
 {
     return 200.0 * std::log10(PanGain(0) / PanGain(64));
+}
+
+// How a conversion writes a voice's levels on the left and the right in CC10 and CC11. By default, by the sin/cos law
+// of SoundFont's and SFZ's players (seqlib::midi::LevelsToControllers). With `linear`, for a mixer that pans linearly
+// by itself, such as the DS's sound unit (LinearLevelsToControllers). `full` is then the sum of the two levels that the
+// mixer plays at its full volume. One channel of such a mixer plays both sides together at full scale at most, and a
+// driver can play each side at full scale. With `full` at one side's full scale, a voice plays at the driver's level,
+// but a voice that one channel can't play stops at the full volume. With `full` at the most that the driver's two
+// levels add up to, no voice passes the full volume, and each voice plays at half the driver's level. Two channels
+// that play the voice together then give the driver's level. Either way, the voices keep the driver's balance. The
+// default suits levels of up to 128 a side.
+struct LevelLaw
+{
+    bool linear = false;
+    double full = 256;
+};
+
+// The pan p = 128 × right / (left + right), at most 127, at which a mixer that pans linearly plays the levels `left`
+// and `right` in their balance. A level below 0 counts as 0. Two levels of 0 give the centre, 64.
+inline int LinearPan(double left, double right)
+{
+    const double sum = std::max(left, 0.0) + std::max(right, 0.0);
+    if (sum <= 0)
+    {
+        return 64;
+    }
+
+    return std::clamp(static_cast<int>(std::lround(128 * std::max(right, 0.0) / sum)), 0, 127);
+}
+
+// Sets CC10 and CC11 for the levels `left` and `right` of a voice, for a mixer that pans linearly. CC10 contains the
+// pan of LinearPan. CC11 contains the sum of the levels against `full` by the square law of CC11:
+// 127 × √((left + right) / full). The mixer then plays the left side at left / full of the sample, and the right at
+// right / full, at CC7 = 127 and full velocity. Returns the voice's level: (left + right) / full, or 0 when both levels
+// are 0. Where the level is above 1, the voice can't play at its levels: CC11 is 127. When both levels are 0, only CC11
+// changes.
+inline double LinearLevelsToControllers(double left, double right, double full, int& cc10, int& cc11)
+{
+    const double sum = std::max(left, 0.0) + std::max(right, 0.0);
+    if (sum <= 0)
+    {
+        cc11 = 0;
+        return 0;
+    }
+
+    const double level = sum / full;
+    cc10 = LinearPan(left, right);
+    cc11 = std::clamp(static_cast<int>(std::lround(127 * std::sqrt(std::min(level, 1.0)))), 0, 127);
+
+    return level;
+}
+
+// Sets CC10 and CC11 for the levels `left` and `right` of a voice by `law`, with the levels out of 128 for the sin/cos
+// law. Returns the level that LinearLevelsToControllers returns under the linear law, and 0 under the sin/cos law.
+inline double LevelsToControllers(double left, double right, const LevelLaw& law, int& cc10, int& cc11)
+{
+    if (law.linear)
+    {
+        return LinearLevelsToControllers(left, right, law.full, cc10, cc11);
+    }
+
+    seqlib::midi::LevelsToControllers(left, right, cc10, cc11);
+
+    return 0;
+}
+
+// The levels that a conversion writes by a LevelLaw on a MIDI track, or on several: the highest level that
+// LevelsToControllers returned, and how many of the levels the linear law played at full scale (a level above 1).
+struct LevelTally
+{
+    double highest = 0;
+    int full = 0;
+
+    void Add(double level)
+    {
+        highest = std::max(highest, level);
+        full += level > 1 ? 1 : 0;
+    }
+
+    void Add(const LevelTally& tally)
+    {
+        highest = std::max(highest, tally.highest);
+        full += tally.full;
+    }
+};
+
+// The levels of a conversion's MIDI file: the highest level of each track, by the track's place in the file, the
+// conductor track's 0 included, and how many levels the linear law played at full scale. ConversionOf::track_levels
+// takes `highest`.
+struct TrackLevels
+{
+    std::vector<double> highest;
+    int full = 0;
+
+    // Adds `tally`, the levels of the MIDI file's track `track`.
+    void Add(std::size_t track, const LevelTally& tally)
+    {
+        if (highest.size() <= track)
+        {
+            highest.resize(track + 1, 0.0);
+        }
+
+        highest[track] = std::max(highest[track], tally.highest);
+        full += tally.full;
+    }
+};
+
+// The warning of a conversion whose `count` levels the linear law played at full scale (LinearLevelsToControllers).
+inline std::string FullLevelsWarning(int count)
+{
+    const bool one = count == 1;
+
+    return std::to_string(count) + (one ? " level is" : " levels are") +
+           " louder than one channel of a mixer that pans linearly can play, and " + (one ? "plays" : "play") +
+           " at full scale";
+}
+
+// Whether `warning` is a warning of FullLevelsWarning.
+inline bool IsFullLevelsWarning(const std::string& warning)
+{
+    return warning.find(" louder than one channel of a mixer that pans linearly can play, and ") != std::string::npos;
 }
 
 } // namespace ntdlib::sequence_export

@@ -4213,10 +4213,13 @@ void TestGameConverter()
     const int converted = RunWithGames(args, archives);
     const int entry_point = RunConverterWithGames(1, argv, frame::MakeArchiveConverter(archives));
     const int on_arguments = RunWithGames(frame::Arguments(1, argv), archives);
+    const int fixed = RunWithGames({"xyz2midi", "--quiet", "--fix-driver-bugs", frame::Utf8(folder / "test.baa")},
+                                   archives);
 
     Check(refused == 1 && converted == 0 && fs::exists(folder / "test_xyz2midi" / "BGM_FIELD.mid"),
           "a converter of archives converts a JAudio game where it takes them");
     Check(entry_point == on_arguments, "the entry point runs the same converters on the command line");
+    Check(fixed == 0, "a JAudio game takes --fix-driver-bugs, which the game's options don't contain");
 
     std::error_code ignored;
     fs::remove_all(folder, ignored);

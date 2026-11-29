@@ -32,6 +32,7 @@
 #include "xsflib/ascii.h"
 #include "xsflib/console.h"
 #include "xsflib/files.h"
+#include "xsflib/known_bugs.h"
 #include "xsflib/text.h"
 
 #include "ntdlib/sequence_export/performance.h"
@@ -60,8 +61,9 @@ using xsflib::AsciiLower;
 // Seconds as minutes and seconds, like 1:05.3.
 std::string Duration(double seconds);
 
-// Prints the sequence's duration, loop, channel/preset/sample counts, approximations and warnings. `c` is a program's
-// Conversion: its performance, channels, samples and warnings.
+// Prints the sequence's duration, loop, channel/preset/sample counts, approximations, the known bugs of the driver
+// that the conversion fixed (where the performance has fixed_bugs), and warnings. `c` is a program's Conversion: its
+// performance, channels, samples and warnings.
 template <typename Conversion>
 void PrintConversion(const std::string& name, const Conversion& c)
 {
@@ -86,6 +88,13 @@ void PrintConversion(const std::string& name, const Conversion& c)
     {
         std::printf("      approximated: %s (%u)\n", what.c_str(), n);
     }
+    if constexpr (requires { p.fixed_bugs; })
+    {
+        for (const xsflib::KnownBug& bug : p.fixed_bugs)
+        {
+            std::printf("      fixed: %.*s\n", static_cast<int>(bug.description.size()), bug.description.data());
+        }
+    }
     for (const std::string& w : c.warnings)
     {
         std::printf("      warning: %s\n", w.c_str());
@@ -101,7 +110,7 @@ using xsflib::console::Arguments;
 int RunMain(int argc, char** argv, const std::function<int(const std::vector<std::string>&)>& run);
 
 // Command-line options. `perform` holds the program's options for playing a sequence. --loops and --seed set its
-// `loops` and `seed`.
+// `loops` and `seed`. Where `perform` has a member `known_bugs`, --fix-driver-bugs sets it to KnownBugSetting::kFix.
 template <typename Perform>
 struct Options
 {
@@ -193,6 +202,13 @@ inline constexpr std::string_view kLoopsHelp =
     "  --loops N      repeat the main loop N times (default 1)\n"
     "                 MIDI loop markers are included for players that support them\n";
 
+// The help lines of --fix-driver-bugs. ParseOptions reads the option for every program, and sets the member
+// `known_bugs` (xsflib/known_bugs.h) of the options that have one. Each line ends with a newline.
+inline constexpr std::string_view kFixDriverBugsHelp =
+    "  --fix-driver-bugs\n"
+    "                 fix the known bugs of the game's sound driver (default:\n"
+    "                 convert them as the game plays them)\n";
+
 // The help lines of --list, --quiet and --version. ParseOptions reads these options for every program. A program's
 // help ends with these lines. Each line ends with a newline.
 inline constexpr std::string_view kListQuietVersionHelp =
@@ -225,6 +241,13 @@ Options<Perform> ParseOptions(const std::vector<std::string>& args, const Option
         else if (a == "--seed")
         {
             o.perform.seed = reader.Number(std::numeric_limits<uint32_t>::max());
+        }
+        else if (a == "--fix-driver-bugs")
+        {
+            if constexpr (requires { o.perform.known_bugs; })
+            {
+                o.perform.known_bugs = xsflib::KnownBugSetting::kFix;
+            }
         }
         else if (extra && extra(a, reader, o.perform))
         {

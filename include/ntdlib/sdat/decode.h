@@ -12,13 +12,15 @@
 #include <vector>
 
 #include "ntdlib/sdat/formats.h"
+#include "ntdlib/wave/adpcm.h"
 
 namespace ntdlib::sdat
 {
 
 // Decodes up to `samples` samples of a block of IMA-ADPCM that starts with its state's word, the low nibble of each
-// byte first.
+// byte first. `step` decodes each nibble: by default the DS's step (ntr::AdpcmStep).
 std::vector<int16_t> DecodeAdpcm(std::span<const uint8_t> data, uint32_t samples);
+std::vector<int16_t> DecodeAdpcm(std::span<const uint8_t> data, uint32_t samples, wave::ImaAdpcmStep step);
 
 // Decodes the samples that a sound channel plays from `words` words of `data` in `encoding`: 4 a word of 8-bit PCM, 2
 // of 16-bit PCM, and for IMA-ADPCM the state's word, then 8 a word.
@@ -28,7 +30,11 @@ std::vector<int16_t> DecodeWords(std::span<const uint8_t> data, uint32_t words, 
 // or for data shorter than the loop's end.
 std::vector<int16_t> DecodeWave(const Wave& wave);
 
-// Decodes a stream's channel, from its start to its last sample.
+// Decodes a stream's channel, from its start to its last sample. `step` decodes each nibble of IMA-ADPCM: by default
+// the DS's step, as a channel plays a block. The SDK's stream player decodes IMA-ADPCM in software into the PCM16
+// buffers that its channels play, with IMA's step (wave::ImaAdpcmNext). That step clamps a step down to -0x8000, where
+// the DS clamps to -0x7FFF, and the samples after such a step differ by 1 until a block's start or a step up clamps.
 std::vector<int16_t> DecodeStream(const Stream& stream, uint32_t channel);
+std::vector<int16_t> DecodeStream(const Stream& stream, uint32_t channel, wave::ImaAdpcmStep step);
 
 } // namespace ntdlib::sdat

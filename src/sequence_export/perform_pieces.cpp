@@ -237,6 +237,10 @@ Performance MergePiece(const std::vector<PieceSequence>& sequences, const PieceT
         {
             piece.approximations[what] += count;
         }
+        for (const xsflib::KnownBug& bug : perf.fixed_bugs)
+        {
+            piece.AddFixedBug(bug);
+        }
         for (const std::string& warning : perf.warnings)
         {
             piece.warnings.push_back(label + ": " + warning);

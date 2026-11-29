@@ -266,7 +266,7 @@ void MidiRecorder::OnNoteOn(Performer& engine, int t, Note& n, int velocity, con
     if ((engine.settings_.engine == Engine::kCafe || engine.settings_.engine == Engine::kCtr) && velocity > 0 &&
         region->interpolation == 1)
     {
-        Approximate("linear sample interpolation (SoundFont uses the synth's interpolation)");
+        Approximate(kLinearInterpolation);
     }
     else if (engine.settings_.engine == Engine::kCafe && velocity > 0 && region->interpolation != 0)
     {
@@ -274,7 +274,7 @@ void MidiRecorder::OnNoteOn(Performer& engine, int t, Note& n, int velocity, con
     }
     else if (engine.settings_.engine == Engine::kCtr && velocity > 0 && region->interpolation == 2)
     {
-        Approximate("uninterpolated sample playback (SoundFont uses the synth's interpolation)");
+        Approximate(kNoInterpolation);
     }
 
     MidiNoteOn(engine, t, n, velocity, region);

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "xsflib/binary.h"
+#include "xsflib/bits.h"
 #include "xsflib/bytes.h"
 
 #include "common/magic.h"
@@ -23,32 +24,17 @@ namespace
 constexpr std::size_t kHeaderSize = 16;
 constexpr std::size_t kMaxDecodedSize = 0x4000000;
 
-// The places of the decoder's three streams, and the byte of bits that it reads.
-struct ThreeStreams
+// The places of the decoder's two byte streams. The third stream, the bits, follows the header.
+struct ByteStreams
 {
-    std::size_t bits = kHeaderSize;
     std::size_t references = 0;
     std::size_t literals = 0;
-    uint8_t current = 0;
-    int bits_left = 0;
 };
 
-bool NextBit(std::span<const uint8_t> data, ThreeStreams& streams)
+// The end handler of the bits: the data ends before a block's flag bit.
+[[noreturn]] void ThrowBitsPastEnd()
 {
-    if (streams.bits_left == 0)
-    {
-        if (streams.bits >= data.size())
-        {
-            throw xsflib::FormatError("a compressed block's bits leave the data");
-        }
-
-        streams.current = data[streams.bits++];
-        streams.bits_left = 8;
-    }
-
-    streams.bits_left--;
-
-    return ((streams.current >> streams.bits_left) & 1) != 0;
+    throw xsflib::FormatError("a compressed block's bits leave the data");
 }
 
 uint8_t ByteAt(std::span<const uint8_t> data, std::size_t offset)
@@ -89,14 +75,15 @@ std::vector<uint8_t> DecodeYay0(std::span<const uint8_t> data)
         throw xsflib::FormatError("Yay0 data decodes to more than 64 MiB");
     }
 
-    ThreeStreams streams;
+    xsflib::MsbBitReader<uint8_t> bits(data.subspan(kHeaderSize), ThrowBitsPastEnd);
+    ByteStreams streams;
     streams.references = xsflib::LoadBe32(data.data() + 8);
     streams.literals = xsflib::LoadBe32(data.data() + 12);
     std::vector<uint8_t> out;
     out.reserve(size);
     while (out.size() < size)
     {
-        if (NextBit(data, streams))
+        if (bits.Bit() != 0)
         {
             out.push_back(ByteAt(data, streams.literals++));
             continue;

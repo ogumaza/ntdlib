@@ -261,6 +261,15 @@ public:
     // of the bank's slots. `main_bank` is the bank that holds the waves.
     uint32_t PlaceWaves(uint16_t id, const WaveBank& main_bank, uint32_t address);
 
+    // Holds the voices of `voices`, a bit for each, for another part of the game, as Ni no Kuni's stream player holds
+    // voices 10 to 15 from its start-up on (ticks.h, HeldVoicesOf). The game's player writes DSE's records of those
+    // voices with a priority that no note reaches, and their channels play for as long as the game runs. The pick of
+    // a voice therefore skips them, and the check of ended channels leaves them alone: the driver sends them nothing.
+    // The model doesn't follow one case. A key group at its limit, with no voice of the group below the note's
+    // priority, frees the voice at the top of its range. That may be a held voice, and the game's code then takes it
+    // for the note. The model takes it too, but keeps it held from then on.
+    void HoldVoices(uint16_t voices);
+
     // Starts `song` as a song: the driver loads it (0x0206D808), and resumes it from its start (0x0206D9BC). The driver
     // keeps a copy of the song's bytes. A song that plays already stops first.
     void PlaySong(const Song& song, const StartParameters& parameters = {});

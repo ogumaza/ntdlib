@@ -198,6 +198,13 @@ BesideMerge StartBesideMerge(const Performance& lead, const std::string& lead_la
     {
         piece.approximations[what] += count;
     }
+    for (const Performance* part : {&lead, &companion})
+    {
+        for (const xsflib::KnownBug& bug : part->fixed_bugs)
+        {
+            piece.AddFixedBug(bug);
+        }
+    }
     for (const std::string& warning : lead.warnings)
     {
         piece.warnings.push_back(lead_label + ": " + warning);

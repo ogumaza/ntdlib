@@ -33,6 +33,7 @@
 #include "seqlib/sfz/track_file.h"
 
 #include "ntdlib/ntr/rom.h"
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/performance_base.h"
 #include "ntdlib/spd/driver.h"
 #include "ntdlib/spd/song.h"
@@ -82,15 +83,8 @@ struct SoundData
 Performance Perform(const SoundData& data, int slot, int sound, const PerformOptions& options = {});
 
 // The files of a converted sound, its performance, and its statistics for the conversion's report.
-struct Conversion
+struct Conversion : ntdlib::sequence_export::ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    seqlib::sfz::Instruments sfz;
-    std::size_t samples = 0; // SoundFont samples
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Plays the sound and builds its files. `name` is the sound's name, and `program` the name that the files' comments

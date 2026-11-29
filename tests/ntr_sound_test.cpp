@@ -176,6 +176,47 @@ void TestRegisters()
     XSFLIB_CHECK(unit.unit.Busy(0));
 }
 
+void TestControls()
+{
+    using ntdlib::ntr::ChannelControl;
+    using ntdlib::ntr::ChannelFormat;
+    using ntdlib::ntr::ChannelRepeat;
+
+    // GBATEK's SOUNDxCNT: the volume in bits 0 to 6, the divider in 8 and 9, the hold flag in 15, the pan in 16 to 22,
+    // the duty in 24 to 26, the repeat mode in 27 and 28 and the format in 29 and 30.
+    Unit unit;
+    unit.unit.Write(ChannelAddress(3, 0), 4, 100 | (2u << 8) | (1u << 15) | (90u << 16) | (5u << 24) | kLoop | kPcm16);
+    unit.unit.Write(ChannelAddress(5, 0), 2, 0x7F | (3u << 8));
+    unit.unit.Write(ChannelAddress(5, 2), 1, 0);
+    unit.unit.Write(ChannelAddress(5, 3), 1, (kOneShot | kAdpcm) >> 24);
+    unit.unit.Write(ChannelAddress(6, 0), 4, 0xFFFFFFFF & ~kBusy);
+    unit.unit.Write(ntdlib::ntr::kGrownChannelRegisters + ntdlib::ntr::kGrownChannelTwin, 4, 8);
+    unit.unit.Write(ntdlib::ntr::kGrownChannelRegisters, 4, 30 | (1u << 8) | (127u << 16) | kPsg);
+
+    XSFLIB_CHECK(unit.unit.ControlOf(3) == (ChannelControl{.volume = 100,
+                                                           .divider = 2,
+                                                           .hold = true,
+                                                           .pan = 90,
+                                                           .duty = 5,
+                                                           .repeat = ChannelRepeat::kLoop,
+                                                           .format = ChannelFormat::kPcm16}));
+    XSFLIB_CHECK(
+        unit.unit.ControlOf(5) ==
+        (ChannelControl{
+            .volume = 127, .divider = 3, .repeat = ChannelRepeat::kOneShot, .format = ChannelFormat::kImaAdpcm}));
+    XSFLIB_CHECK(unit.unit.ControlOf(6) == (ChannelControl{.volume = 127,
+                                                           .divider = 3,
+                                                           .hold = true,
+                                                           .pan = 127,
+                                                           .duty = 7,
+                                                           .repeat = ChannelRepeat::kProhibited,
+                                                           .format = ChannelFormat::kPsg}));
+    XSFLIB_CHECK(unit.unit.ControlOf(16) ==
+                 (ChannelControl{.volume = 30, .divider = 1, .pan = 127, .format = ChannelFormat::kPsg}));
+    XSFLIB_CHECK(unit.unit.ControlOf(0) == ChannelControl{});
+    static_assert(ntdlib::ntr::DecodeChannelControl(64u << 16).pan == 64);
+}
+
 void TestOneShot()
 {
     const std::vector<int16_t> samples = {0x1000, -0x2000, 0x4000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0080};
@@ -198,6 +239,24 @@ void TestOneShot()
     // The busy bit clears as the last sample starts. The sample plays to the end of its period.
     XSFLIB_CHECK(last[0] == (SoundOutput{Left(samples[7]), kBias}));
     XSFLIB_CHECK(after[0] == (SoundOutput{kBias, kBias}) && after[1] == (SoundOutput{kBias, kBias}));
+}
+
+// A started channel waits 3 periods of its timer for its first sample. Its place stays 0 meanwhile, and `started` tells
+// the wait from the first sample.
+void TestStartedPlace()
+{
+    Unit unit(Pcm16({0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000, 0x7F00}));
+    XSFLIB_CHECK(unit.unit.PlaceOf(2).started);
+    unit.Start(2, 127 | kLoop | kPcm16, 0, 4);
+
+    unit.Render(2);
+    const SoundUnit::ChannelPlace waiting = unit.unit.PlaceOf(2);
+    XSFLIB_CHECK(waiting.playing && !waiting.started && waiting.position == 0);
+    unit.Render(1);
+    const SoundUnit::ChannelPlace first = unit.unit.PlaceOf(2);
+    XSFLIB_CHECK(first.started && first.position == 0);
+    unit.Render(1);
+    XSFLIB_CHECK(unit.unit.PlaceOf(2).started && unit.unit.PlaceOf(2).position == 1);
 }
 
 void TestHold()
@@ -895,7 +954,9 @@ int main()
 {
     TestAdpcmStep();
     TestRegisters();
+    TestControls();
     TestOneShot();
+    TestStartedPlace();
     TestHold();
     TestPcm8Loop();
     TestAdpcmLoop();

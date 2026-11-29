@@ -125,8 +125,7 @@ Conversion ConvertPannedEffect(const TestFiles& test, uint8_t pan, bool linear_p
                                      {0x92, 0x18, 0xAC, 0x01},
                                      files::Note(0x7F, 0, 0, 0x18, 1),
                                      {0x92, 0x18, 0x98}});
-    const ntdlib::dse::SoundEffects effects =
-        ntdlib::dse::SoundEffects::Parse(files::EffectsFile({files::Effect{.tracks = {track}}}, 5));
+    const ntdlib::dse::SoundEffects effects = EffectOf(track);
     SequenceFiles effect = test.Song();
     effect.song = nullptr;
     effect.effects = &effects;

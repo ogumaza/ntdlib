@@ -419,6 +419,70 @@ void TestEffects(std::optional<int> copy_tick = std::nullopt)
     XSFLIB_CHECK(refused == expected);
 }
 
+// A game that holds voices, as Ni no Kuni's stream player holds 10 to 15 (dse::HeldVoicesOf). With voices 8 to 13
+// held, the voices of key group 2, and their channels playing, no note takes a held voice: key group 2's notes find no
+// voice, and the others play on the other voices. The driver sends the held channels nothing. Without the hold, the
+// driver stops the idle ones among them within its first ticks. Key group 1, of two voices, ends at voice 15, which
+// the test doesn't hold: a key group at its limit can free the voice at the top of its range, and the model doesn't
+// follow that for a held voice (Driver::HoldVoices).
+void TestHeldVoices()
+{
+    const dse::Song song = dse::Song::Parse(SongFile());
+    const dse::WaveBank bank = dse::WaveBank::Parse(BankFile());
+    const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
+    constexpr uint16_t kHeld = 0x3F00;
+    const auto play = [&](uint16_t held, int ticks)
+    {
+        dse::Driver driver;
+        driver.HoldVoices(held);
+        driver.AddBank(bank, 0);
+        driver.PlaceWaves(kBankId, main_bank, kSamples);
+        driver.PlaySong(song);
+        std::vector<ntdlib::ntr::snd::CommandList> lists;
+        for (int i = 0; i < ticks; i++)
+        {
+            lists.push_back(driver.Tick(kHeld));
+            for (int v = 0; v < dse::Driver::kVoices; v++)
+            {
+                XSFLIB_CHECK(!(held >> v & 1) || !driver.GetVoice(v).allocated);
+            }
+        }
+        return lists;
+    };
+
+    int set_ups = 0;
+    bool held_untouched = true;
+    for (const ntdlib::ntr::snd::CommandList& list : play(kHeld, 2000))
+    {
+        for (const ntdlib::ntr::snd::Command& command : list)
+        {
+            using ntdlib::ntr::snd::CommandId;
+            if (command.id == CommandId::kSetUpPcmChannel || command.id == CommandId::kSetUpPsgChannel ||
+                command.id == CommandId::kSetUpNoiseChannel)
+            {
+                set_ups++;
+                held_untouched = held_untouched && !(kHeld >> ntdlib::ntr::snd::SetUpChannel(command) & 1);
+            }
+            else
+            {
+                held_untouched = held_untouched && (command.args[0] & kHeld) == 0;
+            }
+        }
+    }
+    XSFLIB_CHECK(set_ups > 0 && held_untouched);
+
+    bool stopped = false;
+    for (const ntdlib::ntr::snd::CommandList& list : play(0, 3))
+    {
+        stopped =
+            stopped ||
+            std::ranges::any_of(
+                list, [](const ntdlib::ntr::snd::Command& command)
+                { return command.id == ntdlib::ntr::snd::CommandId::kStopTimer && (command.args[0] & kHeld) != 0; });
+    }
+    XSFLIB_CHECK(stopped);
+}
+
 // The damper holds a note past its end, then goes off. The driver's code then breaks its lists of notes, and the game's
 // code soon loops for ever. The model stops with an error.
 void TestDamperOverEndedNote()
@@ -508,6 +572,7 @@ int main(int argc, char** argv)
     TestReleaseTicks();
     TestEffects();
     TestEffects(200);
+    TestHeldVoices();
     TestDamperOverEndedNote();
     TestHang();
     return xsflib::testing::Summary("dse_driver_test");

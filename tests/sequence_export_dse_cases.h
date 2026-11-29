@@ -101,11 +101,16 @@ inline void CheckFiles(const Conversion& c, const std::string& name)
           name + ": seqlib's checks: " + (midi.empty() ? "" : midi[0]) + (sf2.empty() ? "" : sf2[0]) + sfz);
 }
 
+// A bank of sound effects of id 5 whose one effect plays `track`.
+inline ntdlib::dse::SoundEffects EffectOf(const Bytes& track)
+{
+    return ntdlib::dse::SoundEffects::Parse(files::EffectsFile({files::Effect{.tracks = {track}}}, 5));
+}
+
 // A sound effect of `track` on `test`'s banks, converted.
 inline Conversion ConvertEffect(const TestFiles& test, const Bytes& track)
 {
-    const ntdlib::dse::SoundEffects effects =
-        ntdlib::dse::SoundEffects::Parse(files::EffectsFile({files::Effect{.tracks = {track}}}, 5));
+    const ntdlib::dse::SoundEffects effects = EffectOf(track);
     SequenceFiles effect = test.Song();
     effect.song = nullptr;
     effect.effects = &effects;

@@ -101,6 +101,45 @@ Bytes CompressedArm9(const Bytes& after)
     return binary;
 }
 
+void TestWordAt()
+{
+    const ntr::LoadedCode code{.address = 0x02000000, .bytes = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99}};
+
+    XSFLIB_CHECK(ntr::WordAt(code, 0x02000000) == 0x44332211u);
+    XSFLIB_CHECK(ntr::WordAt(code, 0x02000004) == 0x88776655u);
+
+    // An address that isn't a multiple of 4, before the code, or whose word runs past the code's end.
+    XSFLIB_CHECK(!ntr::WordAt(code, 0x02000002));
+    XSFLIB_CHECK(!ntr::WordAt(code, 0x01FFFFFC));
+    XSFLIB_CHECK(!ntr::WordAt(code, 0x02000008));
+    XSFLIB_CHECK(!ntr::WordAt(ntr::LoadedCode{}, 0));
+}
+
+void TestMissingWord()
+{
+    const ntr::LoadedCode code{.address = 0x02000000, .bytes = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}};
+    const std::vector<ntr::GameWord> words = {{.address = 0x02000000, .value = 0x44332211},
+                                              {.address = 0x02000004, .value = 0x88776655}};
+    const std::vector<ntr::GameWord> other = {words[0], {.address = 0x02000004, .value = 0x88776656}, words[1]};
+    const std::vector<ntr::GameWord> outside = {words[0], {.address = 0x02000008, .value = 0}};
+
+    XSFLIB_CHECK(!ntr::MissingWord(code, words));
+    XSFLIB_CHECK(ntr::MissingWord(code, other) == other[1]);
+    XSFLIB_CHECK(ntr::MissingWord(code, outside) == outside[1]);
+    XSFLIB_CHECK(!ntr::MissingWord(code, {}));
+
+    // A word of an overlay is missing from the ARM9 binary, and a word of the ARM9 binary from an overlay, at the same
+    // address and with the same value.
+    const std::vector<ntr::GameWord> overlay_words = {{.address = 0x02000000, .value = 0x44332211, .overlay = 3}};
+    XSFLIB_CHECK(ntr::MissingWord(code, overlay_words) == overlay_words[0]);
+    ntr::LoadedCode overlay = code;
+    overlay.overlay = 3;
+    XSFLIB_CHECK(!ntr::MissingWord(overlay, overlay_words));
+    XSFLIB_CHECK(ntr::MissingWord(overlay, words) == words[0]);
+    overlay.overlay = 4;
+    XSFLIB_CHECK(ntr::MissingWord(overlay, overlay_words) == overlay_words[0]);
+}
+
 void TestArm9Code()
 {
     nds_files::Image compressed;
@@ -268,6 +307,8 @@ int main()
 {
     TestUncompressBackward();
     TestDamagedData();
+    TestWordAt();
+    TestMissingWord();
     TestArm9Code();
     TestModuleParams();
     TestUncompressedArm9();

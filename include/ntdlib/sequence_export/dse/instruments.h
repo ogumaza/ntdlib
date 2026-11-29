@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -86,6 +87,43 @@ struct SfzEnvelope
 // The same in SFZ's terms.
 SfzEnvelope ConvertEnvelopeForSfz(const ntdlib::dse::EnvelopeValues& e, int tick_microseconds);
 
+// The envelope's level below which a voice is silent at every volume. The driver squares the level: 12 of 127 plays 41
+// dB down, and 11 gives every voice a hardware volume of 0 (dse::VoiceView::volume).
+inline constexpr uint8_t kInaudibleLevel = 12;
+
+// The amplitude of a level of the driver's envelope against full level: the square of the level over 127.
+double LevelAmplitude(int level);
+
+// The fit of an envelope in milliseconds, before SoundFont's and SFZ's limits: an attack's linear ramp, a hold, a
+// decay's time of a fall of 100 dB, its sustain in centibels of attenuation, and a release's time of a fall of 100 dB.
+// ConvertEnvelope and ConvertEnvelopeForSfz write it within their formats' limits.
+struct EnvelopeFit
+{
+    double ramp_ms = 0.0;
+    double hold_ms = 0.0;
+    double decay_ms = 0.0;
+    double sustain_cb = 0.0;
+    double release_ms = 0.0;
+
+    // The amplitude against full level `ms` after a held note's start: a linear ramp, the hold, then a fall linear in
+    // dB to the sustain.
+    double Held(double ms) const;
+
+    // The amplitude `ms` after the release's start, against the amplitude where the release starts.
+    double Released(double ms) const;
+};
+
+// The fit of `e` with a tick of `tick_microseconds`.
+EnvelopeFit EnvelopeFitOf(const ntdlib::dse::EnvelopeValues& e, int tick_microseconds);
+
+// How far the fit of a voice's envelope may depart from the driver's levels, and for how long, before the note lists
+// the stage (Performance::approximations). The performer compares the two in each of the driver's ticks while the
+// voice's hardware volume is above 0: the fit's amplitude against the square of the level over full level. A stage
+// counts where they differ by more than kEnvelopeDepartureDb for kEnvelopeDepartureMs in a row. A tail that rings on
+// in the files where the console falls silent counts after the same time.
+inline constexpr double kEnvelopeDepartureDb = 3.0;
+inline constexpr double kEnvelopeDepartureMs = 200.0;
+
 // The outputs of an LFO (LfoValues::output and LfoShape::output).
 constexpr uint8_t kPitchOutput = 1;
 constexpr uint8_t kVolumeOutput = 2;
@@ -112,12 +150,25 @@ struct LfoShape
 // game's settings.
 std::vector<LfoShape> PresetLfos(const PresetKey& key, int tick_microseconds);
 
+// The middle of the swing of the LFOs of `output` in `shapes`: the sum of their offsets, in cents of pitch or in steps
+// of the pan. With `from_start`, only the LFOs without a delay or a fade count. Those swing around the middle from the
+// note's start.
+double LfoCentre(const std::vector<LfoShape>& shapes, uint8_t output, bool from_start);
+
+// `zone` with the middle of the swing of its pitch LFOs and its pan LFOs (LfoCentre). The voice update adds an LFO's
+// output to the voice's pitch and pan (0x02074194). Most waveforms swing from 0 to one side, and SoundFont's LFO and
+// a target without LFOs swing around the zone's tuning and pan. The tuning therefore adds the middle of the pitch LFOs,
+// in 256ths of a semitone, and the pan adds the middle of the pan LFOs, held from 0 to 127. `from_start` is as for
+// LfoCentre.
+PresetZone CentredZone(const PresetZone& zone, const std::vector<LfoShape>& shapes, bool from_start);
+
 // A volume LFO in dB, at the level of the zone's notes at a velocity of 127. The driver adds the LFO to the note's
 // level and holds the sum from 0 to 127 before it squares it (0x02074194). `shift` is the change of the zone's level
 // and `swing` half the LFO's swing in dB, with the sign of the LFO's depth: the straight line in dB that fits the
-// driver's level best. `power_mean` is the mean power of the driver's level against the zone's in dB: 10 log10 of the
-// mean of (held / level)^4. It is the level of a target that plays no volume LFO
-// (PerformOptions::volume_lfos_as_mean_power).
+// driver's level best, by least squares weighted by the driver's power, with its peak at most at the held level of
+// 127. A listener and a measure's windows follow the power. `power_mean` is the mean power of the driver's level
+// against the zone's in dB: 10 log10 of the mean of (held / level)^4. It is the level of a target that plays no volume
+// LFO (PerformOptions::volume_lfos_as_mean_power).
 struct VolumeSwing
 {
     double shift = 0.0;
@@ -125,6 +176,10 @@ struct VolumeSwing
     double power_mean = 0.0;
 };
 VolumeSwing VolumeSwingOf(const LfoShape& lfo, const PresetZone& zone);
+
+// The same for notes at `level` of 127 in place of the zone's level: the product of the note's velocity and the
+// zone's volume, over 127. The line's peak stays at most 40 log10(127 / level) dB above the note's level.
+VolumeSwing VolumeSwingAt(const LfoShape& lfo, double level);
 
 // The swing of a volume LFO of `depth` steps of the note's level in dB, at the level of the zone's notes at a velocity
 // of 127: half the difference between its two peaks around the zone's level, held from 1 to 127. It leaves out the
@@ -137,6 +192,70 @@ double VolumeShiftDb(const std::vector<LfoShape>& shapes, const PresetZone& zone
 
 // The sum of the mean powers of the preset's volume LFOs in `shapes` for `zone`, in dB (VolumeSwing::power_mean).
 double VolumeMeanDb(const std::vector<LfoShape>& shapes, const PresetZone& zone);
+
+// The volume LFOs of `shapes` for notes of `zone` at `velocity`: the sums of their shifts and of their mean powers,
+// and the swing of the first (VolumeSwingAt). The note's level is the velocity times the zone's volume, over 127. At
+// a velocity of 127, the shift is VolumeShiftDb's and the mean power VolumeMeanDb's.
+VolumeSwing VolumeLfosAt(const std::vector<LfoShape>& shapes, const PresetZone& zone, int velocity);
+
+// The amounts in centibels of four modulators of the velocity onto one generator (section 8.2). Players read a velocity
+// v of the negative linear source as l = 1 - v / 128, and of the negative concave source as c = -5/12 log10(v / 127)
+// (section 8.2.1). The modulators give a l, b c, and with the concave source as the amount's source, d l c and e c^2.
+// Each is about 0 at a velocity of 127.
+struct VelocityAmounts
+{
+    double linear = 0.0;
+    double concave = 0.0;
+    double linear_concave = 0.0;
+    double concave_squared = 0.0;
+};
+
+// The velocity modulators of a zone's volume LFOs (section 8.2). The zone's attenuation and modLfoToVolume take the
+// shift and the swing at a velocity of 127. The modulators add their changes at the other velocities (VolumeLfosAt).
+// `attenuation` is in centibels of attenuation. Players apply the modulators in full. `swing` is in centibels of
+// modLfoToVolume. Each fits the driver's changes by least squares over the zone's velocities at which no volume LFO
+// takes the note's level to 0. Where the level falls to 0, the voice is silent and the change in dB has no bound. A
+// zone with fewer than four such velocities fits over all of them. SoundFont's default modulator of the velocity has
+// the concave source onto the attenuation (seqlib::sf2::kVelocityToAttenuation). A zone's modulator with the same
+// sources, destination and transform replaces it (section 9.5.1). That modulator has the default amount plus
+// `attenuation.concave`.
+struct VolumeLfoVelocity
+{
+    VelocityAmounts attenuation;
+    VelocityAmounts swing;
+};
+VolumeLfoVelocity VolumeLfoVelocityOf(const std::vector<LfoShape>& shapes, const PresetZone& zone);
+
+// The most in dB by which the SoundFont's level departs from the driver's for notes of `zone` at `velocity`, at either
+// end of the swing of the first volume LFO, with the modulators of VolumeLfoVelocityOf. The performance lists a note
+// whose level departs by more than kVolumeLfoDepartureDb.
+inline constexpr double kVolumeLfoDepartureDb = 1.0;
+double VolumeLfoDepartureDb(const std::vector<LfoShape>& shapes, const PresetZone& zone, int velocity);
+
+// A zone's velocities for a target that plays no volume LFO (PerformOptions::volume_lfos_as_mean_power), in ranges
+// that each play at one mean power of the volume LFOs. A zone can't play louder than `most_db` above its level: its
+// attenuation then reaches 0. `power_mean` is in dB, from the mean powers that the range's velocities give, each at
+// most `most_db` (VolumeLfosAt). The range of the zone's highest velocity plays that velocity's mean power, as the zone
+// did before the ranges. Each other range plays the middle of its velocities' mean powers. Within a range, they stay
+// within kMeanPowerRangeDb of it. A zone has up to `most_ranges` ranges, from its highest velocity down, and the last
+// range takes the velocities that remain. The ranges cover the zone's velocities in ascending order. A zone without a
+// volume LFO takes one range. A target whose regions have no velocity ranges takes one range for each zone
+// (PerformOptions::one_velocity_range).
+inline constexpr double kMeanPowerRangeDb = 1.0;
+inline constexpr std::size_t kMostMeanPowerRanges = 8;
+struct MeanPowerRange
+{
+    uint8_t low_velocity = 0;
+    uint8_t high_velocity = 127;
+    double power_mean = 0.0;
+};
+std::vector<MeanPowerRange> MeanPowerRanges(const std::vector<LfoShape>& shapes, const PresetZone& zone, double most_db,
+                                            std::size_t most_ranges = kMostMeanPowerRanges);
+
+// The most in dB by which the mean power of the range of MeanPowerRanges departs from the driver's for notes of `zone`
+// at `velocity`.
+double MeanPowerDepartureDb(const std::vector<LfoShape>& shapes, const PresetZone& zone, double most_db, int velocity,
+                            std::size_t most_ranges = kMostMeanPowerRanges);
 
 // The zone's root key and tuning in SoundFont's and SFZ's terms, for a sample of `sample_rate`: the voice's rate at
 // the root key, without a bend, gives the tuning. The root key is the zone's key nearest to middle C. With `key`, the

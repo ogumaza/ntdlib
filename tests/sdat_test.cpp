@@ -26,6 +26,7 @@
 #include "ntdlib/sdat/heap.h"
 #include "ntdlib/sdat/layout.h"
 #include "ntdlib/testing/sdat_files.h"
+#include "ntdlib/wave/adpcm.h"
 
 using xsflib::testing::ErrorOf;
 
@@ -159,6 +160,18 @@ void TestStream()
     XSFLIB_CHECK(stream.Block(1, 2).size() == 2 && stream.Block(1, 2)[0] == 15);
     XSFLIB_CHECK(sdat::DecodeStream(stream, 0) == (std::vector<int16_t>{1, 2, 3, 4, 5}));
     XSFLIB_CHECK(sdat::DecodeStream(stream, 1) == (std::vector<int16_t>{11, 12, 13, 14, 15}));
+}
+
+// A step down from -32,000 at index 88 clamps: the DS's step to -0x7FFF, IMA's step, as the SDK's stream player decodes
+// in software, to -0x8000. The next step keeps the difference of 1.
+void TestAdpcmSteps()
+{
+    const auto first = static_cast<uint16_t>(int16_t{-32000});
+    const Bytes block = {static_cast<uint8_t>(first & 0xFF), static_cast<uint8_t>(first >> 8), 88, 0, 0x0F};
+
+    XSFLIB_CHECK(sdat::DecodeAdpcm(block, 2) == (std::vector<int16_t>{-32767, -32767 + 4095}));
+    XSFLIB_CHECK(sdat::DecodeAdpcm(block, 2, ntdlib::wave::ImaAdpcmNext) ==
+                 (std::vector<int16_t>{-32768, -32768 + 4095}));
 }
 
 files::Archive ArchiveSpec()
@@ -590,6 +603,7 @@ int main()
     TestWaves();
     TestWaveWords();
     TestStream();
+    TestAdpcmSteps();
     TestArchive();
     TestWaveArchiveSlots();
     TestArchiveWithoutNames();

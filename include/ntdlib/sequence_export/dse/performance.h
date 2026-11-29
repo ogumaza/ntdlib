@@ -53,8 +53,10 @@ struct PresetKey
     ntdlib::dse::Build build = ntdlib::dse::Build::kLater;
 };
 
-// A note that the driver never started, for an editor: it found no voice, or its program plays nothing at its key and
-// velocity.
+// A note that the driver never started, for an editor: it found no voice, its program plays nothing at its key and
+// velocity, or its voices all stopped playing it in the driver's tick that started it. The driver sets a voice up on
+// its hardware channel at the end of its tick. A later note of the same tick can take the voice first, and a second
+// note of the key, or the end of the note's length, can release it.
 struct UnstartedNote
 {
     bool operator==(const UnstartedNote&) const = default;
@@ -125,6 +127,9 @@ struct PerformOptions
     // with the defaults.
     ntdlib::dse::StartParameters song_start = {};
 
+    // The voices that the game holds from its start-up on (dse::HeldVoicesOf). No note plays on them.
+    uint16_t held_voices = 0;
+
     // Whether the files are for a mixer that pans linearly, as the sound unit of the DS does, rather than for SoundFont
     // and SFZ players. CC10 then contains the pan of the driver, and CC11 contains no level of the pan (linear_pan.h).
     // ConvertSequence writes the pans of the splits into the zones with no level of the pan. It builds no SFZ files.
@@ -134,6 +139,11 @@ struct PerformOptions
     // then plays at the mean power of the level that its volume LFOs give (VolumeSwing::power_mean), in place of their
     // shift, and the SoundFont holds no volume LFO. The SFZ files keep the volume LFOs.
     bool volume_lfos_as_mean_power = false;
+
+    // Whether the regions of the target of volume_lfos_as_mean_power have no velocity ranges, as a bank of the DS. Each
+    // split then stays one zone, at the mean power of its highest velocity, in place of a zone for each range of
+    // velocities (MeanPowerRanges).
+    bool one_velocity_range = false;
 };
 
 // Plays the song or the sound effect of `files` and records it. Throws std::invalid_argument for files with neither.

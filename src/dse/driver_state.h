@@ -624,6 +624,7 @@ struct Driver::State
     uint16_t start_mask = 0;
     uint16_t stop_mask = 0;
     uint16_t deallocated_mask = 0;
+    uint16_t held_mask = 0; // the voices that another part of the game holds (Driver::HoldVoices)
     std::list<Bank> banks;
     std::list<EffectBank> effect_banks;
     OwnedSequence song;

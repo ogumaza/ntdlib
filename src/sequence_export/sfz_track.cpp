@@ -44,12 +44,6 @@ namespace
 using seqlib::sfz::Curve;
 using seqlib::sfz::Number;
 
-// The custom curves after seqlib's curve for CC10's pan.
-constexpr int kLowPassCurve = seqlib::sfz::kPanCurve + 1; // kSfzLowPassController to the low-pass's cutoff
-constexpr int kBiquadCutoffCurve = kLowPassCurve + 1;     // kSfzBiquadController to the biquad filter's cutoff
-constexpr int kBiquadResonanceCurve = kLowPassCurve + 2;  // ... and resonance
-constexpr int kBiquadGainCurve = kLowPassCurve + 3;       // ... and gain
-
 // Modulation amounts at curve value 1: cutoff in cents, resonance and volume in dB. The curves' values stay within the
 // range that sfzformat.com gives them. The cutoffs move from kCutoffBase and the resonance from 0 dB. Curve values from
 // -1 to 1 then reach from 3.9 Hz to 256 kHz, and from -40 to 40 dB. Those amounts stay within the documented ranges
@@ -133,11 +127,11 @@ std::string BiquadOpcodes(int type, int index, const Settings& settings)
     const int shape = BiquadShape(type, settings);
     return FilterOpcode("fil", index) + "_type=" + kKinds[shape - 1] + " " + FilterOpcode("cutoff", index) + "=" +
            std::to_string(kCutoffBase) + " " + FilterOpcode("cutoff", index) + cc + "=" + std::to_string(kCutoffSpan) +
-           " " + FilterOpcode("cutoff", index) + curve + "=" + std::to_string(kBiquadCutoffCurve) + " " +
+           " " + FilterOpcode("cutoff", index) + curve + "=" + std::to_string(kSfzBiquadCutoffCurve) + " " +
            FilterOpcode("resonance", index) + "=0 " + FilterOpcode("resonance", index) + cc + "=" +
            std::to_string(ResonanceSpan(type, settings)) + " " + FilterOpcode("resonance", index) + curve + "=" +
-           std::to_string(kBiquadResonanceCurve) + " volume" + cc + "=" + std::to_string(kGainSpan) + " volume" +
-           curve + "=" + std::to_string(kBiquadGainCurve);
+           std::to_string(kSfzBiquadResonanceCurve) + " volume" + cc + "=" + std::to_string(kGainSpan) + " volume" +
+           curve + "=" + std::to_string(kSfzBiquadGainCurve);
 }
 
 // The text that track `t`'s file adds to seqlib's track file: the filters' curves and opcodes, each preset's LFO, and
@@ -167,7 +161,7 @@ seqlib::sfz::TrackText TrackAdditions(const Performance& perf, int t, const Sett
             const int index = TrackFilters(0x40 - v, 0, 0, settings).low_pass;
             return (index < 0 ? open : open + SfzLowPassCutoff(index, settings)) / kCutoffSpan;
         };
-        text.curves += Curve(kLowPassCurve,
+        text.curves += Curve(kSfzLowPassCurve,
                              "Low-pass cutoff by controller value: units of 9600 cents relative to 1000 Hz", cutoff);
     }
     if (biquad != 0)
@@ -178,18 +172,19 @@ seqlib::sfz::TrackText TrackAdditions(const Performance& perf, int t, const Sett
         };
         const int span = ResonanceSpan(biquad, settings);
         const std::string resonance = "Biquad resonance (Q in dB): units of " + std::to_string(span) + " dB";
-        text.curves += Curve(kBiquadCutoffCurve, "Biquad cutoff: units of 9600 cents relative to 1000 Hz",
+        text.curves += Curve(kSfzBiquadCutoffCurve, "Biquad cutoff: units of 9600 cents relative to 1000 Hz",
                              [&](int v) { return step(v).cutoff / static_cast<double>(kCutoffSpan); });
         text.curves +=
-            Curve(kBiquadResonanceCurve, resonance.c_str(), [&](int v) { return step(v).resonance / 100.0 / span; });
-        text.curves += Curve(kBiquadGainCurve, "Biquad gain: units of 2 dB",
+            Curve(kSfzBiquadResonanceCurve, resonance.c_str(), [&](int v) { return step(v).resonance / 100.0 / span; });
+        text.curves += Curve(kSfzBiquadGainCurve, "Biquad gain: units of 2 dB",
                              [&](int v) { return step(v).gain / 100.0 / kGainSpan; });
     }
     if (low_pass)
     {
         const std::string cc = std::to_string(kSfzLowPassController);
         text.global = "fil_type=lpf_1p cutoff=" + std::to_string(kCutoffBase) + " cutoff_oncc" + cc + "=" +
-                      std::to_string(kCutoffSpan) + " cutoff_curvecc" + cc + "=" + std::to_string(kLowPassCurve) + "\n";
+                      std::to_string(kCutoffSpan) + " cutoff_curvecc" + cc + "=" + std::to_string(kSfzLowPassCurve) +
+                      "\n";
     }
 
     // The regions' low-passes take the slot after the track's filters. With the biquad on, a track that uses the

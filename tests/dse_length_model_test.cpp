@@ -232,6 +232,17 @@ void TestSilent()
     XSFLIB_CHECK(timing && timing->silent && timing->fade_ms == 0);
 }
 
+// With every voice held (dse::HeldVoicesOf), the song of TestEnd starts no voice and is silent.
+void TestHeldVoices()
+{
+    const Files files = EndingSong();
+    const std::optional<xsflib::rip::Timing> free = dse::MeasureSequence(files.Get());
+    const std::optional<xsflib::rip::Timing> held = dse::MeasureSequence(
+        files.Get(), dse::Build::kLater, xsflib::rip::Limit::kDefault, {}, dse::Driver::kTickMicroseconds, 0xFFFF);
+    XSFLIB_CHECK(free && !free->silent);
+    XSFLIB_CHECK(held && held->silent);
+}
+
 } // namespace
 
 // A track that loops without waiting hangs the driver, and the measure stops with the driver's Hang. A track with a
@@ -254,6 +265,7 @@ int main()
     TestSlowTick();
     TestNoteOutlastsSong();
     TestSilent();
+    TestHeldVoices();
     TestHang();
     return xsflib::testing::Summary("DSE's lengths");
 }

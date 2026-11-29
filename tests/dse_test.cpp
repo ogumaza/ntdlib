@@ -382,6 +382,14 @@ void TestTicks()
     XSFLIB_CHECK(!unknown.listed && !unknown.tick_microseconds);
 }
 
+// Ni no Kuni's stream player holds voices 10 to 15 in every region. Explorers of Sky holds none.
+void TestHeldVoicesOf()
+{
+    XSFLIB_CHECK(dse::HeldVoicesOf("B2KJ") == 0xFC00);
+    XSFLIB_CHECK(dse::HeldVoicesOf("B2KE") == 0xFC00);
+    XSFLIB_CHECK(dse::HeldVoicesOf("C2SE") == 0);
+}
+
 // The levels at which the games start their songs. In Explorers of Sky (North America), bgm0086 starts at 180 first,
 // with a state at full level, bgm0089 starts at 200 alone, and bgm0084 has no row: its levels below full are of one
 // scene each. A song without a row, another region and a sound effect's bank start at full level. Explorers of Time and
@@ -633,6 +641,7 @@ int main()
     TestSoundEffects();
     TestSoundEffectsSecondLayout();
     TestTicks();
+    TestHeldVoicesOf();
     TestSongStates();
     TestEveryRow();
     TestSequenceInfoSetters();

@@ -3,7 +3,7 @@
 // Checks of a conversion's output for tests: a sequence's SFZ instruments, a sequence's conversion, every sequence of
 // an archive, the order of a track's reverb sends, and a SoundFont zone's attenuation and volume LFO. It also holds
 // the measures of a volume LFO in a render: the mean power of the changes of level, and a square's two levels. The MIDI
-// files and SoundFonts are checked with seqlib's readers.
+// files and SoundFonts are checked with seqlib's readers, and the WAV files with xsflib's.
 
 #pragma once
 
@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <exception>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -23,12 +24,13 @@
 
 #include "seqlib/midi/performance.h"
 #include "seqlib/midi/reader.h"
-#include "seqlib/read_error.h"
 #include "seqlib/sf2/reader.h"
 #include "seqlib/sf2/soundfont.h"
 #include "seqlib/wav.h"
+#include "xsflib/binary.h"
 #include "xsflib/bytes.h"
 #include "xsflib/files.h"
+#include "xsflib/wav.h"
 
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/sar/formats.h"
@@ -49,21 +51,21 @@ std::string SfzProblem(const Instruments& sfz, const std::vector<std::string>& t
     {
         // sequence_export writes each sample as a mono 16-bit file with seqlib's WavFile. A file passes only when
         // WavFile gives the same bytes for its samples and rate. Any other layout of the header and the chunks fails.
-        seqlib::WavContents wav;
+        xsflib::WavContents wav;
         try
         {
-            wav = seqlib::ReadWav(s.wav);
+            wav = xsflib::ReadWav(s.wav);
         }
-        catch (const seqlib::ReadError&)
+        catch (const xsflib::FormatError&)
         {
             return "broken WAV file " + s.name;
         }
-        if (wav.pcm.channels.size() != 1 || seqlib::WavFile(wav.pcm.channels[0], wav.rate) != s.wav)
+        if (wav.channels.size() != 1 || seqlib::WavFile(wav.channels[0], wav.rate) != s.wav)
         {
             return "broken WAV file " + s.name;
         }
 
-        frames[s.name] = static_cast<uint32_t>(wav.pcm.channels[0].size());
+        frames[s.name] = static_cast<uint32_t>(wav.channels[0].size());
     }
 
     std::set<std::string> names, tracks;
@@ -316,19 +318,31 @@ inline int RunArchiveCheck(int argc, char** argv, const sequence_export::Setting
     return 0;
 }
 
-// The initialAttenuation and the modLfoToVolume generators of the first instrument zone of `sf2` that plays a sample,
-// each 0 where the zone leaves it out, or {0, 0} without such a zone.
-inline std::pair<int, int> AttenuationAndVolumeLfo(const std::vector<uint8_t>& sf2)
+// The index of the first instrument zone of `sf2` that plays a sample at `velocity`, or nothing without one.
+inline std::optional<std::size_t> ZoneAtVelocity(const seqlib::sf2::Records& records, int velocity)
 {
-    const seqlib::sf2::Records records = seqlib::sf2::Read(sf2);
     for (std::size_t z = 0; z + 1 < records.Count("ibag", seqlib::sf2::kBagSize); z++)
     {
         const std::map<uint16_t, uint16_t> gens = records.ZoneGens(z);
-        if (!gens.contains(seqlib::sf2::kSampleId))
+        const auto range = gens.find(seqlib::sf2::kVelRange);
+        if (gens.contains(seqlib::sf2::kSampleId) &&
+            (range == gens.end() || (velocity >= (range->second & 0xFF) && velocity <= (range->second >> 8))))
         {
-            continue;
+            return z;
         }
+    }
 
+    return std::nullopt;
+}
+
+// The initialAttenuation and the modLfoToVolume generators of the first instrument zone of `sf2` that plays a sample at
+// `velocity`, each 0 where the zone leaves it out, or {0, 0} without such a zone.
+inline std::pair<int, int> AttenuationAndVolumeLfo(const std::vector<uint8_t>& sf2, int velocity = 127)
+{
+    const seqlib::sf2::Records records = seqlib::sf2::Read(sf2);
+    if (const std::optional<std::size_t> z = ZoneAtVelocity(records, velocity))
+    {
+        const std::map<uint16_t, uint16_t> gens = records.ZoneGens(*z);
         const auto gen = [&](uint16_t op)
         {
             const auto found = gens.find(op);

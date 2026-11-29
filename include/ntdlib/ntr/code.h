@@ -48,6 +48,25 @@ struct LoadedCode
     std::optional<uint32_t> overlay = {};
 };
 
+// The word of `code` at `address`, a multiple of 4. Nothing for an address that isn't a multiple of 4, or whose word
+// isn't all in `code`.
+std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address);
+
+// A word of a game's code that a table expects: the word at `address` of the ARM9 binary, or of the ARM9 overlay
+// `overlay`, decompressed.
+struct GameWord
+{
+    friend bool operator==(const GameWord&, const GameWord&) = default;
+
+    uint32_t address = 0;
+    uint32_t value = 0;
+    int overlay = -1; // -1 for the ARM9 binary
+};
+
+// The first of `words` that `code` doesn't contain at its address (WordAt), or nothing when it contains every one. A
+// word of another binary is missing: one whose `overlay` isn't the overlay of `code`, with -1 for the ARM9 binary.
+std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const GameWord> words);
+
 // The ARM9 binary, decompressed when its module parameters mark it compressed. The bytes after the compressed part
 // follow the decompressed part. Throws xsflib::FormatError when the compressed part doesn't decompress.
 LoadedCode Arm9Code(const Rom& rom);

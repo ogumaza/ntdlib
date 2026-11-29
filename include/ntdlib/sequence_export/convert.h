@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ntdlib/sar/formats.h"
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/performance.h"
 #include "ntdlib/sequence_export/settings.h"
 #include "ntdlib/sequence_export/sfz.h"
@@ -25,16 +26,10 @@ class SoundArchive;
 namespace ntdlib::sequence_export
 {
 
-// Converted files, performance data and statistics for the conversion report.
-struct Conversion
+// Converted files, performance data and statistics for the conversion report. A stereo wave gives two of the
+// SoundFont's `samples`.
+struct Conversion : ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    SfzInstruments sfz;
-    std::size_t samples = 0; // SoundFont samples (two per stereo wave)
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Performs sequence `sound_index` of a CSAR or FSAR archive and builds its MIDI, SoundFont and SFZ files. `program` is

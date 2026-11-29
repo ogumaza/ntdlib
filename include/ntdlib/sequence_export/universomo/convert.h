@@ -30,6 +30,7 @@
 #include "seqlib/sfz/track_file.h"
 
 #include "ntdlib/ntr/rom.h"
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/performance_base.h"
 #include "ntdlib/universomo/formats.h"
 
@@ -63,15 +64,8 @@ Performance Perform(const ntdlib::universomo::Song& song, const ntdlib::universo
                     const PerformOptions& options = {});
 
 // The files of a converted song, its performance, and its statistics for the conversion's report.
-struct Conversion
+struct Conversion : ntdlib::sequence_export::ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    seqlib::sfz::Instruments sfz;
-    std::size_t samples = 0; // SoundFont samples
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Plays `song` and builds its files. `name` is the song's name, and `program` the name that the files' comments give

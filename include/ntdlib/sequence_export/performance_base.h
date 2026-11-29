@@ -12,9 +12,17 @@
 #include <vector>
 
 #include "seqlib/midi/performance.h"
+#include "xsflib/known_bugs.h"
 
 namespace ntdlib::sequence_export
 {
+
+// The approximations of a note that the hardware plays with linear interpolation of its sample's points, and of one
+// that it plays with none. A SoundFont synth plays every note with its interpolation.
+inline constexpr const char* kLinearInterpolation =
+    "linear sample interpolation (SoundFont uses the synth's interpolation)";
+inline constexpr const char* kNoInterpolation =
+    "uninterpolated sample playback (SoundFont uses the synth's interpolation)";
 
 // A recorded sequence: seqlib's Performance, with what the performer found while playing it.
 struct PerformanceBase : seqlib::midi::Performance
@@ -45,6 +53,19 @@ struct PerformanceBase : seqlib::midi::Performance
         loops = 0;
     }
 
+    // Adds `bug` to fixed_bugs, unless it's there already.
+    void AddFixedBug(const xsflib::KnownBug& bug)
+    {
+        const auto same = [&bug](const xsflib::KnownBug& fixed)
+        {
+            return fixed.id == bug.id;
+        };
+        if (std::none_of(fixed_bugs.begin(), fixed_bugs.end(), same))
+        {
+            fixed_bugs.push_back(bug);
+        }
+    }
+
     // MIDI attenuation in dB. CC11 stops at 127. All CC11 values scale equally to fit. The tracks keep their balance.
     // SFZ adds this gain back.
     double level_cut_db = 0.0;
@@ -57,6 +78,9 @@ struct PerformanceBase : seqlib::midi::Performance
 
     // Counts of features approximated or omitted in MIDI/SoundFont output.
     std::map<std::string, uint32_t> approximations;
+
+    // The known bugs of the driver whose fixed form the conversion played, each once, in the order first played.
+    std::vector<xsflib::KnownBug> fixed_bugs;
 };
 
 } // namespace ntdlib::sequence_export

@@ -66,18 +66,6 @@ uint32_t BranchTarget(uint32_t address, uint32_t instruction)
     return address + 8 + static_cast<uint32_t>(words) * 4;
 }
 
-// The word of `code` at `address`, or nothing outside it.
-std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address)
-{
-    if (code.bytes.size() < 4 || address < code.address || address % 4 != 0 ||
-        address - code.address > code.bytes.size() - 4)
-    {
-        return std::nullopt;
-    }
-
-    return xsflib::LoadLe32(&code.bytes[address - code.address]);
-}
-
 // The start-up decompressor at `routine`, when it has the decompressor's start and a return within reach.
 std::optional<StartupDecompressor> DecompressorAt(const LoadedCode& code, uint32_t call, uint32_t routine)
 {
@@ -158,6 +146,29 @@ std::vector<uint8_t> UncompressBackward(std::span<const uint8_t> data)
     }
 
     return out;
+}
+
+std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address)
+{
+    if (code.bytes.size() < 4 || address < code.address || address % 4 != 0 ||
+        address - code.address > code.bytes.size() - 4)
+    {
+        return std::nullopt;
+    }
+
+    return xsflib::LoadLe32(&code.bytes[address - code.address]);
+}
+
+std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const GameWord> words)
+{
+    const auto missing = [&](const GameWord& word)
+    {
+        const bool same_binary = word.overlay < 0 ? !code.overlay : code.overlay == static_cast<uint32_t>(word.overlay);
+        return !same_binary || WordAt(code, word.address) != word.value;
+    };
+    const auto found = std::ranges::find_if(words, missing);
+
+    return found == words.end() ? std::nullopt : std::optional<GameWord>(*found);
 }
 
 LoadedCode Arm9Code(const Rom& rom)

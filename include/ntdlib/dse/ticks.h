@@ -8,9 +8,13 @@
 // value Driver::kSlowTickMicroseconds. The tick belongs to the game's settings, not to the build of its driver: one
 // image can start the same driver twice with different settings. A game's rows therefore give the tick by the path of
 // the songs and the banks of sound effects. ticks.cpp gives the addresses where each game sets it.
+//
+// A game's start-up may also take voices of the driver for other work, such as a player of streams. HeldVoicesOf gives
+// them.
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -31,5 +35,9 @@ struct GameTick
 // The tick of the songs and the sound effects at `path`, a path that FindFiles gives, in the game whose header gives
 // `game_code` (4 letters). The rows match the code's first three letters, for every region of a game.
 GameTick TickOf(std::string_view game_code, std::string_view path);
+
+// The voices that the game whose header gives `game_code` holds from its start-up on, a bit for each, for
+// Driver::HoldVoices. 0 for a game that holds none. A game matches by the code's first three letters.
+uint16_t HeldVoicesOf(std::string_view game_code);
 
 } // namespace ntdlib::dse

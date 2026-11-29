@@ -12,7 +12,7 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | Module | What it contains |
 |---|---|
 | `ntdlib::commands` | A common form for the commands of the consoles' sequences, with their values in units that are the same on every console |
-| `ntdlib::common` | The consoles' address types, the PowerPC's negated fused multiply-adds, the PowerPC's and ARM's conversions of a float to a 32-bit integer, AArch64's floating-point minimum and maximum and its reciprocal's estimate and step, DOL executables, REL modules, the builds of the Wii's sound code that a main.dol links, a decoder of the DEFLATE and zlib streams in GSF files and Rare's N64 blocks, the decoders of Yay0 and Yaz0, the music that a game plays as several sequences together (`ntdlib/sound_pieces.h`), the length of a held note (`ntdlib/held_notes.h`), the rounding of a value up to a multiple and of a float to the nearest 32-bit integer (`ntdlib/rounding.h`), and a number with leading zeros as a game writes it in a file name (`ntdlib/zero_padded.h`) |
+| `ntdlib::common` | The consoles' address types, the PowerPC's negated fused multiply-adds, the PowerPC's and ARM's conversions of a float to a 32-bit integer, AArch64's floating-point minimum and maximum and its reciprocal's estimate and step, DOL executables, REL modules, the builds of the Wii's sound code that a main.dol links, a decoder of the DEFLATE and zlib streams in GSF files and Rare's N64 blocks, the decoders of Yay0 and Yaz0, the music that a game plays as several sequences together (`ntdlib/sound_pieces.h`), the length of a held note (`ntdlib/held_notes.h`), the rounding of a value up to a multiple and of a float to the nearest 32-bit integer (`ntdlib/rounding.h`), a number with leading zeros as a game writes it in a file name (`ntdlib/zero_padded.h`), bytes mapped at a base address that a driver's code reads by address (`ntdlib/mapped_bytes.h`), and the warnings that the models of drivers collect (`ntdlib/warnings.h`) |
 | `ntdlib::ppc` | A PowerPC interpreter for the GameCube, the Wii and the Wii U |
 | `ntdlib::dsp` | The DSP of the GameCube, the Wii and the Wii U, with each console's memory, and the accelerator's reads and the accumulators' helpers for models of a DSP program |
 | `ntdlib::flipper` | The devices that the GameCube and the Wii share (the DSP interface, the audio interface, EXI, a disc of files and the hardware page's shared blocks), and the parts of a machine for game mode that don't depend on its other devices, with a snapshot of the devices that both consoles have. Also the host's side of the Z2 start-up's parameters and the wave list that a rip writes into a JAudio driver's parameters |
@@ -57,9 +57,12 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::dse_layout` | A game's DSE files cut into pieces for an editor by the rules of `ntdlib::sar_layout`: the tracks of each song and sound effect, decoded into the form of `ntdlib::commands`, and the runs of bytes between them. Joining the pieces gives each file back byte for byte. After an edit, joining lays the pieces out again and writes the sizes, the offsets and the table of a bank of sound effects |
 | `ntdlib::dse_player` | DSE's songs and sound effects on the models of DSE's driver, the DS's sound driver and the sound unit, with the steps of xsflib's archive mode |
 | `ntdlib::dse_lengths` | The length analysis of DSE's songs and sound effects on the model of DSE's driver, with xsflib's analysis |
+| `ntdlib::nspace` | n-Space's music system for the DS. A game plays each song as a run of a sound archive's streams. The module reads the music bank (`DigitalMusic.smb`), and gives the order in which the game plays a song's streams, the song's length and samples, the files in a cartridge image or in its file pack, the songs' names that an image contains, and the addresses of the system's routines in the games read. It links `ntdlib::sdat` and `ntdlib::ntr` |
 | `ntdlib::universomo` | The files of Universomo's sound driver for the DS: songs (.ums), the sample bank (.usb) and the table of sounds. The walk of a song through the driver's update gives its rows, its orders and its length in frames |
 | `ntdlib::universomo_player` | A model of Universomo's sequencer: the sound commands that it sends for a song on each call of its update, a frame at a time. It links `ntdlib::universomo` and `ntdlib::ntr_snd` |
 | `ntdlib::spd` | Nintendo SPD's sound driver for the DS, as in Super Princess Peach: the reader of its sound data, and a model of the whole driver. The model gives the driver's writes to the sound unit's registers a frame at a time. The length of a sound for a rip: a loop's pass, the last note of a sound that ends, or a note held without end. It links `ntdlib::ntr` |
+| `ntdlib::krawall` | Krawall, the GBA's player of XM and S3M modules: its builds, its modules and their patterns, the decoder and the encoder of their commands in the form of `ntdlib::commands`, the packed music files of its modified build, the instruments and samples, a model of the player, a model of its software mixer up to the sums of each sample (`ntdlib/krawall/mixer.h`), and the walk that finds a piece's loop and measures its length (`ntdlib/krawall/walk.h`). A console's output derives from the mixer |
+| `ntdlib::krawall_ntr` | Krawall on the DS: the known games, their music files and sample files as the games' loaders place them, and the player with the DS's mixer. It links `ntdlib::krawall` and `ntdlib::ntr` |
 | `ntdlib::arm` | An interpreter of the DS's ARM7TDMI and ARM946E-S: the ARM and Thumb instruction sets, the exceptions, and the ARM946E-S's system control coprocessor with its tightly coupled memories |
 | `ntdlib::arm_assembler` | An assembler of the few ARM instructions that a stub uses: a short program, written into a game's memory, that calls the game's routines. Constants go in a literal pool, and branches and loads of addresses go to labels |
 | `ntdlib::arm_routine` | A reader of ARM routines as steps: the calls with the values of their arguments, the loads with their bases and offsets, the compares, the branches and the returns. Rules on the steps find a routine by its shape in the many ways that compilers write it |
@@ -74,11 +77,14 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::dse_rip` | Ripping DSE's songs and sound effects into PSF sets: the same parts as `ntdlib::ntr_rip` gives for sound archives |
 | `ntdlib::sequence_export` | Conversion of NintendoWare's sound archives to MIDI, SoundFont 2 and SFZ files through seqlib. Also the command-line frame of a converter |
 | `ntdlib::sequence_export_jaudio` | Conversion of JAudio's sound data to MIDI, SoundFont 2 and SFZ files, from a game's folder, disc image or title. A converter of NintendoWare's sound archives can take JAudio games with it too. A conversion can play other sounds beside its sequence. Jungle Beat's chord layers use that. It links `ntdlib::sequence_export`, `ntdlib::jaudio` and `ntdlib::disc` |
-| `ntdlib::sequence_export_ntr` | Conversion of the DS's sound archives to MIDI, SoundFont 2 and SFZ files, on the model of the DS's sound driver. A cartridge image's DSE files, Universomo's songs and Nintendo SPD's sounds convert with them. It links `ntdlib::sequence_export`, `ntdlib::ntr_archive_player`, `ntdlib::sequence_export_dse`, `ntdlib::sequence_export_universomo` and `ntdlib::sequence_export_spd` |
+| `ntdlib::sequence_export_ntr` | Conversion of the DS's sound archives to MIDI, SoundFont 2 and SFZ files, on the model of the DS's sound driver. A cartridge image's DSE files, Universomo's songs, Nintendo SPD's sounds and Krawall's music convert with them. It links `ntdlib::sequence_export`, `ntdlib::ntr_archive_player`, `ntdlib::sequence_export_dse`, `ntdlib::sequence_export_universomo`, `ntdlib::sequence_export_spd` and `ntdlib::sequence_export_krawall_ntr` |
 | `ntdlib::sequence_export_ntr_profiles` | The profiles of known DS games (`ntdlib::ntr_profiles`) as the options and arrangements of a converter of the DS's sound archives. It links `ntdlib::sequence_export_ntr` and `ntdlib::ntr_profiles` |
 | `ntdlib::sequence_export_dse` | Conversion of DSE's songs and sound effects to MIDI, SoundFont 2 and SFZ files, on the models of DSE's driver and the DS's sound driver. It links `ntdlib::sequence_export` and `ntdlib::dse_player` |
 | `ntdlib::sequence_export_universomo` | Conversion of Universomo's songs to MIDI, SoundFont 2 and SFZ files, on the model of its sequencer, and the songs of a cartridge image. It links `ntdlib::sequence_export` and `ntdlib::universomo_player` |
+| `ntdlib::sequence_export_krawall_ntr` | Conversion of the music files of a DS game with Krawall to MIDI and SoundFont 2 files, on the model of the player with the DS's mixer, and the music files of a cartridge image. It links `ntdlib::sequence_export`, `ntdlib::sequence_export_krawall` and `ntdlib::krawall_ntr` |
 | `ntdlib::sequence_export_spd` | Conversion of Nintendo SPD's sounds to MIDI, SoundFont 2 and SFZ files, on the model of its driver, and the sounds of a cartridge image. It links `ntdlib::sequence_export`, `ntdlib::spd` and `ntdlib::sdat` |
+| `ntdlib::sequence_export_steps` | The steps that the conversions of several drivers share, without the converters' layer: the writer of a channel's track, the bars of a module's MIDI file, the comparison of a loop's first two passes, the parts of a SoundFont and a performance's events. Built with `NTDLIB_EXPORT_STEPS` |
+| `ntdlib::sequence_export_krawall` | Conversion of Krawall's modules to MIDI and SoundFont 2 files, with the performance for an editor. It plays the module on the model of `ntdlib::krawall` with a console's mixer, which the caller supplies. It links `ntdlib::krawall` and `ntdlib::sequence_export_steps`. Built with `NTDLIB_EXPORT_STEPS` |
 
 `ntdlib::testing` contains builders of small synthetic sound archives, JAudio files, DS cartridge images,
 DOL and NSO executables and other files for unit tests, the length analysis's cases for the tests of rip tools, the
@@ -136,7 +142,8 @@ the same way.
 | Option | Default | Effect |
 |---|---|---|
 | `NTDLIB_DISC` | on when built alone | `ntdlib::disc_containers`, the compressed containers of disc images, and `ntdlib::musyx_catalogue`. Requires zlib, Zstandard, liblzma and bzip2. |
-| `NTDLIB_SEQUENCE_EXPORT` | off | `ntdlib::sequence_export` and the `ntdlib::sequence_export_*` modules, the conversion to MIDI, SoundFont 2 and SFZ. Requires seqlib. |
+| `NTDLIB_SEQUENCE_EXPORT` | off | `ntdlib::sequence_export` and the `ntdlib::sequence_export_*` modules, the conversion to MIDI, SoundFont 2 and SFZ. Turns on `NTDLIB_EXPORT_STEPS`. Requires seqlib. |
+| `NTDLIB_EXPORT_STEPS` | off | `ntdlib::sequence_export_steps` and `ntdlib::sequence_export_krawall`, without the converters' layer. Requires seqlib. |
 | `NTDLIB_CTR` | on when built alone | `ntdlib::ctr`, the 3DS's DSP in Teakra and archive mode's model on it. Off with `NTDLIB_INSTALL`. A project that turns it on and adds Teakra too adds Teakra first. |
 | `NTDLIB_TESTS` | on when built alone | The tests, registered with CTest. |
 | `NTDLIB_INSTALL` | off | Installs the headers, the libraries and the CMake package. A build of ntdlib alone installs its copy of xsflib too. Requires installed copies of the libraries above. |
@@ -173,12 +180,13 @@ From installed copies (`cmake --install build` after configuring each library wi
 installed first:
 
 ```cmake
-find_package(ntdlib 7.0 REQUIRED)
+find_package(ntdlib 8.0 REQUIRED)
 target_link_libraries(my_program PRIVATE ntdlib::sar)
 ```
 
-ntdlib's package finds xsflib, and seqlib with `NTDLIB_SEQUENCE_EXPORT`. A project that uses
-`ntdlib::sequence_export` adds seqlib first. Then it sets `NTDLIB_SEQUENCE_EXPORT` and adds xsflib and ntdlib.
+ntdlib's package finds xsflib, and seqlib with `NTDLIB_EXPORT_STEPS`. `NTDLIB_SEQUENCE_EXPORT` turns that option
+on. A project that uses `ntdlib::sequence_export` or the steps adds seqlib first. Then it sets
+`NTDLIB_SEQUENCE_EXPORT` or `NTDLIB_EXPORT_STEPS` and adds xsflib and ntdlib.
 
 ## Licence
 

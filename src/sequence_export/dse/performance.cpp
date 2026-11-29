@@ -9,7 +9,9 @@
 // A voice whose hardware volume is 0 is silent on the console (VoiceView::volume). The driver squares the voice's
 // product of volumes, and a quiet channel or the end of a release gives 0 well before the envelope's level does. A part
 // all of whose notes are silent and released stops with CC120, and so does a part whose last voice ends. A part whose
-// notes are silent but held takes a CC11 of 0 until one of its voices sounds again.
+// notes are silent but held takes a CC11 of 0 until one of its voices sounds again. A stopped voice can sound again
+// before its envelope ends, through the channel's volume, a fade or a volume LFO. The part's stop then becomes a CC11
+// of 0 up to there, unless a note has started on the part since.
 //
 // The driver runs a tick about every 10 ms, or once a video frame where the game's settings give the tick of 16.715
 // ms (PerformOptions::tick_microseconds). A sequence's tempo adds to a counter each tick, and a tick of the sequence
@@ -27,6 +29,7 @@
 
 #include "ntdlib/sequence_export/dse/performance.h"
 
+#include "ntdlib/sequence_export/dse/convert.h"
 #include "performance_internal.h"
 
 namespace ntdlib::sequence_export::dse
@@ -39,8 +42,8 @@ Performer::Performer(const SequenceFiles& files, const PerformOptions& options, 
                      const std::array<uint8_t, 16>& part_limits, const LoopReplay& replay)
     : files_(files),
       options_(options),
-      player_(std::make_unique<Player>(
-          ntdlib::dse::PlayerOptions{.build = options.build, .tick_microseconds = options.tick_microseconds})),
+      player_(std::make_unique<Player>(ntdlib::dse::PlayerOptions{
+          .build = options.build, .tick_microseconds = options.tick_microseconds, .held_voices = options.held_voices})),
       nominal_tick_ms_(options.tick_microseconds / 1000.0),
       s_(replay, 1000.0 * static_cast<double>(player_->TickClocks()) / ntdlib::ntr::kSystemClockHz, level_scale,
          part_limits)
@@ -241,37 +244,72 @@ void Performer::OnNote(const NoteEvent& e)
     // A voice that another note takes stops at once on the console. A note of a key group that allows one voice takes
     // the voice of the group's last note on the channel. Its exclusive class cuts that note where both share a part
     // and a preset (PresetZone::exclusive_class).
-    std::vector<MidiNote> exclusive_cuts;
+    std::vector<ExclusiveCut> exclusive_cuts;
+    std::array<bool, kVoices> groups{};
     for (int v = 0; v < kVoices; v++)
     {
         const auto index = static_cast<std::size_t>(v);
-        if ((e.voices & (1u << v)) == 0 || s_.voices[index] == 0)
+        if ((e.voices & (1u << v)) == 0)
+        {
+            continue;
+        }
+
+        groups[index] = s_.exclusive[index] != 0 && Driver().GetVoice(v).key_group == s_.exclusive[index];
+        if (s_.voices[index] == 0)
         {
             continue;
         }
 
         const auto found = s_.notes.find(s_.voices[index]);
-        const bool exclusive = s_.exclusive[index] != 0 && Driver().GetVoice(v).key_group == s_.exclusive[index] &&
-                               found != s_.notes.end() && found->second.track == e.channel;
+        const bool exclusive = groups[index] && found != s_.notes.end() && found->second.track == e.channel;
         if (const std::optional<MidiNote> rings = LeaveVoice(v, true, 0.0); rings && exclusive)
         {
-            exclusive_cuts.push_back(*rings);
+            exclusive_cuts.push_back({.voice = v, .track = rings->track, .part = rings->part, .preset = rings->preset});
         }
         else if (rings)
         {
-            Approximate("note cut short by another note's voice (rings on in its release)");
+            Approximate(kCutLine);
         }
     }
 
+    // The exclusive class also cuts the notes that a note of this tick cut on a voice that this note takes, where the
+    // driver took that note back (State::unstarted_cuts). LeaveVoice takes back a note of this tick whose voices this
+    // note takes, and adds its cuts there.
+    for (int v = 0; v < kVoices; v++)
+    {
+        if ((e.voices & (1u << v)) == 0)
+        {
+            continue;
+        }
+
+        const auto on_voice = [v](const ExclusiveCut& cut)
+        {
+            return cut.voice == v;
+        };
+        for (const ExclusiveCut& cut : s_.unstarted_cuts | std::views::filter(on_voice))
+        {
+            if (groups[static_cast<std::size_t>(v)] && cut.track == e.channel)
+            {
+                exclusive_cuts.push_back(cut);
+            }
+            else
+            {
+                Approximate(kCutLine);
+            }
+        }
+        std::erase_if(s_.unstarted_cuts, on_voice);
+    }
+
     // A note that gets no voice plays nothing on the console. It gets no MIDI note.
+    const UnstartedNote event{.tick = s_.tick,
+                              .length = e.length,
+                              .track = static_cast<uint8_t>(e.track),
+                              .key = e.key,
+                              .velocity = e.velocity,
+                              .offset = e.offset};
     if (e.voices == 0)
     {
-        s_.out.unstarted.push_back({.tick = s_.tick,
-                                    .length = e.length,
-                                    .track = static_cast<uint8_t>(e.track),
-                                    .key = e.key,
-                                    .velocity = e.velocity,
-                                    .offset = e.offset});
+        ListUnstarted(event, e.channel, e.key);
         return;
     }
 
@@ -280,6 +318,9 @@ void Performer::OnNote(const NoteEvent& e)
     {
         first_voice++;
     }
+    // The note's approximations wait for the end of the driver's tick (KeepStarts), and so does the test of its phase.
+    std::map<std::string, uint32_t> lines;
+    const uint16_t doubled = DoubledVoices(e.voices);
 
     // The note's key is its voices' key: a channel with random keys gives the note another key than the event's. The
     // settings that the tick's events have changed so far come first. The note then goes to another part when a note
@@ -309,9 +350,9 @@ void Performer::OnNote(const NoteEvent& e)
     if ((other_pitch || taken || other_pan) &&
         !s_.recorder.Switch(s_.out, output, s_.tick, [this, &e](uint8_t part) { return PartSounds(e.channel, part); }))
     {
-        Approximate(other_pitch ? "note on a part whose pitch another note moves (no MIDI channel free)"
-                    : taken     ? "note off its timer's pitch on a shared part (no MIDI channel free)"
-                                : "note at another pan than the notes on its part (no MIDI channel free)");
+        lines[other_pitch ? "note on a part whose pitch another note moves (no MIDI channel free)"
+              : taken     ? "note off its timer's pitch on a shared part (no MIDI channel free)"
+                          : "note at another pan than the notes on its part (no MIDI channel free)"]++;
     }
     if (options_.build == ntdlib::dse::Build::kOldest)
     {
@@ -328,39 +369,44 @@ void Performer::OnNote(const NoteEvent& e)
     key.build = options_.build;
 
     // SoundFont holds a pitch LFO and a volume LFO, each a triangle without a fade (convert.h). A zone's level takes
-    // the shift of its volume LFOs from the note's start (VolumeShiftDb). For a target that plays no volume LFO, the
-    // zone plays at the LFOs' mean power instead, without them (PerformOptions::volume_lfos_as_mean_power).
+    // the shift of its volume LFOs from the note's start (VolumeShiftDb), and its tuning and pan the middle of its
+    // pitch and pan LFOs (CentredZone). For a target that plays no volume LFO, the zone plays at the LFOs' mean power
+    // instead, without them (PerformOptions::volume_lfos_as_mean_power).
     std::set<uint8_t> outputs;
     for (const LfoShape& lfo : PresetLfos(key, options_.tick_microseconds))
     {
         if (lfo.output == kVolumeOutput && options_.volume_lfos_as_mean_power)
         {
-            Approximate("volume LFO (played at its mean level)");
+            lines["volume LFO (played at its mean level)"]++;
             continue;
         }
 
         if (lfo.output == kVolumeOutput && lfo.delay > 0.0)
         {
-            Approximate("volume LFO's shift of the level before the LFO's delay ends (from the note's start)");
+            lines["shift of the level by a volume LFO before its delay ends (from the note start)"]++;
+        }
+        if (lfo.output != kVolumeOutput && lfo.offset != 0.0 && (lfo.delay > 0.0 || lfo.fade > 0.0))
+        {
+            lines["middle of a pitch or pan LFO before its delay or fade ends (from the note start)"]++;
         }
 
         if (lfo.output == kPanOutput)
         {
-            Approximate("pan LFO (omitted from SoundFont)");
+            lines["pan LFO (omitted from SoundFont)"]++;
         }
         else if (!outputs.insert(lfo.output).second)
         {
-            Approximate("second LFO of the pitch or the volume (omitted from SoundFont)");
+            lines["second LFO of the pitch or the volume (omitted from SoundFont)"]++;
         }
         else
         {
             if (!lfo.triangle)
             {
-                Approximate("LFO waveform other than a triangle (a triangle in SoundFont)");
+                lines["LFO waveform other than a triangle (a triangle in SoundFont)"]++;
             }
             if (lfo.fade > 0.0)
             {
-                Approximate("LFO fade-in (omitted from SoundFont)");
+                lines["LFO fade-in (omitted from SoundFont)"]++;
             }
         }
     }
@@ -369,8 +415,14 @@ void Performer::OnNote(const NoteEvent& e)
     const uint32_t preset = seqlib::midi::PresetIndex(s_.out.presets, key);
     s_.out.preset_keys.resize(s_.out.presets.size());
     s_.out.preset_keys[preset].insert(midi_key);
-    MidiNote note{
-        .held = true, .track = e.channel, .part = output.part, .key = midi_key, .voices = e.voices, .preset = preset};
+    MidiNote note{.held = true,
+                  .track = e.channel,
+                  .part = output.part,
+                  .key = midi_key,
+                  .voices = e.voices,
+                  .preset = preset,
+                  .frame = s_.frame,
+                  .event = event};
     note.own_part = own_part && !PartSounds(e.channel, output.part);
     const PartSend send =
         PartSounds(e.channel, output.part) ? PartSend{pitch, pitch, 0.0} : AlonePitch(e.number, note, pitch);
@@ -378,16 +430,25 @@ void Performer::OnNote(const NoteEvent& e)
     s_.recorder.SendPitch(s_.out, output, s_.tick, send.pitch);
     SetPartBend(e.channel, output.part, send, 0.0);
 
-    for (const MidiNote& cut : exclusive_cuts)
+    for (const ExclusiveCut& cut : exclusive_cuts)
     {
         if (cut.part != output.part || cut.preset != preset)
         {
-            Approximate("note cut short by another note's voice (rings on in its release)");
+            Approximate(kCutLine);
+        }
+        else
+        {
+            note.exclusive_cuts.push_back(cut);
         }
     }
 
     const auto velocity = static_cast<uint8_t>(std::clamp<int>(e.velocity, 1, 127));
+    note.zones = ListZones(key, preset, midi_key, velocity, lines);
     note.id = s_.recorder.NoteOn(s_.out, output, s_.tick, midi_key, velocity);
+    note.starting = true;
+    note.doubled = doubled;
+    note.start_lines = std::move(lines);
+    note.start_ms = s_.TickMs(s_.tick);
     s_.notes[e.number] = note;
     RecordNote(note.id, e);
 
@@ -401,12 +462,50 @@ void Performer::OnNote(const NoteEvent& e)
             s_.volumes[static_cast<std::size_t>(v)] = kFullVolume;
             const VoiceView view = Driver().GetVoice(v);
             s_.release_ticks[static_cast<std::size_t>(v)] = view.release_ticks;
+            s_.fits[static_cast<std::size_t>(v)] = {};
             s_.exclusive[static_cast<std::size_t>(v)] = view.key_group_voices == 1 ? view.key_group : 0;
         }
     }
+}
 
-    s_.last_change_ms = s_.TickMs(s_.tick);
-    s_.last_note_ms = s_.last_change_ms;
+std::vector<ZoneFit> Performer::ListZones(const PresetKey& key, uint32_t preset, uint8_t midi_key, uint8_t velocity,
+                                          std::map<std::string, uint32_t>& lines)
+{
+    auto zones = preset_zones_.find(preset);
+    if (zones == preset_zones_.end())
+    {
+        const ntdlib::dse::WaveBank* bank = BankSet(files_).Bank(key.bank);
+        zones =
+            preset_zones_.emplace(preset, bank != nullptr ? PresetZones(*bank, key) : std::vector<PresetZone>{}).first;
+    }
+
+    const std::vector<LfoShape> shapes = PresetLfos(key, options_.tick_microseconds);
+    std::vector<ZoneFit> fits;
+    double volume_lfo_db = 0.0;
+    for (const PresetZone& z : zones->second)
+    {
+        if (midi_key < z.low_key || midi_key > z.high_key || velocity < z.low_velocity || velocity > z.high_velocity)
+        {
+            continue;
+        }
+
+        fits.push_back({.wave = z.wave, .fit = EnvelopeFitOf(z.envelope, options_.tick_microseconds)});
+        const PresetZone centred = CentredZone(z, shapes, false);
+        volume_lfo_db = std::max(
+            volume_lfo_db, options_.volume_lfos_as_mean_power
+                               ? MeanPowerDepartureDb(shapes, centred, ZoneHeadroomDb(centred, options_.linear_pans),
+                                                      velocity, options_.one_velocity_range ? 1 : kMostMeanPowerRanges)
+                               : VolumeLfoDepartureDb(shapes, centred, velocity));
+    }
+
+    if (volume_lfo_db > kVolumeLfoDepartureDb)
+    {
+        lines[options_.volume_lfos_as_mean_power
+                  ? "mean level of a volume LFO at the note velocity (more than 1 dB off)"
+                  : "level of a volume LFO at the note velocity (more than 1 dB off in SoundFont)"]++;
+    }
+
+    return fits;
 }
 
 void Performer::OnRelease(int voice)
@@ -418,7 +517,23 @@ void Performer::OnRelease(int voice)
         return;
     }
 
+    // A release in the driver's tick that started the note stops its voices before the driver sets them up.
     MidiNote& note = found->second;
+    if (note.frame == s_.frame)
+    {
+        Unstart(number);
+        return;
+    }
+
+    for (int v = 0; v < kVoices; v++)
+    {
+        if ((note.voices & (1u << v)) != 0)
+        {
+            note.release_volume = std::max(note.release_volume, s_.volumes[static_cast<std::size_t>(v)]);
+        }
+    }
+    note.release_frame = s_.frame;
+
     s_.recorder.NoteOff(s_.out, static_cast<uint8_t>(note.track), s_.tick, note.part, note.key, note.id);
     note.held = false;
 }

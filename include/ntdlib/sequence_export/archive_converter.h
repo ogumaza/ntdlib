@@ -162,6 +162,7 @@ std::string UsageText(const ArchiveConverter<Archive>& archive_converter)
     text += "options:\n";
     text += OutputOnlyHelp("archive", "BGM");
     text += kLoopsHelp;
+    text += kFixDriverBugsHelp;
     text += "  --seed N       " + c.seed_option + "\n";
     text += "  --var N=V      set variable N (0-15 player, 16-31 global) to V before each\n";
     text += "                 sequence starts; repeat for more variables\n";

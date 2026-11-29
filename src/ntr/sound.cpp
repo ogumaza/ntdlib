@@ -366,6 +366,11 @@ bool SoundUnit::Busy(int channel) const
     return channels_[static_cast<std::size_t>(channel)].busy;
 }
 
+ChannelControl SoundUnit::ControlOf(int channel) const
+{
+    return DecodeChannelControl(Control(channel));
+}
+
 bool SoundUnit::CapturesRun() const
 {
     return captures_[0].busy || captures_[1].busy;
@@ -379,16 +384,18 @@ uint32_t SoundUnit::Phase() const
 SoundUnit::ChannelPlace SoundUnit::PlaceOf(int index) const
 {
     const Channel& channel = channels_[static_cast<std::size_t>(index)];
-    const uint32_t control = Control(index);
-    if (FormatOf(control) != ChannelFormat::kPsg)
+    const ChannelControl settings = ControlOf(index);
+    if (settings.format != ChannelFormat::kPsg)
     {
-        return {.playing = channel.busy, .loops = RepeatOf(control) == 1, .position = channel.position};
+        const bool loops = settings.repeat == ChannelRepeat::kLoop;
+        return {.playing = channel.busy, .loops = loops, .started = channel.delay == 0, .position = channel.position};
     }
 
     constexpr uint32_t kRectangleSteps = 8;
     constexpr uint32_t kNoiseSteps = 0x7FFF;
     return {.playing = channel.busy,
             .loops = true,
+            .started = channel.delay == 0,
             .position = channel.position % (Twin(index) >= 14 ? kNoiseSteps : kRectangleSteps)};
 }
 
@@ -476,7 +483,7 @@ void SoundUnit::WriteByte(uint32_t address, uint8_t value)
 void SoundUnit::Start(int index)
 {
     const uint32_t control = Control(index);
-    const ChannelFormat format = FormatOf(control);
+    const ChannelFormat format = DecodeChannelControl(control).format;
     Channel& channel = channels_[static_cast<std::size_t>(index)];
     channel = Channel{
         .busy = true,
@@ -504,6 +511,7 @@ void SoundUnit::Step(int index)
 {
     Channel& channel = channels_[static_cast<std::size_t>(index)];
     const uint32_t control = Control(index);
+    const ChannelControl settings = DecodeChannelControl(control);
     if (!channel.busy)
     {
         // A one-shot wave's last sample has ended. The hold flag keeps it in the output.
@@ -519,7 +527,7 @@ void SoundUnit::Step(int index)
             return;
         }
 
-        if (FormatOf(control) == ChannelFormat::kImaAdpcm)
+        if (settings.format == ChannelFormat::kImaAdpcm)
         {
             // The first word holds the decoder's state. The samples start with the next.
             channel.adpcm = AdpcmHeader(channel.queue[channel.head]);
@@ -533,7 +541,7 @@ void SoundUnit::Step(int index)
     }
     const bool advanced = channel.position != 0;
 
-    if (FormatOf(control) == ChannelFormat::kPsg)
+    if (settings.format == ChannelFormat::kPsg)
     {
         channel.playing = true;
         const int twin = Twin(index);
@@ -550,7 +558,7 @@ void SoundUnit::Step(int index)
         else if (twin >= 8)
         {
             // Each cycle of 8 samples starts with its low part.
-            const uint32_t duty = (control >> 24) & 7;
+            const uint32_t duty = settings.duty;
             channel.sample = duty != 7 && channel.position % 8 >= 7 - duty ? kPsgHigh : kPsgLow;
         }
         else
@@ -566,7 +574,7 @@ void SoundUnit::Step(int index)
 void SoundUnit::StepWave(int index, uint32_t control, bool advanced)
 {
     Channel& channel = channels_[static_cast<std::size_t>(index)];
-    const ChannelFormat format = FormatOf(control);
+    const ChannelFormat format = DecodeChannelControl(control).format;
     const uint32_t loop_words = ChannelWord(index, 0x8) >> 16;
     const uint32_t words = loop_words + ChannelWord(index, 0xC);
     if (words < kMinimumWords)
@@ -577,8 +585,8 @@ void SoundUnit::StepWave(int index, uint32_t control, bool advanced)
     }
 
     const uint32_t end = SamplesIn(format, words);
-    const uint32_t repeat = RepeatOf(control);
-    if (advanced && channel.position >= end && repeat == 1)
+    const ChannelRepeat repeat = DecodeChannelControl(control).repeat;
+    if (advanced && channel.position >= end && repeat == ChannelRepeat::kLoop)
     {
         channel.position = SamplesIn(format, loop_words);
         channel.adpcm = channel.loop_adpcm;
@@ -591,7 +599,7 @@ void SoundUnit::StepWave(int index, uint32_t control, bool advanced)
 
     channel.playing = true;
     channel.sample = WaveSample(index, control);
-    if (repeat == 2 && channel.position + 1 >= end)
+    if (repeat == ChannelRepeat::kOneShot && channel.position + 1 >= end)
     {
         // A one-shot wave's busy bit clears as its last sample starts. The sample plays to the end of its period.
         channel.busy = false;
@@ -603,7 +611,7 @@ int16_t SoundUnit::WaveSample(int index, uint32_t control)
 {
     Channel& channel = channels_[static_cast<std::size_t>(index)];
     const uint32_t word = channel.queue[channel.head];
-    switch (FormatOf(control))
+    switch (DecodeChannelControl(control).format)
     {
     case ChannelFormat::kPcm8:
         return static_cast<int16_t>(static_cast<int8_t>(word >> (8 * (channel.position % 4))) * 256);
@@ -640,13 +648,13 @@ uint32_t SoundUnit::Fetch(int index)
     // A looping wave's words return to the loop's start after the last. The other waves' words run on in memory. An
     // IMA-ADPCM loop never returns to the first word: that word holds the decoder's state.
     Channel& channel = channels_[static_cast<std::size_t>(index)];
-    const uint32_t control = Control(index);
+    const ChannelControl settings = ControlOf(index);
     const uint32_t word = MemoryWord(ChannelWord(index, 0x4) + channel.fetch * 4);
     const uint32_t loop_words = ChannelWord(index, 0x8) >> 16;
     channel.fetch++;
-    if (RepeatOf(control) == 1 && channel.fetch >= loop_words + ChannelWord(index, 0xC))
+    if (settings.repeat == ChannelRepeat::kLoop && channel.fetch >= loop_words + ChannelWord(index, 0xC))
     {
-        channel.fetch = FormatOf(control) == ChannelFormat::kImaAdpcm ? std::max<uint32_t>(loop_words, 1) : loop_words;
+        channel.fetch = settings.format == ChannelFormat::kImaAdpcm ? std::max<uint32_t>(loop_words, 1) : loop_words;
     }
 
     return word;
@@ -703,17 +711,17 @@ void SoundUnit::StepCapture(int index)
 bool SoundUnit::Sides(int index, std::array<int32_t, 2>& sides) const
 {
     const Channel& channel = channels_[static_cast<std::size_t>(index)];
-    const uint32_t control = Control(index);
-    const bool held = !channel.playing && !channel.busy && (control & kHold) != 0;
+    const ChannelControl settings = ControlOf(index);
+    const bool held = !channel.playing && !channel.busy && settings.hold;
     if ((!channel.playing && !held) || Muted(index))
     {
         return false;
     }
 
     // GBATEK's steps: the divider (16.4), the volume (16.11), the pan (16.18), and the cut to 16.8.
-    const int32_t divided = (static_cast<int32_t>(channel.sample) * 16) >> kDivisorShifts[(control >> 8) & 3];
-    const int32_t scaled = divided * Factor(control & 0x7F);
-    const int32_t pan = Factor((control >> 16) & 0x7F);
+    const int32_t divided = (static_cast<int32_t>(channel.sample) * 16) >> kDivisorShifts[settings.divider];
+    const int32_t scaled = divided * Factor(settings.volume);
+    const int32_t pan = Factor(settings.pan);
     sides = {static_cast<int32_t>((int64_t{scaled} * (128 - pan)) >> 10),
              static_cast<int32_t>((int64_t{scaled} * pan) >> 10)};
 

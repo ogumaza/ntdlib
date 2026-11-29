@@ -25,6 +25,7 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/krawall/ntr.h"
 #include "ntdlib/ntr/archive_player.h"
 #include "ntdlib/sdat/formats.h"
 #include "ntdlib/sequence_export/frame.h"
@@ -33,6 +34,7 @@
 #include "ntdlib/sequence_export/ntr/instruments.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
 #include "ntdlib/testing/dse_song_files.h"
+#include "ntdlib/testing/krawall_ntr_files.h"
 #include "ntdlib/testing/nds_files.h"
 #include "ntdlib/testing/sdat_files.h"
 #include "ntdlib/testing/sequence_export_check.h"
@@ -48,6 +50,7 @@ using seqlib::testing::Throws;
 
 namespace dse_song_files = ntdlib::testing::dse_song_files;
 namespace fs = std::filesystem;
+namespace krawall_files = ntdlib::testing::krawall_files;
 namespace nds_files = ntdlib::testing::nds_files;
 namespace universomo_files = ntdlib::testing::universomo_files;
 
@@ -411,8 +414,8 @@ void TestConvertBank()
 }
 
 // The command line on a cartridge image with two sound archives in one file and a third in another, on a loose sound
-// archive, on a file that is neither, and on cartridge images with DSE's songs and sound effects and with
-// Universomo's songs.
+// archive, on a file that is neither, and on cartridge images with DSE's songs and sound effects, with Universomo's
+// songs and with Krawall's music.
 void TestFrame()
 {
     const ntdlib::testing::TempFolder folder("sequence_export_ntr_test");
@@ -499,6 +502,13 @@ void TestFrame()
                               converter) == 0 &&
               passes(only_out / "au82") && !fs::exists(only_out / "au81.mid"),
           "--only picks Universomo's songs by name");
+
+    // Krawall's music files go to the folder krawall, each named after its file, without SFZ files.
+    const fs::path krawall_image = folder.Write(
+        "krawall.nds", nds_files::BuildImage(krawall_files::NtrTestImage(ntdlib::krawall::NtrGames()[0])).first);
+    const fs::path krawall_out = folder.Path() / "krawall_xyz2midi" / "krawall";
+    Check(run(krawall_image) == 0 && passes(krawall_out / "1_Menu") && !fs::exists(krawall_out / "sfz"),
+          "Krawall's music converts");
     Check(run(neither) == 1 && !fs::exists(folder.Path() / "neither_xyz2midi"), "a file that is neither fails");
 
     // A game's profile: its settings give a sequence's program through variable 0, and an arrangement gives another
@@ -674,7 +684,8 @@ void TestDseSongStates()
     Check(second == 0 && second_alone && first == 0 && first_alone, "--only selects one state of a song by its name");
 }
 
-// The help names the inputs "input", because an input is a sound archive or a cartridge image.
+// The help names the inputs "input", because an input is a sound archive or a cartridge image. --fix-driver-bugs
+// follows --loops.
 void TestUsage()
 {
     ArchiveConverter converter;
@@ -687,6 +698,9 @@ void TestUsage()
                     "  --only REGEX   convert matching sequence names (for example --only BGM)\n"
                     "  --loops N") != std::string::npos,
           "the --output and --only lines for inputs, before --loops: " + text);
+    Check(text.find(std::string(ntdlib::sequence_export::kLoopsHelp) +
+                    std::string(ntdlib::sequence_export::kFixDriverBugsHelp) + "  --seed N") != std::string::npos,
+          "the --fix-driver-bugs lines after --loops: " + text);
 }
 
 } // namespace

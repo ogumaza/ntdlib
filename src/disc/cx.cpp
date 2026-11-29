@@ -10,6 +10,7 @@
 #include <span>
 #include <vector>
 
+#include "xsflib/bits.h"
 #include "xsflib/bytes.h"
 
 #include "ntdlib/disc/error.h"
@@ -274,55 +275,21 @@ std::vector<uint8_t> DecodeRunLength(std::span<const uint8_t> data, const Header
     return out;
 }
 
-// Reads the bits of LH data: a byte at a time, each from its top bit down. Throws Error at the end of the data.
-class BitReader
+// Throws the error of LH data whose bits run past its end.
+[[noreturn]] void ThrowTruncated()
 {
-public:
-    BitReader(std::span<const uint8_t> data, size_t at) : data_(data), at_(at)
-    {
-    }
+    throw Error("compressed data is truncated");
+}
 
-    uint32_t Bit()
-    {
-        if (bits_ == 0)
-        {
-            if (at_ >= data_.size())
-            {
-                throw Error("compressed data is truncated");
-            }
+// The bits of LH data: a byte at a time, each from its top bit down.
+using LhBits = xsflib::MsbBitReader<uint8_t>;
 
-            byte_ = data_[at_++];
-            bits_ = 8;
-        }
-
-        --bits_;
-        return byte_ >> bits_ & 1u;
-    }
-
-    // `count` bits, the first one highest.
-    uint32_t Bits(int count)
-    {
-        uint32_t value = 0;
-        for (int i = 0; i < count; ++i)
-        {
-            value = value << 1 | Bit();
-        }
-
-        return value;
-    }
-
-    // The bytes after the last byte read.
-    size_t Left() const
-    {
-        return data_.size() - at_;
-    }
-
-private:
-    std::span<const uint8_t> data_;
-    size_t at_;
-    uint8_t byte_ = 0;
-    int bits_ = 0;
-};
+// A reader of the bits of LH data in `data`, with ThrowTruncated as its end handler. A read past the end of the data
+// then throws Error.
+LhBits LhReader(std::span<const uint8_t> data)
+{
+    return LhBits(data, ThrowTruncated);
+}
 
 // One of LH's two Huffman trees: the symbols' tree of 9-bit entries, and the tree of 5-bit entries that gives the
 // number of bits of a copy's distance. The table starts with its size: a 16-bit little-endian word for 9-bit entries, a
@@ -352,7 +319,7 @@ public:
 
         // The game keeps up to 2^(bits + 1) entries, entry 0 unused.
         const size_t count = std::min((size - field) * 8 / static_cast<size_t>(bits), (size_t{1} << (bits + 1)) - 1);
-        BitReader in(data, at + field);
+        LhBits in = LhReader(data.subspan(at + field));
         entries_.push_back(0);
         for (size_t i = 0; i < count; ++i)
         {
@@ -368,7 +335,7 @@ public:
         return end_;
     }
 
-    uint32_t Decode(BitReader& in) const
+    uint32_t Decode(LhBits& in) const
     {
         const uint32_t offset_mask = (1u << (bits_ - 2)) - 1;
         const uint32_t first_symbol = 1u << (bits_ - 1);
@@ -406,7 +373,7 @@ std::vector<uint8_t> DecompressLh(std::span<const uint8_t> data, const Header& h
 {
     const LhTree symbols(data, header.start, 9);
     const LhTree distances(data, symbols.End(), 5);
-    BitReader in(data, distances.End());
+    LhBits in = LhReader(data.subspan(distances.End()));
     std::vector<uint8_t> out;
     out.reserve(ReserveSize(data, header));
     while (out.size() < header.size)
@@ -444,7 +411,7 @@ std::vector<uint8_t> DecompressLh(std::span<const uint8_t> data, const Header& h
         }
     }
 
-    if (in.Left() > kMaxTrailingBytes)
+    if (in.UnitsLeft() > kMaxTrailingBytes)
     {
         throw Error("LH data is damaged");
     }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 7.3.0 LANGUAGES C CXX)
+project(ntdlib VERSION 8.0.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -13,6 +13,10 @@ endif()
 option(NTDLIB_DISC "Build ntdlib::disc_containers. It requires zlib, Zstandard, liblzma and bzip2 from xsflib."
        ${NTDLIB_TOP_LEVEL})
 option(NTDLIB_SEQUENCE_EXPORT "Build ntdlib::sequence_export, the MIDI, SoundFont 2 and SFZ export. It requires seqlib."
+       OFF)
+# The steps that several drivers' conversions share, and Krawall's conversion, require seqlib. NTDLIB_SEQUENCE_EXPORT
+# turns them on.
+option(NTDLIB_EXPORT_STEPS "Build the steps that several drivers' conversions share, and Krawall's conversion."
        OFF)
 option(NTDLIB_TESTS "Build ntdlib's tests and register them with CTest." ${NTDLIB_TOP_LEVEL})
 option(NTDLIB_INSTALL "Install ntdlib's headers, libraries and CMake package. Requires installed dependencies." OFF)
@@ -30,7 +34,7 @@ if (NOT TARGET xsflib::common)
         set(XSFLIB_INSTALL ${NTDLIB_INSTALL})
         add_subdirectory(externals/xsflib)
     else()
-        find_package(xsflib 1.12 REQUIRED)
+        find_package(xsflib 1.13 REQUIRED)
     endif()
 endif()
 if (NTDLIB_DISC AND NOT TARGET xsflib::lzma)
@@ -38,10 +42,15 @@ if (NTDLIB_DISC AND NOT TARGET xsflib::lzma)
                         "Set it ON before adding xsflib.")
 endif()
 
-# seqlib, for ntdlib::sequence_export. The project that uses ntdlib adds seqlib first. A build of ntdlib alone takes the
-# copy that xsflib adds from its submodule, or finds an installed seqlib.
-if (NTDLIB_SEQUENCE_EXPORT AND NOT TARGET seqlib::seqlib)
-    find_package(seqlib 1.5 REQUIRED)
+# The conversions build on the steps that they share.
+if (NTDLIB_SEQUENCE_EXPORT)
+    set(NTDLIB_EXPORT_STEPS ON)
+endif()
+
+# seqlib, for ntdlib::sequence_export and the steps. The project that uses ntdlib adds seqlib first. A build of ntdlib
+# alone takes the copy that xsflib adds from its submodule, or finds an installed seqlib.
+if (NTDLIB_EXPORT_STEPS AND NOT TARGET seqlib::seqlib)
+    find_package(seqlib 2.0 REQUIRED)
 endif()
 
 if (NTDLIB_TESTS)
@@ -76,9 +85,10 @@ set_property(GLOBAL APPEND PROPERTY NTDLIB_INSTALLED_TARGETS ntdlib_testing)
 # (shortest_decimal.h).
 # The decoders of Yay0 and Yaz0, two compression formats of Nintendo's games.
 # The roundings that several modules share (rounding.h): a value up to a multiple, and a float to a 32-bit integer.
+# The solution of a small system of linear equations, such as a fit's normal equations (linear_system.h).
 # A number with leading zeros, as a game's sprintf writes it in a file name (zero_padded.h).
-xsflib_add_project_library(ntdlib common src/common/dol.cpp src/common/inflate.cpp src/common/rel_module.cpp
-                           src/common/sound_build.cpp src/common/yay0.cpp src/common/yaz0.cpp)
+xsflib_add_project_library(ntdlib common src/common/dol.cpp src/common/inflate.cpp src/common/linear_system.cpp
+                           src/common/rel_module.cpp src/common/sound_build.cpp src/common/yay0.cpp src/common/yaz0.cpp)
 target_link_libraries(ntdlib_common PUBLIC xsflib::common)
 xsflib_add_project_test(ntdlib inflate ntdlib::common)
 xsflib_add_project_test(ntdlib rel_module ntdlib::common)
@@ -87,6 +97,7 @@ xsflib_add_project_test(ntdlib aarch64 ntdlib::common)
 xsflib_add_project_test(ntdlib fused ntdlib::common)
 xsflib_add_project_test(ntdlib shortest_decimal ntdlib::common)
 xsflib_add_project_test(ntdlib rounding ntdlib::common)
+xsflib_add_project_test(ntdlib linear_system ntdlib::common)
 xsflib_add_project_test(ntdlib zero_padded ntdlib::common)
 xsflib_add_project_test(ntdlib first_sample ntdlib::common)
 xsflib_add_project_test(ntdlib dol ntdlib::common)
@@ -316,6 +327,14 @@ xsflib_add_project_library(ntdlib dse_lengths src/dse/length_model.cpp)
 target_link_libraries(ntdlib_dse_lengths PUBLIC ntdlib::dse_player xsflib::rip)
 xsflib_add_project_test(ntdlib dse_length_model ntdlib::dse_lengths)
 
+# n-Space's music system for the DS: the music bank that lists each song as a run of a sound archive's streams, the
+# order in which the game plays them, the songs' samples, the files in a cartridge image or its file pack, and the
+# addresses of the system's routines in the games read.
+xsflib_add_project_library(ntdlib nspace src/nspace/song.cpp src/nspace/player.cpp src/nspace/driver.cpp
+                           src/nspace/game.cpp)
+target_link_libraries(ntdlib_nspace PUBLIC ntdlib::sdat ntdlib::ntr)
+xsflib_add_project_test(ntdlib nspace ntdlib::nspace)
+
 # The readers of the files of Universomo's sound driver for the DS: songs (.ums), the sample bank (.usb) and the table
 # of sounds. The walk of a song through the driver's update gives its rows, its orders and its length.
 xsflib_add_project_library(ntdlib universomo src/universomo/formats.cpp src/universomo/walk.cpp)
@@ -337,6 +356,36 @@ set_target_properties(ntdlib_spd PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROU
 set_source_files_properties(src/spd/player.cpp src/spd/player_tracks.cpp src/spd/player_channels.cpp
                             PROPERTIES UNITY_GROUP spd_player)
 xsflib_add_project_test(ntdlib spd ntdlib::spd)
+
+# Two more common files of ntdlib::common: bytes mapped at a base address, which a driver's code reads by address
+# (mapped_bytes.h), and the list of warnings that a driver's model keeps (warnings.h).
+xsflib_add_project_test(ntdlib mapped_bytes ntdlib::common)
+
+# Krawall, the GBA's player of XM and S3M modules: its builds, its modules and their patterns, the decoder and the
+# encoder of their commands in the form of ntdlib::commands, the packed music files of its modified build, the
+# instruments and samples, the model of the player and of its mixer's channels and sums, and the walk that finds a
+# piece's loop and length. A console's class derives from the mixer (krawall/mixer.h) and turns the sums into the
+# console's output.
+xsflib_add_project_library(ntdlib krawall src/krawall/commands.cpp src/krawall/instruments.cpp src/krawall/mixer.cpp
+                           src/krawall/mixer_channels.cpp src/krawall/module.cpp src/krawall/music_file.cpp
+                           src/krawall/player.cpp src/krawall/player_rows.cpp src/krawall/player_channels.cpp
+                           src/krawall/player_effects.cpp src/krawall/player_records.cpp src/krawall/player_v1.cpp
+                           src/krawall/unpack.cpp src/krawall/walk.cpp)
+target_link_libraries(ntdlib_krawall PUBLIC xsflib::common ntdlib::commands ntdlib::common)
+# The player's first three files build as one translation unit, in the order of the list. Their functions then compile
+# as before.
+set_target_properties(ntdlib_krawall PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
+set_source_files_properties(src/krawall/player.cpp src/krawall/player_rows.cpp src/krawall/player_channels.cpp
+                            PROPERTIES UNITY_GROUP krawall_player)
+
+# The writers of Krawall's test files (testing/krawall_files.h), against the module readers.
+xsflib_add_project_test(ntdlib krawall_files ntdlib::krawall)
+
+# Krawall on the DS (krawall/ntr.h): the games' rows, their music files and samples as the games' loaders place them,
+# and the player with the DS's mixer.
+xsflib_add_project_library(ntdlib krawall_ntr src/krawall/ntr.cpp)
+target_link_libraries(ntdlib_krawall_ntr PUBLIC ntdlib::krawall ntdlib::ntr)
+xsflib_add_project_test(ntdlib krawall_ntr ntdlib::krawall_ntr)
 
 # An interpreter of the DS's ARM7TDMI and ARM946E-S: the ARM and Thumb instruction sets, the exceptions, and the
 # ARM946E-S's system control coprocessor with its tightly coupled memories.
@@ -442,11 +491,12 @@ xsflib_add_project_test(ntdlib musyx_msm ntdlib::musyx)
 # The conversion of Nintendo's sound data to seqlib's MIDI, SoundFont 2 and SFZ files: NintendoWare's sound archives
 # (sequence_export), JAudio's sound data (sequence_export_jaudio, in src/sequence_export/jaudio), the DS's sound
 # archives (sequence_export_ntr, in src/sequence_export/ntr), DSE's songs and sound effects (sequence_export_dse, in
-# src/sequence_export/dse), Universomo's songs (sequence_export_universomo, in src/sequence_export/universomo) and
-# Nintendo SPD's sounds (sequence_export_spd, in src/sequence_export/spd). A program that converts only NintendoWare's
-# archives links none of JAudio's readers, the disc images and the DS's driver. A program that converts the DS's
-# archives also converts the songs and sound effects of DSE, Universomo's songs and Nintendo SPD's sounds in cartridge
-# images. sequence_export_ntr_profiles turns the profiles of known DS games (ntr_profiles) into
+# src/sequence_export/dse), Universomo's songs (sequence_export_universomo, in src/sequence_export/universomo),
+# Nintendo SPD's sounds (sequence_export_spd, in src/sequence_export/spd) and the music of Krawall on the DS
+# (sequence_export_krawall_ntr, in src/sequence_export/krawall). A program that converts only NintendoWare's archives
+# links none of JAudio's readers, the disc images and the DS's driver. A program that converts the DS's archives also
+# converts the songs and sound effects of DSE, Universomo's songs, Nintendo SPD's sounds and Krawall's music in
+# cartridge images. sequence_export_ntr_profiles turns the profiles of known DS games (ntr_profiles) into
 # the options and arrangements of such a program.
 if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_library(ntdlib sequence_export
@@ -539,6 +589,9 @@ if (NTDLIB_SEQUENCE_EXPORT)
         src/sequence_export/spd/convert.cpp
         src/sequence_export/spd/performer.cpp)
     target_link_libraries(ntdlib_sequence_export_spd PUBLIC ntdlib::sequence_export ntdlib::spd ntdlib::sdat)
+    xsflib_add_project_library(ntdlib sequence_export_krawall_ntr src/sequence_export/krawall/ntr.cpp)
+    target_link_libraries(ntdlib_sequence_export_krawall_ntr PUBLIC ntdlib::sequence_export
+                                                                    ntdlib::sequence_export_krawall ntdlib::krawall_ntr)
     xsflib_add_project_library(ntdlib sequence_export_ntr
         src/sequence_export/ntr/archive_input.cpp
         src/sequence_export/ntr/convert.cpp
@@ -551,7 +604,8 @@ if (NTDLIB_SEQUENCE_EXPORT)
     target_link_libraries(ntdlib_sequence_export_ntr PUBLIC ntdlib::sequence_export ntdlib::ntr_archive_player
                                                             ntdlib::sequence_export_dse
                                                             ntdlib::sequence_export_universomo
-                                                            ntdlib::sequence_export_spd)
+                                                            ntdlib::sequence_export_spd
+                                                            ntdlib::sequence_export_krawall_ntr)
     # The parts of the performer build as one translation unit.
     set_target_properties(ntdlib_sequence_export_ntr PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
     set_source_files_properties(src/sequence_export/ntr/performance.cpp
@@ -581,9 +635,11 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_dse_files ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_tuning ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_pans ntdlib::sequence_export_dse)
+    xsflib_add_project_test(ntdlib sequence_export_linear_levels ntdlib::sequence_export_steps)
     xsflib_add_project_test(ntdlib sequence_export_dse_editor ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_universomo ntdlib::sequence_export_universomo)
     xsflib_add_project_test(ntdlib spd_convert ntdlib::sequence_export_spd)
+    xsflib_add_project_test(ntdlib sequence_export_krawall_ntr ntdlib::sequence_export_krawall_ntr)
     xsflib_add_project_test(ntdlib sequence_export_switch ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_ctr ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_resampling ntdlib::sequence_export)
@@ -596,6 +652,24 @@ if (NTDLIB_SEQUENCE_EXPORT)
             target_include_directories(ntdlib_sequence_export_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
         endforeach()
     endif()
+endif()
+
+# The steps that the conversions of several drivers share, without the converters' layer (sequence_export_steps): the
+# writer of a channel's track, the bars of a module's MIDI file, the comparison of a loop's first two passes, the parts
+# of a SoundFont and a performance's events. pass_comparison.h requires no library. The conversion of Krawall's modules
+# to MIDI and SoundFont 2, with the performance for an editor (sequence_export_krawall). It reads the player's model
+# that a console's mixer derives from, and includes the performance's headers of sequence_export without linking it.
+if (NTDLIB_EXPORT_STEPS)
+    xsflib_add_project_library(ntdlib sequence_export_steps
+        src/sequence_export/steps/channel_writer.cpp
+        src/sequence_export/steps/module_bars.cpp
+        src/sequence_export/steps/soundfont_parts.cpp)
+    target_link_libraries(ntdlib_sequence_export_steps PUBLIC seqlib::seqlib)
+    xsflib_add_project_library(ntdlib sequence_export_krawall
+        src/sequence_export/krawall/convert.cpp
+        src/sequence_export/krawall/performance.cpp
+        src/sequence_export/krawall/soundfont.cpp)
+    target_link_libraries(ntdlib_sequence_export_krawall PUBLIC ntdlib::krawall ntdlib::sequence_export_steps)
 endif()
 
 # The PowerPC interpreter of the GameCube's Gekko, the Wii's Broadway and the Wii U's Espresso, for game mode. Its

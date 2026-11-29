@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 
 # find_package(ntdlib) reads this file. The file finds xsflib first, and seqlib if ntdlib was built with
-# NTDLIB_SEQUENCE_EXPORT. ntdlib's targets come last. NTDLIB_DISC and NTDLIB_SEQUENCE_EXPORT keep the values that ntdlib
-# was built with, for a consumer to read.
+# NTDLIB_EXPORT_STEPS, which NTDLIB_SEQUENCE_EXPORT turns on. ntdlib's targets come last. NTDLIB_DISC,
+# NTDLIB_SEQUENCE_EXPORT and NTDLIB_EXPORT_STEPS keep the values that ntdlib was built with, for a consumer to read.
 
 @PACKAGE_INIT@
 
@@ -10,10 +10,11 @@ include(CMakeFindDependencyMacro)
 
 set(NTDLIB_DISC @NTDLIB_DISC@)
 set(NTDLIB_SEQUENCE_EXPORT @NTDLIB_SEQUENCE_EXPORT@)
+set(NTDLIB_EXPORT_STEPS @NTDLIB_EXPORT_STEPS@)
 
-find_dependency(xsflib 1.12)
-if (NTDLIB_SEQUENCE_EXPORT)
-    find_dependency(seqlib 1.5)
+find_dependency(xsflib 1.13)
+if (NTDLIB_EXPORT_STEPS)
+    find_dependency(seqlib 2.0)
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/ntdlibTargets.cmake)

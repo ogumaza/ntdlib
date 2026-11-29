@@ -82,6 +82,7 @@ Player::Player(const PlayerOptions& options)
     }
     unit_.Write(kSoundBias, 2, kSoundBiasMiddle);
     driver_.Start();
+    dse_.HoldVoices(options.held_voices);
     snd::InitSharedWork(std::span(memory_).subspan(kSharedWork - kMainMemory, snd::kSharedWorkSize));
     snd::CommandList start_up = kStartUp;
     if (options.tick_microseconds == dse::Driver::kTickMicroseconds)

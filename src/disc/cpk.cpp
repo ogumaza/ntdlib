@@ -26,6 +26,7 @@
 #include "xsflib/bytes.h"
 
 #include "common/magic.h"
+#include "disc/backward_bits.h"
 #include "disc/encodings.h"
 #include "disc/file_table.h"
 #include "ntdlib/disc/error.h"
@@ -35,6 +36,7 @@ namespace ntdlib::disc
 namespace
 {
 
+using detail::BackwardBits;
 using detail::kMaxFileSize;
 using ntdlib::detail::HasMagic;
 
@@ -359,49 +361,6 @@ UtfTable ReadChunk(const CpkRead& read, uint64_t size, uint64_t offset, std::str
 
     return UtfTable(read(offset + kChunkHeader, static_cast<std::size_t>(table_size)));
 }
-
-// The bits of a CRILAYLA stream, read from the stream's end towards its start, and from each byte's most significant
-// bit.
-class BackwardBits
-{
-public:
-    // The stream is `data`'s bytes from `start` up to `end`.
-    BackwardBits(std::span<const uint8_t> data, std::size_t start, std::size_t end)
-        : data_(data), start_(start), next_(end)
-    {
-    }
-
-    // Reads `count` bits, at most 32. The first bit read is the most significant. Throws Error if the stream ends.
-    uint32_t Read(int count)
-    {
-        uint32_t value = 0;
-        for (int i = 0; i < count; ++i)
-        {
-            if (bits_left_ == 0)
-            {
-                if (next_ == start_)
-                {
-                    throw Error("CRILAYLA data is truncated");
-                }
-
-                byte_ = data_[--next_];
-                bits_left_ = 8;
-            }
-
-            --bits_left_;
-            value = (value << 1) | ((byte_ >> bits_left_) & 1u);
-        }
-
-        return value;
-    }
-
-private:
-    std::span<const uint8_t> data_;
-    std::size_t start_;
-    std::size_t next_; // the index after the next byte to read
-    uint8_t byte_ = 0;
-    int bits_left_ = 0; // the bits of byte_ not read yet
-};
 
 // Reads a copy's length. The length is 3 plus a number of 2 bits. Numbers of 3, 5 and 8 bits follow in turn while the
 // number before has all its bits set. Then numbers of 8 bits follow while the number before is 255. The length adds

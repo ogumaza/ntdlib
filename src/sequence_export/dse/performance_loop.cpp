@@ -12,6 +12,40 @@ namespace
 
 namespace detail = ntdlib::sequence_export::detail;
 
+// The approximation of the strikes that the excuse of the marked pass left out (PassTest::kExcused).
+constexpr char kExcusedStrike[] = "note that the driver starts in only one of two passes (repeats play the loop's)";
+
+// Ends the last pass of a looping performance at tick `end`. The driver's tick that runs tick `end` starts the next
+// pass, and it can start after the end at MIDI's tempo (Performance::frame_ticks). The MIDI file would put that tick's
+// events past the end, and a player that loops to the end of the file would play each pass that much longer. Every
+// event but a note-off from the end on is left out, and a note-off after the end moves to it. The end's frame starts at
+// the end.
+void EndAtLoopEnd(Performance& out, uint32_t end)
+{
+    for (std::vector<TrackEvent>& events : out.tracks)
+    {
+        const auto next_pass = [end](const TrackEvent& e)
+        {
+            return e.kind != EventKind::kNoteOff && e.tick + e.after >= end;
+        };
+        std::erase_if(events, next_pass);
+
+        for (TrackEvent& e : events)
+        {
+            if (e.tick + e.after > end)
+            {
+                e.tick = end;
+                e.after = 0.0;
+            }
+        }
+    }
+
+    if (end < out.frame_ticks.size())
+    {
+        out.frame_ticks[end] = std::min(out.frame_ticks[end], static_cast<double>(end));
+    }
+}
+
 FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
 {
     // The player and the performer's state go back to where they are once the copy has played (PlayProbe).
@@ -37,29 +71,41 @@ FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
         }
     }
     BendChanges probe_bends = std::move(s_.bend_changes);
+    std::set<std::tuple<int, uint32_t, uint8_t>> probe_strikes = std::move(s_.unstarted_strikes);
     player_->Restore(snapshot);
     s_ = std::move(saved);
 
     // Two pitches that differ repeat only through the timer's departure from one bend (SamePitch). A pass can play a
-    // note alone where the next doesn't. DSE's passes have no strikes to excuse (PassTest::kExcused): every note that
-    // a pass plays gets a voice or none in every pass.
+    // note alone where the next doesn't. The excuse leaves out a strike whose twin in the other pass the driver never
+    // started (ListUnstarted).
     auto repeats = [played = std::move(probe_out), switches = std::move(part_switches), bends = std::move(probe_bends),
-                    tolerance](uint32_t start, uint32_t end, ntdlib::sequence_export::PassTest kind)
+                    strikes = std::move(probe_strikes), tolerance,
+                    excused = &excused_](uint32_t start, uint32_t end, ntdlib::sequence_export::PassTest kind)
     {
+        ntdlib::sequence_export::LoopRules rules = kFrameLoopRules;
+        std::size_t left_out = 0;
         if (kind == ntdlib::sequence_export::PassTest::kExcused)
         {
-            return false;
+            rules.unstarted = [&strikes, &left_out](int track, uint32_t tick, uint8_t key)
+            {
+                const bool dropped = strikes.contains({track, tick, key});
+                left_out += dropped ? 1 : 0;
+                return dropped;
+            };
         }
-
-        ntdlib::sequence_export::LoopRules rules = kFrameLoopRules;
         rules.same_pitch = [&bends](int track, const TrackEvent& a, const TrackEvent& b)
         {
             return ntdlib::sequence_export::SamePitch(bends, track, a, b);
         };
 
-        return ntdlib::sequence_export::RepeatsAsTheGame(played, switches, start, end, rules) &&
-               (kind != ntdlib::sequence_export::PassTest::kSettled ||
-                ntdlib::sequence_export::LengthsRepeat(played, start, end, tolerance));
+        const bool repeat = ntdlib::sequence_export::RepeatsAsTheGame(played, switches, start, end, rules) &&
+                            (kind != ntdlib::sequence_export::PassTest::kSettled ||
+                             ntdlib::sequence_export::LengthsRepeat(played, start, end, tolerance));
+        if (repeat)
+        {
+            (*excused)[{start, end}] = left_out;
+        }
+        return repeat;
     };
 
     return {std::move(repeats), std::move(passes), whole_span};
@@ -119,8 +165,20 @@ bool Performer::MarkSteadyPass()
         return PlayOn(until, enough);
     };
 
-    return s_.main_loop.MarkSteadyPass(s_.out, std::nullopt, options_.loops, play_on, &detail::kFramePassSearch,
-                                       WholeSpan());
+    const bool stop = s_.main_loop.MarkSteadyPass(s_.out, std::nullopt, options_.loops, play_on,
+                                                  &detail::kFramePassSearch, WholeSpan());
+
+    // A pass that this run tested gives its count. A choice that this run makes again without a test keeps the count
+    // of the earlier run.
+    if (s_.out.loop)
+    {
+        if (const auto tested = excused_.find({s_.out.loop->start, s_.out.loop->end}); tested != excused_.end())
+        {
+            s_.main_loop.SetLeftOut(tested->second);
+        }
+    }
+
+    return stop;
 }
 
 void Performer::DecideLoop()
@@ -184,6 +242,11 @@ void Performer::EndPerformance(bool finished)
                 s_.recorder.NoteOff(out, static_cast<uint8_t>(note.track), *end_tick, note.part, note.key, note.id);
                 note.held = false;
             }
+        }
+
+        if (out.loop)
+        {
+            EndAtLoopEnd(out, *end_tick);
         }
 
         detail::EndAtPass(out, s_, *end_tick, out.stretches, s_.channel_mix);
@@ -273,6 +336,12 @@ Performance Performer::Run()
     if (s_.out.loop)
     {
         ntdlib::sequence_export::RestoreAtLoopStart(s_.out, s_.recorder.PartSwitches(), next_pass, kFrameLoopRules);
+
+        // Each repeat plays the notes that the loop's pass started. The driver starts others in later passes.
+        if (const std::size_t left_out = s_.main_loop.LeftOut(); left_out > 0)
+        {
+            s_.out.approximations[kExcusedStrike] += static_cast<uint32_t>(left_out);
+        }
     }
 
     detail::AddRecorderNotes(s_.out, s_.recorder);

@@ -16,9 +16,12 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "seqlib/sf2/soundfont.h"
+#include "seqlib/sf2/sources.h"
 #include "seqlib/sf2/units.h"
 #include "seqlib/sfz/opcodes.h"
 #include "xsflib/bytes.h"
@@ -26,6 +29,7 @@
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/dse/player.h"
+#include "ntdlib/linear_system.h"
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/sdat/decode.h"
 #include "ntdlib/sequence_export/dse/performance.h"
@@ -105,30 +109,12 @@ double Minimum(const std::function<double(double)>& error, double low, double hi
     return (low + high) / 2.0;
 }
 
-// The amplitude of a level of the driver's envelope.
-double Amplitude(int level)
-{
-    const double v = level / 127.0;
-    return v * v;
-}
-
 // The attenuation of an amplitude in centibels, up to 1440.
 double Centibels(double amplitude)
 {
     return amplitude > 0.0 ? std::min<double>(-200.0 * std::log10(amplitude), seqlib::sf2::kMaxCentibels)
                            : double{seqlib::sf2::kMaxCentibels};
 }
-
-// An envelope in milliseconds, before SoundFont's and SFZ's limits: an attack's linear ramp, a hold, a decay's time of
-// a fall of 100 dB, its sustain in centibels of attenuation, and a release's time of a fall of 100 dB.
-struct EnvelopeFit
-{
-    double ramp_ms = 0.0;
-    double hold_ms = 0.0;
-    double decay_ms = 0.0;
-    double sustain_cb = 0.0;
-    double release_ms = 0.0;
-};
 
 // The time of SoundFont's linear ramp whose amplitudes come closest to `levels`, tick by tick, in the least squares.
 // The ramp ends within the levels. A tick takes `tick_ms`.
@@ -141,7 +127,7 @@ double FitRamp(std::span<const uint8_t> levels, double tick_ms)
         for (std::size_t k = 0; k < levels.size(); k++)
         {
             const double t = (static_cast<double>(k) + 0.5) * tick_ms;
-            const double d = Amplitude(levels[k]) - std::min(1.0, t / ramp_ms);
+            const double d = LevelAmplitude(levels[k]) - std::min(1.0, t / ramp_ms);
             sum += d * d;
         }
 
@@ -164,7 +150,7 @@ double FitFall(std::span<const uint8_t> levels, double sustain_cb, double tick_m
         {
             const double t = (static_cast<double>(k) + 0.5) * tick_ms;
             const double db = std::max(-seqlib::sf2::kEnvelopeFallDb * t / fall_ms, floor_db);
-            const double d = Amplitude(levels[k]) - std::pow(10.0, db / 20.0);
+            const double d = LevelAmplitude(levels[k]) - std::pow(10.0, db / 20.0);
             sum += d * d;
         }
 
@@ -228,7 +214,7 @@ EnvelopeFit FitEnvelope(const EnvelopeValues& e, int tick_microseconds)
     const auto fall = std::find_if(peak_at, levels.end(), [peak](uint8_t level) { return level != peak; });
     if (peak < 127 && fall == levels.end())
     {
-        fit.sustain_cb = Centibels(Amplitude(levels.back()));
+        fit.sustain_cb = Centibels(LevelAmplitude(levels.back()));
         return fit;
     }
 
@@ -248,7 +234,7 @@ EnvelopeFit FitEnvelope(const EnvelopeValues& e, int tick_microseconds)
     const uint8_t last = levels.back();
     const bool keeps =
         std::all_of(levels.end() - kEnvelopeTicks / 10, levels.end(), [last](uint8_t level) { return level == last; });
-    fit.sustain_cb = keeps ? Centibels(Amplitude(last)) : double{seqlib::sf2::kMaxCentibels};
+    fit.sustain_cb = keeps ? Centibels(LevelAmplitude(last)) : double{seqlib::sf2::kMaxCentibels};
 
     // The fit reads the fall and as many ticks again after it settles, or the rest of the ticks.
     auto end = levels.end();
@@ -264,22 +250,44 @@ EnvelopeFit FitEnvelope(const EnvelopeValues& e, int tick_microseconds)
     return fit;
 }
 
-// Returns the fit of `e` with a tick of `tick_microseconds`, from a cache of the envelopes fitted so far. Conversions
-// on several threads share the cache, under the lock. The entries never move or change.
-const EnvelopeFit& FitOf(const EnvelopeValues& e, int tick_microseconds)
+// The key of the caches of envelopes: the tick and the envelope's values.
+using EnvelopeKey = std::pair<int, std::array<uint8_t, 8>>;
+EnvelopeKey KeyOf(const EnvelopeValues& e, int tick_microseconds)
 {
-    static std::mutex mutex;
-    static std::map<std::pair<int, std::array<uint8_t, 8>>, EnvelopeFit> fits;
-    const std::array<uint8_t, 8> values = {e.multiplier,    e.attack_begin, e.attack_time,  e.decay_time,
-                                           e.sustain_level, e.hold_time,    e.sustain_time, e.release_time};
-    const std::pair key{tick_microseconds, values};
-    const std::lock_guard lock(mutex);
-    if (const auto found = fits.find(key); found != fits.end())
+    return {tick_microseconds,
+            {e.multiplier, e.attack_begin, e.attack_time, e.decay_time, e.sustain_level, e.hold_time, e.sustain_time,
+             e.release_time}};
+}
+
+// A cache of a value of each key, made on first use. Conversions on several threads share a cache, under its lock. The
+// entries never move or change.
+template <typename Key, typename T>
+class Cache
+{
+public:
+    // The value of `key`: `make`'s, the first time.
+    template <typename Make>
+    const T& Get(const Key& key, Make make)
     {
-        return found->second;
+        const std::lock_guard lock(mutex_);
+        if (const auto found = values_.find(key); found != values_.end())
+        {
+            return found->second;
+        }
+
+        return values_.emplace(key, make()).first->second;
     }
 
-    return fits.emplace(key, FitEnvelope(e, tick_microseconds)).first->second;
+private:
+    std::mutex mutex_;
+    std::map<Key, T> values_;
+};
+
+// Returns the fit of `e` with a tick of `tick_microseconds`, from a cache of the envelopes fitted so far.
+const EnvelopeFit& FitOf(const EnvelopeValues& e, int tick_microseconds)
+{
+    static Cache<EnvelopeKey, EnvelopeFit> fits;
+    return fits.Get(KeyOf(e, tick_microseconds), [&] { return FitEnvelope(e, tick_microseconds); });
 }
 
 // The split's value, or the channel's where the channel sets one.
@@ -313,19 +321,186 @@ std::optional<double> KeyCents(const PresetZone& zone, uint32_t sample_rate, int
     return PitchCents(zone.format, sample_rate, static_cast<uint16_t>(zone.tuning + (key << 8)));
 }
 
-// The sum of `value` of the volume swings of the volume LFOs in `shapes` for `zone`, in dB.
-double SumOfVolumeLfos(const std::vector<LfoShape>& shapes, const PresetZone& zone, double VolumeSwing::* value)
+// The volume LFOs of `shapes` at note level `level` (VolumeLfosAt).
+VolumeSwing VolumeLfosAtLevel(const std::vector<LfoShape>& shapes, double level)
 {
-    double sum = 0.0;
+    VolumeSwing sum;
+    bool first = true;
     for (const LfoShape& shape : shapes)
     {
-        if (shape.output == kVolumeOutput)
+        if (shape.output != kVolumeOutput)
         {
-            sum += VolumeSwingOf(shape, zone).*value;
+            continue;
+        }
+
+        const VolumeSwing swing = VolumeSwingAt(shape, level);
+        sum.shift += swing.shift;
+        sum.power_mean += swing.power_mean;
+        if (first)
+        {
+            sum.swing = swing.swing;
+            first = false;
         }
     }
 
     return sum;
+}
+
+// The values of the four modulators of VelocityAmounts at `velocity`, for amounts of 1: SoundFont's negative linear and
+// negative concave sources of the velocity, as players read them (section 8.2.1).
+std::array<double, 4> VelocityTerms(int velocity)
+{
+    const double l = seqlib::sf2::SourceValueAt(seqlib::sf2::kSrcVelocityLinearNegative, velocity);
+    const double c = seqlib::sf2::SourceValueAt(seqlib::sf2::kSrcVelocityConcaveNegative, velocity);
+    return {l, c, l * c, c * c};
+}
+
+// The amounts that fit `changes` at `velocities` best by least squares, from the normal equations. A term that the
+// velocities can't tell apart from the others takes no amount.
+VelocityAmounts FitVelocities(const std::vector<int>& velocities, const std::vector<double>& changes)
+{
+    constexpr std::size_t kTerms = 4;
+    std::vector<std::vector<double>> m(kTerms, std::vector<double>(kTerms));
+    std::vector<double> v(kTerms);
+    for (std::size_t i = 0; i < velocities.size(); i++)
+    {
+        const std::array<double, kTerms> terms = VelocityTerms(velocities[i]);
+        for (std::size_t r = 0; r < kTerms; r++)
+        {
+            for (std::size_t c = 0; c < kTerms; c++)
+            {
+                m[r][c] += terms[r] * terms[c];
+            }
+            v[r] += terms[r] * changes[i];
+        }
+    }
+
+    const std::vector<double> x = SolveLinearSystem(std::move(m), std::move(v));
+    return {.linear = x[0], .concave = x[1], .linear_concave = x[2], .concave_squared = x[3]};
+}
+
+// The value of `amounts` at `velocity`.
+double AmountAt(const VelocityAmounts& amounts, int velocity)
+{
+    const std::array<double, 4> terms = VelocityTerms(velocity);
+    return amounts.linear * terms[0] + amounts.concave * terms[1] + amounts.linear_concave * terms[2] +
+           amounts.concave_squared * terms[3];
+}
+
+// The velocities of `zone` that sound: a velocity of 0 is a note-off.
+std::pair<int, int> SoundingVelocities(const PresetZone& zone)
+{
+    return {std::max<int>(zone.low_velocity, 1), zone.high_velocity};
+}
+
+// The key of the caches of a zone's volume LFOs: each one's waveform, offset and depth, the zone's volume and
+// velocities, the most that the zone can play above its level, and the most ranges of its velocities.
+using VolumeLfoKey = std::tuple<std::vector<std::array<double, 3>>, std::array<uint8_t, 3>, std::array<double, 2>>;
+VolumeLfoKey VolumeKeyOf(const std::vector<LfoShape>& shapes, const PresetZone& zone, double most_db = 0.0,
+                         std::size_t most_ranges = 0)
+{
+    VolumeLfoKey key{
+        {}, {zone.volume, zone.low_velocity, zone.high_velocity}, {most_db, static_cast<double>(most_ranges)}};
+    for (const LfoShape& shape : shapes)
+    {
+        if (shape.output == kVolumeOutput)
+        {
+            std::get<0>(key).push_back({static_cast<double>(shape.waveform), shape.offset, shape.depth});
+        }
+    }
+
+    return key;
+}
+
+// VolumeLfoVelocityOf's fit, made once for each zone's volume LFOs.
+VolumeLfoVelocity FitVolumeLfoVelocity(const std::vector<LfoShape>& shapes, const PresetZone& zone)
+{
+    // The velocities at which no volume LFO takes the note's level to 0.
+    const auto [low, high] = SoundingVelocities(zone);
+    const auto sounds = [&](int velocity)
+    {
+        const double level = velocity * zone.volume / 127.0;
+        return std::ranges::all_of(shapes, [level](const LfoShape& s)
+                                   { return s.output != kVolumeOutput || level + s.offset - std::abs(s.depth) > 0.0; });
+    };
+    std::vector<int> velocities;
+    for (int velocity = low; velocity <= high; velocity++)
+    {
+        if (sounds(velocity))
+        {
+            velocities.push_back(velocity);
+        }
+    }
+    if (velocities.size() < 4)
+    {
+        velocities.clear();
+        for (int velocity = low; velocity <= high; velocity++)
+        {
+            velocities.push_back(velocity);
+        }
+    }
+
+    const VolumeSwing full = VolumeLfosAt(shapes, zone, 127);
+    std::vector<double> attenuation;
+    std::vector<double> swing;
+    for (const int velocity : velocities)
+    {
+        const VolumeSwing at = VolumeLfosAt(shapes, zone, velocity);
+        attenuation.push_back(-10.0 * (at.shift - full.shift));
+        swing.push_back(10.0 * (at.swing - full.swing));
+    }
+
+    return {.attenuation = FitVelocities(velocities, attenuation), .swing = FitVelocities(velocities, swing)};
+}
+
+// MeanPowerRanges's ranges, made once for each zone's volume LFOs.
+std::vector<MeanPowerRange> MakeMeanPowerRanges(const std::vector<LfoShape>& shapes, const PresetZone& zone,
+                                                double most_db, std::size_t most_ranges)
+{
+    const auto [low, high] = SoundingVelocities(zone);
+    const auto power = [&](int velocity)
+    {
+        return std::min(VolumeLfosAt(shapes, zone, velocity).power_mean, most_db);
+    };
+    std::vector<MeanPowerRange> ranges;
+    int top = high;
+    while (top >= low)
+    {
+        // The first range plays its highest velocity's mean power, and grows down while the others stay within
+        // kMeanPowerRangeDb of it. Each other range grows down while its mean powers span at most twice
+        // kMeanPowerRangeDb, and plays their middle.
+        const bool first = ranges.empty();
+        const bool last = ranges.size() + 1 >= most_ranges;
+        double lowest = power(top);
+        double highest = lowest;
+        int bottom = top;
+        while (bottom > low)
+        {
+            const double next = power(bottom - 1);
+            const double span = first ? std::abs(next - power(top)) : std::max(highest, next) - std::min(lowest, next);
+            if (!last && span > (first ? 1.0 : 2.0) * kMeanPowerRangeDb)
+            {
+                break;
+            }
+
+            lowest = std::min(lowest, next);
+            highest = std::max(highest, next);
+            bottom--;
+        }
+
+        ranges.push_back({.low_velocity = static_cast<uint8_t>(bottom),
+                          .high_velocity = static_cast<uint8_t>(top),
+                          .power_mean = first ? power(top) : (lowest + highest) / 2.0});
+        top = bottom - 1;
+    }
+
+    std::ranges::reverse(ranges);
+    if (!ranges.empty())
+    {
+        ranges.front().low_velocity = zone.low_velocity;
+    }
+
+    return ranges;
 }
 
 } // namespace
@@ -428,6 +603,41 @@ SfzEnvelope ConvertEnvelopeForSfz(const EnvelopeValues& e, int tick_microseconds
     return out;
 }
 
+double LevelAmplitude(int level)
+{
+    const double v = level / 127.0;
+    return v * v;
+}
+
+double EnvelopeFit::Held(double ms) const
+{
+    if (ms < ramp_ms)
+    {
+        return ms / ramp_ms;
+    }
+
+    const double fall_ms = ms - ramp_ms - hold_ms;
+    if (fall_ms <= 0.0)
+    {
+        return 1.0;
+    }
+
+    const double floor_db = -sustain_cb / 10.0;
+    const double db =
+        decay_ms > 0.0 ? std::max(-seqlib::sf2::kEnvelopeFallDb * fall_ms / decay_ms, floor_db) : floor_db;
+    return std::pow(10.0, db / 20.0);
+}
+
+double EnvelopeFit::Released(double ms) const
+{
+    return std::pow(10.0, -seqlib::sf2::kEnvelopeFallDb * std::max(ms, 0.0) / release_ms / 20.0);
+}
+
+EnvelopeFit EnvelopeFitOf(const EnvelopeValues& e, int tick_microseconds)
+{
+    return FitOf(e, tick_microseconds);
+}
+
 std::vector<LfoShape> PresetLfos(const PresetKey& key, int tick_microseconds)
 {
     // A voice's LFOs (0x020752F8): the waveform's value over 256 times the LFO's level. The fade raises the level to
@@ -495,40 +705,125 @@ std::vector<LfoShape> PresetLfos(const PresetKey& key, int tick_microseconds)
     return shapes;
 }
 
-VolumeSwing VolumeSwingOf(const LfoShape& lfo, const PresetZone& zone)
+double LfoCentre(const std::vector<LfoShape>& shapes, uint8_t output, bool from_start)
+{
+    double centre = 0.0;
+    for (const LfoShape& shape : shapes)
+    {
+        if (shape.output == output && (!from_start || (shape.delay == 0.0 && shape.fade == 0.0)))
+        {
+            centre += shape.offset;
+        }
+    }
+
+    return centre;
+}
+
+PresetZone CentredZone(const PresetZone& zone, const std::vector<LfoShape>& shapes, bool from_start)
+{
+    PresetZone centred = zone;
+    const double cents = LfoCentre(shapes, kPitchOutput, from_start);
+    centred.tuning =
+        static_cast<int16_t>(std::clamp<long>(zone.tuning + std::lround(cents * 256.0 / 100.0), INT16_MIN, INT16_MAX));
+    centred.pan = static_cast<uint8_t>(
+        std::clamp<long>(zone.pan + std::lround(LfoCentre(shapes, kPanOutput, from_start)), 0, 127));
+
+    return centred;
+}
+
+VolumeSwing VolumeSwingAt(const LfoShape& lfo, double level)
 {
     // The driver's level over the swing is v + offset + depth * w for w from -1 to 1, held from 0 to 127 and squared.
     // A held level stays at 127 or 0 for part of each cycle. The shift and the swing are the straight line in dB over w
-    // that fits the driver's level best, by least squares. Waveforms 0 and 1 are squares (0x020753AC): the level sits
-    // at w = -1 and at w = 1 for half a cycle each, and the line runs through both. The other waveforms take every w
-    // between them. A level of 0 is silent, and the fit counts a level more than 40 dB below the zone's at 40 dB below.
-    // The mean power takes the same values of w, and counts a level of 0 as silent.
+    // that fits the driver's level best, by least squares, with each value of w weighted by the driver's power there.
+    // A listener and the windows of a measure follow the power. A line fitted in mean dB follows the quiet part of a
+    // wide swing, and its peak and its mean power come out louder than the driver's. The waveforms other than the
+    // squares take every w from -1 to 1. A level of 0 is silent and weighs nothing. The fit counts a level more than 40
+    // dB below the zone's at 40 dB below. The mean power takes the same values of w as the fit.
+    //
+    // Waveforms 0 and 1 are squares (0x020753AC). The level sits at w = -1 and at w = 1 for half a cycle each, and the
+    // line runs through both levels whatever their power. A silent half then plays 40 dB below the zone's level, and
+    // the swing keeps the square's gate. The driver holds both levels at 127 at most, and the cap below never applies.
     constexpr int kPoints = 256;
     constexpr double kLowestDb = -40.0;
     const bool square = lfo.waveform == 0 || lfo.waveform == 1;
     const int points = square ? 2 : kPoints;
-    const double level = std::max<double>(zone.volume, 1.0);
+    level = std::clamp(level, 1.0, 127.0);
 
-    double sum = 0.0;
-    double sum_w = 0.0;
-    double sum_ww = 0.0;
-    double power = 0.0;
+    std::vector<double> ws;
+    std::vector<double> dbs;
+    std::vector<double> powers;
     for (int i = 0; i < points; i++)
     {
         const double w = square ? (i == 0 ? -1.0 : 1.0) : (2.0 * i + 1.0) / points - 1.0;
         const double held = std::clamp(level + lfo.offset + lfo.depth * w, 0.0, 127.0);
-        const double db = held > 0.0 ? std::max(40.0 * std::log10(held / level), kLowestDb) : kLowestDb;
-        sum += db;
-        sum_w += db * w;
-        sum_ww += w * w;
-        power += std::pow(held / level, 4.0);
+        ws.push_back(w);
+        dbs.push_back(held > 0.0 ? std::max(40.0 * std::log10(held / level), kLowestDb) : kLowestDb);
+        powers.push_back(std::pow(held / level, 4.0));
+    }
+
+    double sum_p = 0.0;
+    double sum_pw = 0.0;
+    double sum_pww = 0.0;
+    double sum_pd = 0.0;
+    double sum_pdw = 0.0;
+    for (std::size_t i = 0; i < ws.size(); i++)
+    {
+        sum_p += powers[i];
+        sum_pw += powers[i] * ws[i];
+        sum_pww += powers[i] * ws[i] * ws[i];
+        sum_pd += powers[i] * dbs[i];
+        sum_pdw += powers[i] * dbs[i] * ws[i];
     }
 
     VolumeSwing out;
-    out.shift = sum / points;
-    out.swing = sum_w / sum_ww;
-    out.power_mean = power > 0.0 ? 10.0 * std::log10(power / points) : kLowestDb;
+    out.power_mean = sum_p > 0.0 ? 10.0 * std::log10(sum_p / points) : kLowestDb;
+    if (square)
+    {
+        out.shift = (dbs[0] + dbs[1]) / 2.0;
+        out.swing = (dbs[1] - dbs[0]) / 2.0;
+        return out;
+    }
+
+    const double determinant = sum_p * sum_pww - sum_pw * sum_pw;
+    if (sum_p <= 0.0)
+    {
+        out.shift = kLowestDb;
+    }
+    else if (determinant <= 0.0)
+    {
+        out.shift = sum_pd / sum_p;
+    }
+    else
+    {
+        out.shift = (sum_pd * sum_pww - sum_pdw * sum_pw) / determinant;
+        out.swing = (sum_p * sum_pdw - sum_pw * sum_pd) / determinant;
+    }
+
+    // The line's peak can pass the level of 127 that holds the driver's. The line then runs through the held level at
+    // the peak's end of the swing (w = peak), and its slope fits the rest by least squares, weighted by the power.
+    const double cap = 40.0 * std::log10(127.0 / level);
+    if (out.shift + std::abs(out.swing) > cap)
+    {
+        const double peak = out.swing > 0.0 ? 1.0 : -1.0;
+        double sum_dw = 0.0;
+        double sum_ww_peak = 0.0;
+        for (std::size_t i = 0; i < ws.size(); i++)
+        {
+            sum_dw += powers[i] * (dbs[i] - cap) * (ws[i] - peak);
+            sum_ww_peak += powers[i] * (ws[i] - peak) * (ws[i] - peak);
+        }
+        const double swing = sum_ww_peak > 0.0 ? sum_dw / sum_ww_peak : 0.0;
+        out.swing = swing * peak > 0.0 ? swing : 0.0;
+        out.shift = cap - peak * out.swing;
+    }
+
     return out;
+}
+
+VolumeSwing VolumeSwingOf(const LfoShape& lfo, const PresetZone& zone)
+{
+    return VolumeSwingAt(lfo, zone.volume);
 }
 
 double VolumeLfoDb(double depth, const PresetZone& zone)
@@ -542,12 +837,59 @@ double VolumeLfoDb(double depth, const PresetZone& zone)
 
 double VolumeShiftDb(const std::vector<LfoShape>& shapes, const PresetZone& zone)
 {
-    return SumOfVolumeLfos(shapes, zone, &VolumeSwing::shift);
+    return VolumeLfosAtLevel(shapes, zone.volume).shift;
 }
 
 double VolumeMeanDb(const std::vector<LfoShape>& shapes, const PresetZone& zone)
 {
-    return SumOfVolumeLfos(shapes, zone, &VolumeSwing::power_mean);
+    return VolumeLfosAtLevel(shapes, zone.volume).power_mean;
+}
+
+VolumeSwing VolumeLfosAt(const std::vector<LfoShape>& shapes, const PresetZone& zone, int velocity)
+{
+    return VolumeLfosAtLevel(shapes, velocity * zone.volume / 127.0);
+}
+
+VolumeLfoVelocity VolumeLfoVelocityOf(const std::vector<LfoShape>& shapes, const PresetZone& zone)
+{
+    static Cache<VolumeLfoKey, VolumeLfoVelocity> fits;
+    return fits.Get(VolumeKeyOf(shapes, zone), [&] { return FitVolumeLfoVelocity(shapes, zone); });
+}
+
+double VolumeLfoDepartureDb(const std::vector<LfoShape>& shapes, const PresetZone& zone, int velocity)
+{
+    // The zone's modLfoToVolume is at most 960 cB, and the modulators add to it.
+    const VolumeLfoVelocity fit = VolumeLfoVelocityOf(shapes, zone);
+    const VolumeSwing full = VolumeLfosAt(shapes, zone, 127);
+    const VolumeSwing driver = VolumeLfosAt(shapes, zone, velocity);
+    const double shift = full.shift - AmountAt(fit.attenuation, velocity) / 10.0;
+    const double swing = (std::clamp(10.0 * full.swing, -960.0, 960.0) + AmountAt(fit.swing, velocity)) / 10.0;
+    const double shift_off = shift - driver.shift;
+    const double swing_off = swing - driver.swing;
+
+    return std::max(std::abs(shift_off + swing_off), std::abs(shift_off - swing_off));
+}
+
+std::vector<MeanPowerRange> MeanPowerRanges(const std::vector<LfoShape>& shapes, const PresetZone& zone, double most_db,
+                                            std::size_t most_ranges)
+{
+    static Cache<VolumeLfoKey, std::vector<MeanPowerRange>> ranges;
+    return ranges.Get(VolumeKeyOf(shapes, zone, most_db, most_ranges),
+                      [&] { return MakeMeanPowerRanges(shapes, zone, most_db, most_ranges); });
+}
+
+double MeanPowerDepartureDb(const std::vector<LfoShape>& shapes, const PresetZone& zone, double most_db, int velocity,
+                            std::size_t most_ranges)
+{
+    for (const MeanPowerRange& range : MeanPowerRanges(shapes, zone, most_db, most_ranges))
+    {
+        if (velocity >= range.low_velocity && velocity <= range.high_velocity)
+        {
+            return std::abs(range.power_mean - VolumeLfosAt(shapes, zone, velocity).power_mean);
+        }
+    }
+
+    return 0.0;
 }
 
 ZoneTuning TuningOf(const PresetZone& zone, uint32_t sample_rate)

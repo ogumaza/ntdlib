@@ -8,7 +8,7 @@
 // The model holds the driver's state as the driver does, with the same integer types, and reads the sequences, banks
 // and wave archives from the main memory where the ARM9 put them. It writes the sound unit's registers in the order
 // and with the sizes that the driver uses. Its frames therefore leave the sound unit as the driver's do. The model
-// follows the driver of the SDK's builds that the test images hold. Build gives what differs between them.
+// follows the driver of the SDK's known builds. Build gives what differs between them.
 //
 // The model leaves out what only another part of a game uses: the alarms that the ARM9 sets up for streams
 // (SND_CMD_SETUP_ALARM, and the alarms of SND_CMD_START_TIMER and SND_CMD_STOP_TIMER) and the copy of the driver's

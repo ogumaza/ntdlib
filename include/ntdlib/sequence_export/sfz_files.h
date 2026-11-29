@@ -23,6 +23,16 @@
 namespace ntdlib::sequence_export
 {
 
+// The custom <curve> indices of the SFZ files after seqlib's curve for CC10's pan (seqlib::sfz::kPanCurve). The track
+// files of NintendoWare's sequences take four for their filters. A model's other curves start at kSfzFirstFreeCurve.
+// sfizz takes the indices up to kSfzLastCurve.
+inline constexpr int kSfzLowPassCurve = seqlib::sfz::kPanCurve + 1;   // kSfzLowPassController to the low-pass's cutoff
+inline constexpr int kSfzBiquadCutoffCurve = kSfzLowPassCurve + 1;    // kSfzBiquadController to the biquad's cutoff
+inline constexpr int kSfzBiquadResonanceCurve = kSfzLowPassCurve + 2; // ... and resonance
+inline constexpr int kSfzBiquadGainCurve = kSfzLowPassCurve + 3;      // ... and gain
+inline constexpr int kSfzFirstFreeCurve = kSfzBiquadGainCurve + 1;
+inline constexpr int kSfzLastCurve = 255;
+
 // The samples of a sequence's SFZ files: a mono WAV file for each wave, made once, on first use. A wave goes by its
 // name. No two waves of a sequence share a name. `P` is a decoded wave: a seqlib::Pcm with its `sample_rate` in Hz,
 // as a uint32_t or a float.
