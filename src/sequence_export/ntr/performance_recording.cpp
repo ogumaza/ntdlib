@@ -664,12 +664,14 @@ void Performer::RestartSearch()
     s_.main_loop.Restart(s_.out, std::nullopt);
 }
 
-void Performer::CutVoice(int channel, double after, const std::string& what)
+void Performer::CutVoice(int channel, double after, Cutter cutter, const std::string& what)
 {
     Voice& v = s_.voices[static_cast<std::size_t>(channel)];
     if (v.held && s_.tick < v.ends && v.note >= 1 && v.note <= s_.out.note_channels.size())
     {
-        s_.out.note_channels[v.note - 1].cut_tick = s_.tick;
+        NoteChannel& cut = s_.out.note_channels[v.note - 1];
+        cut.cut_tick = s_.tick;
+        cut.cut_by_lock = cutter == Cutter::kLock;
     }
     EndVoice(channel, after);
     v.sounding = false;
@@ -704,7 +706,7 @@ void Performer::LockChannels()
         {
             if ((lock.channels >> c & 1) != 0 && s_.voices[static_cast<std::size_t>(c)].sounding)
             {
-                CutVoice(c, after, "note cut short by a lock of its channel (rings on in its release)");
+                CutVoice(c, after, Cutter::kLock, "note cut short by a lock of its channel (rings on in its release)");
             }
         }
     }

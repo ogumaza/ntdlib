@@ -121,7 +121,10 @@ void Driver::State::FreeVoice(Voice& voice)
     voice.sequence = 0;
     voice.channel_key_group = 0;
     voice.group_voices = 0;
-    start_mask &= static_cast<uint16_t>(~voice.bit);
+    voice.ax_voice = false;
+    voice.ax_playing = false;
+    voice.ax_running = false;
+    start_mask &= ~voice.bit;
     deallocated_mask |= voice.bit;
 }
 
@@ -129,15 +132,18 @@ void Driver::State::MarkStarted(Voice& voice)
 {
     voice.flags = 0xFF0;
     voice.state |= 0x1FF;
-    stop_mask &= static_cast<uint16_t>(~voice.bit);
-    deallocated_mask &= static_cast<uint16_t>(~voice.bit);
+    stop_mask &= ~voice.bit;
+    deallocated_mask &= ~voice.bit;
     start_mask |= voice.bit;
 }
 
 void Driver::State::MarkStopped(Voice& voice)
 {
+    voice.ax_voice = false;
+    voice.ax_playing = false;
+    voice.ax_running = false;
     voice.state &= ~uint32_t{0xFF00};
-    start_mask &= static_cast<uint16_t>(~voice.bit);
+    start_mask &= ~voice.bit;
     stop_mask |= voice.bit;
 }
 
@@ -468,10 +474,12 @@ std::optional<std::size_t> Driver::State::NextSplit(const std::vector<uint8_t>& 
     }
 }
 
-uint16_t Driver::State::StartNote(Channel& channel, const Note& given)
+uint64_t Driver::State::StartNote(Channel& channel, const Note& given)
 {
     const uint32_t number = ++notes_started;
-    uint16_t started = 0;
+    uint64_t started = 0;
+    refused_in_group = 0;
+    refused_by_all = 0;
     if (!ListsNotes() && channel.instrument == nullptr)
     {
         return 0;
@@ -519,6 +527,11 @@ uint16_t Driver::State::StartNote(Channel& channel, const Note& given)
         Voice* found = TakeVoice(channel, group, owner, group[3]);
         if (found == nullptr)
         {
+            if (channel.allocation <= 1)
+            {
+                const bool whole = group[4] == 0 && group[5] >= voice_count - 1;
+                (whole ? refused_by_all : refused_in_group)++;
+            }
             continue;
         }
         Voice& voice = *found;
@@ -528,6 +541,10 @@ uint16_t Driver::State::StartNote(Channel& channel, const Note& given)
         voice.group_voices = group[0] != 0 ? group[2] : 0;
         voice.wave = static_cast<int8_t>(wave_index);
         std::copy_n(wave.begin() + 0x10, 0x20, voice.sample.begin());
+        if (revolution)
+        {
+            ReadWaveHeader(voice, bank);
+        }
         xsflib::StoreLe32(&voice.sample[0x14], voice.Address() + bank.samples);
         voice.key = note.key;
         voice.key_base = static_cast<int16_t>(split.Tuning() + (split.CoarseTuning() << 8) + jitter);
@@ -590,7 +607,7 @@ void Driver::State::SetEnvelopeOverride(EnvelopeParameters& parameters, const En
 
 void Driver::State::FreeVoices(Channel& channel)
 {
-    uint32_t freed = 0;
+    uint64_t freed = 0;
     while (channel.voice_list != kNone)
     {
         Voice& voice = VoiceAt(channel.voice_list);
@@ -599,7 +616,7 @@ void Driver::State::FreeVoices(Channel& channel)
     }
     if (build == Build::kEarlier)
     {
-        commands.push_back({CommandId::kStopTimer, {freed, 0, 0, 0}});
+        commands.push_back({CommandId::kStopTimer, {static_cast<uint32_t>(freed), 0, 0, 0}});
     }
 }
 
@@ -704,6 +721,8 @@ void Driver::State::ResetChannel(Channel& channel, uint32_t id)
     channel.optional_volume = 0x7F;
     channel.bend_range = 0;
     std::fill_n(channel.unknown5a.begin(), 7, uint8_t{0});
+    // The revolution build clears the send levels too (0x801500CC).
+    channel.sends = {};
     for (LfoSettings& lfo : channel.lfos)
     {
         lfo.type = 0;

@@ -12,13 +12,19 @@
 // stops the voices of its channel. A sequence is therefore settled, and stuck, only once none of its tracks plays, and
 // nothing of it sounds a few ticks later. The sound changes when a note starts, when a channel's settings change, and
 // while a voice's envelope moves.
+//
+// The revolution build of the Wii runs on its driver alone, without a renderer. A frame is a tick of 3 ms, one AX
+// frame (Driver::kRevolutionTickMicroseconds). A voice that the driver starts in a tick sounds from the next frame on,
+// when AX takes the voice's settings, until the driver stops it or AX passes the last sample of its one-shot wave
+// (Driver::Tick). The model counts a voice as sounding while AX plays it and its envelope runs at a level above 0. The
+// analysis finds no steady sequence: the model has no positions of AX's voices for it.
 
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -26,6 +32,7 @@
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/player.h"
+#include "ntdlib/dse/sets.h"
 #include "ntdlib/ntr/sound.h"
 
 namespace ntdlib::dse
@@ -46,6 +53,9 @@ class LengthModel
 {
 public:
     explicit LengthModel(Player& player);
+
+    // The model of `driver` alone, for the revolution build (the comment at the top of this file).
+    explicit LengthModel(Driver& driver);
 
     bool RunFrame();
 
@@ -99,7 +109,7 @@ public:
                 on_loop(track, 0u);
             }
         };
-        player_.Driver().SetHooks(std::move(hooks));
+        driver_.SetHooks(std::move(hooks));
     }
 
     // Whether every track other than `track` that loops and plays has looped kLengthLoops times.
@@ -118,14 +128,21 @@ private:
     // The first track that has passed its loop's start and plays, or -1.
     int MainTrack() const;
 
-    Player& player_;
+    // Runs a tick of the driver alone, and follows the voices that it starts and stops.
+    void RunDriverTick();
+
+    Player* player_ = nullptr; // nothing for the model of the driver alone
+    Driver& driver_;
+    bool busy_ = false;     // the driver alone: whether AX plays a voice
+    bool sounding_ = false; // the driver alone: whether a voice sounds after the last tick
+    bool sounded_ = false;  // the driver alone: whether a voice sounded in the last frame
     uint64_t frames_ = 0;
     uint64_t changes_ = 0; // the notes and the changes of the channels' settings so far
     bool envelopes_moved_ = false;
     std::vector<ntr::SoundOutput> samples_;
     std::vector<int16_t> output_;
     std::vector<ChannelView> channels_;
-    std::array<VoiceView, Driver::kVoices> voices_{};
+    std::vector<VoiceView> voices_; // each of the driver's voices (Driver::VoiceCount)
     std::vector<TrackFollow> tracks_;
 };
 
@@ -134,13 +151,26 @@ private:
 // Nothing when DSE refuses the sound effect. With the long limit, the one measure runs to xsflib::rip::kLongLimitMs
 // (xsflib::rip::WithLongLimit): DSE's analysis has no second measure whose verdicts the first limit would change. The
 // start's exceptions pass through: xsflib::rip::TryMeasure turns them into nothing. So does a Hang when a track hangs
-// the driver. The player's driver runs a tick of `tick_microseconds`, the tick that the game's settings give
-// (ticks.h): Driver::kTickMicroseconds or Driver::kSlowTickMicroseconds. Any other tick throws std::invalid_argument.
-// The driver holds the voices of `held_voices` (HeldVoicesOf).
+// the driver. The player's driver runs a tick of `tick_microseconds`, the tick that the game's settings give (ticks.h):
+// Driver::kTickMicroseconds or Driver::kSlowTickMicroseconds. Any other tick throws std::invalid_argument. The driver
+// holds the voices of `held_voices` (HeldVoicesOf). The revolution build runs on its driver alone (LengthModel), with
+// every bank of `files`, and only on the tick of Driver::kRevolutionTickMicroseconds, which every known title takes
+// (ticks.h). Any other tick throws std::invalid_argument. Its driver takes `revolution_voices` voices
+// (Driver::SetVoiceCount), the count that the title gives SSD (rvl::snd::SsdVoiceCount).
 std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, Build build = Build::kLater,
                                                    xsflib::rip::Limit limit = xsflib::rip::Limit::kDefault,
                                                    const StartParameters& song_start = {},
                                                    int tick_microseconds = Driver::kTickMicroseconds,
-                                                   uint16_t held_voices = 0);
+                                                   uint16_t held_voices = 0,
+                                                   int revolution_voices = Driver::kRevolutionVoices);
+
+// Measures the song of `set` among `files` with the set's wave banks and main bank (LoadSet). The measure is
+// MeasureSequence on the revolution build, the build of SSD on the Wii, with a tick of
+// Driver::kRevolutionTickMicroseconds, started with `song_start`, on a driver of `voices` voices. A title's setup gives
+// both (rvl::snd::SsdSongStart, SsdVoiceCount). Throws xsflib::FormatError for a file that DSE can't read.
+std::optional<xsflib::rip::Timing> MeasureRevolutionSong(std::span<const NamedFile> files, const SequenceSet& set,
+                                                         xsflib::rip::Limit limit = xsflib::rip::Limit::kDefault,
+                                                         const StartParameters& song_start = {},
+                                                         int voices = Driver::kRevolutionVoices);
 
 } // namespace ntdlib::dse

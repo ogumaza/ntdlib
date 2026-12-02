@@ -24,6 +24,7 @@
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/dse/tables.h"
 #include "ntdlib/ntr/snd/driver.h"
+#include "ntdlib/rvl/ax/pb.h"
 
 namespace ntdlib::dse
 {
@@ -62,6 +63,13 @@ int32_t HardwareVolume(const Channel& channel, const Voice& voice, int32_t level
     const int32_t product = Wrap(int64_t{channel.volume} * note * level);
     const int32_t scaled = product / 8032;
     return Wrap(int64_t{scaled} * scaled) / 512;
+}
+
+// The revolution build's level of `voice` on AX at envelope level `level` (0x80150B00): from the channel's volume, and
+// the note's volume moved by the volume LFO's output over 64.
+uint16_t AxLevel(const Channel& channel, const Voice& voice, uint8_t level)
+{
+    return RevolutionLevel(channel.volume, voice.note_volume + (voice.lfos.outputs[2] >> 6), level);
 }
 
 // The values of an LFO's settings.
@@ -180,6 +188,12 @@ void Driver::State::UpdateVoices()
 
 void Driver::State::WriteCommands(ntr::snd::CommandList& list)
 {
+    if (revolution)
+    {
+        SetAxVoices();
+        return;
+    }
+
     for (int i = 0; i < voice_count; i++)
     {
         Voice& voice = VoiceAt(i);
@@ -232,17 +246,20 @@ void Driver::State::WriteCommands(ntr::snd::CommandList& list)
             }
             if (update & 0x10)
             {
-                list.push_back({CommandId::kChannelTimer, {voice.bit, static_cast<uint32_t>(voice.timer), 0, 0}});
+                list.push_back({CommandId::kChannelTimer,
+                                {static_cast<uint32_t>(voice.bit), static_cast<uint32_t>(voice.timer), 0, 0}});
             }
             if (update & 0x20)
             {
-                list.push_back({CommandId::kChannelVolume, {voice.bit, static_cast<uint32_t>(voice.volume), 0, 0}});
+                list.push_back({CommandId::kChannelVolume,
+                                {static_cast<uint32_t>(voice.bit), static_cast<uint32_t>(voice.volume), 0, 0}});
             }
             // The oldest build's writer sends no pan (0x020C4DDC in Luminous Arc's ARM9 binary). A voice's pan changes
             // only when the voice starts.
             if ((update & 0x40) && build != Build::kOldest)
             {
-                list.push_back({CommandId::kChannelPan, {voice.bit, static_cast<uint32_t>(voice.pan), 0, 0}});
+                list.push_back({CommandId::kChannelPan,
+                                {static_cast<uint32_t>(voice.bit), static_cast<uint32_t>(voice.pan), 0, 0}});
             }
         }
         voice.flags = 0;
@@ -251,14 +268,14 @@ void Driver::State::WriteCommands(ntr::snd::CommandList& list)
     last_start_mask = start_mask;
     if (start_mask != 0 || Earlier())
     {
-        list.push_back({CommandId::kStartTimer, {start_mask, 0, 0, 0}});
+        list.push_back({CommandId::kStartTimer, {static_cast<uint32_t>(start_mask), 0, 0, 0}});
         start_mask = 0;
     }
     // The earlier build keeps a freed voice in the stops of the lists that follow until the voice starts again. The
     // other builds send the stop once (0x02076D24 in Luminous Arc 2's ARM9 binary for the middle builds).
     if ((stop_mask | deallocated_mask) != 0 || Earlier())
     {
-        list.push_back({CommandId::kStopTimer, {uint32_t{stop_mask} | deallocated_mask, 0, 0, 0}});
+        list.push_back({CommandId::kStopTimer, {static_cast<uint32_t>(stop_mask | deallocated_mask), 0, 0, 0}});
         if (!Earlier())
         {
             deallocated_mask = 0;
@@ -267,26 +284,157 @@ void Driver::State::WriteCommands(ntr::snd::CommandList& list)
     }
 }
 
-void Driver::State::CheckEndedChannels(uint16_t channel_status)
+void Driver::State::CheckEndedChannels(uint64_t channel_status)
 {
-    auto status = static_cast<uint16_t>(channel_status | last_start_mask);
+    // The revolution build checks only a voice that has an AX voice (SSD's record + 0x154, 0x8015107C). A note that a
+    // later note of the same key releases in the same tick, before SSD starts it on AX, has none. Its envelope goes on
+    // releasing, silent, until a note takes the voice or the release ends. In Pokémon Fushigi no Dungeon: Ikuzo! Arashi
+    // no Bōkendan, such a record releases from level 125 with no AX voice (+0x154 is 0, 0x80321710). The check frees
+    // the AX voice of a voice whose envelope it stops (0x801510AC).
+    uint64_t status = channel_status | last_start_mask;
     for (int i = 0; i < voice_count; i++)
     {
         Voice& voice = VoiceAt(i);
-        const bool checked = (held_mask & voice.bit) == 0; // the game's record of a held voice is active, and plays
+        // The game's record of a held voice is active, and plays.
+        const bool checked = (held_mask & voice.bit) == 0 && (!revolution || voice.ax_voice);
         if (checked && static_cast<int8_t>(voice.envelope.active) == 1)
         {
             if (!(status & 1))
             {
                 voice.envelope.Stop();
                 voice.state &= ~uint32_t{0xFFFF};
+                voice.ax_voice = false;
             }
         }
         else if (checked && (status & 1))
         {
             MarkStopped(voice);
         }
-        status = static_cast<uint16_t>(status >> 1);
+        status >>= 1;
+    }
+}
+
+void Driver::State::SetAxVoices()
+{
+    for (int i = 0; i < voice_count; i++)
+    {
+        Voice& voice = VoiceAt(i);
+        const uint16_t flags = voice.flags;
+        if (flags & 1)
+        {
+            // 0x80151828: AX starts the wave from its first sample at the voice's ratio.
+            voice.ratio = RevolutionRatio(voice.frequency);
+            voice.position = 0;
+            voice.ax_voice = true;
+            voice.ax_playing = true;
+            voice.ax_running = true;
+            MarkStarted(voice);
+        }
+        else if (flags & 2)
+        {
+            MarkStopped(voice);
+        }
+        else if ((flags & 0x10) && voice.ax_playing)
+        {
+            voice.ratio = RevolutionRatio(voice.frequency);
+        }
+        voice.flags = 0;
+    }
+
+    last_start_mask = start_mask;
+    start_mask = 0;
+    stop_mask = 0;
+    deallocated_mask = 0;
+}
+
+uint64_t Driver::State::AxRunning() const
+{
+    uint64_t running = 0;
+    for (const Voice& voice : voices)
+    {
+        if (voice.ax_running)
+        {
+            running |= voice.bit;
+        }
+    }
+
+    return running;
+}
+
+void Driver::State::PlayAxFrame()
+{
+    // AX copies the state of each voice that the DSP has ended into its AXVPB at the start of the next frame, before
+    // the callback that wakes SSD. Line Attack Heroes shows it: a voice that SSD starts in tick 1 plays a one-shot wave
+    // of 3,801 samples at a ratio of 0.75. The DSP's PB shows it stopped after the frame of tick 54, its 53rd. Its
+    // AXVPB shows it stopped only in tick 55, and SSD's check of its voices frees it then (0x8015104C).
+    for (int i = 0; i < voice_count; i++)
+    {
+        Voice& voice = VoiceAt(i);
+        voice.ax_running = voice.ax_running && voice.ax_playing;
+        if (!voice.ax_playing)
+        {
+            continue;
+        }
+
+        voice.position += uint64_t{voice.ratio} * rvl::ax::kSamplesPerFrame;
+        if (!voice.wave_loops && (voice.position >> 16) >= voice.wave_samples)
+        {
+            voice.ax_playing = false;
+        }
+    }
+}
+
+void Driver::State::ReadWaveHeader(Voice& voice, const Bank& bank)
+{
+    // Every bank of the known titles contains its samples in DSP ADPCM. A wave without a header in its bank, which SSD
+    // never meets, plays until the driver stops it. So does a wave of a bank that has no headers: one without samples,
+    // or one of the DS's coding.
+    voice.wave_samples = 0;
+    voice.wave_loops = true;
+    const std::optional<DspWaveHeader> header =
+        bank.file != nullptr && bank.file->samples && bank.file->wave_coding == WaveCoding::kDspAdpcm
+            ? DspWaveHeaderAt(*bank.file->samples, voice.Address())
+            : std::nullopt;
+    if (header)
+    {
+        voice.wave_samples = header->samples;
+        voice.wave_loops = header->loops;
+    }
+}
+
+void Driver::State::UpdateRevolutionVoices()
+{
+    for (int i = 0; i < voice_count; i++)
+    {
+        Voice& voice = VoiceAt(i);
+        if (voice.channel == nullptr || voice.flags == 0)
+        {
+            continue;
+        }
+
+        const Channel& channel = *voice.channel;
+        if (voice.flags & 0x10)
+        {
+            const int32_t pitch = voice.lfos.outputs[1] + voice.key_bend + channel.bend + voice.note_key;
+            voice.frequency = RevolutionFrequency(static_cast<uint16_t>(pitch));
+        }
+        if (voice.flags & 0x20)
+        {
+            voice.level = AxLevel(channel, voice, static_cast<uint8_t>(voice.state & 0xFF));
+        }
+        if (voice.flags & 0x40)
+        {
+            // The output mode of stereo maps each pan to itself (0x801461B4).
+            const int32_t pan = voice.wave_pan - 0x40 + channel.pan + (voice.lfos.outputs[3] >> 6);
+            voice.pan_index = static_cast<uint8_t>(std::clamp(pan, 0, 0x7F));
+        }
+        if (voice.flags & 0x80)
+        {
+            for (std::size_t bus = 0; bus < voice.send_levels.size(); bus++)
+            {
+                voice.send_levels[bus] = RevolutionSendLevel(channel.sends[bus], bus_levels[bus]);
+            }
+        }
     }
 }
 
@@ -384,7 +532,8 @@ uint32_t Hang::Offset() const
 Driver::Driver(Build build, int tick_microseconds) : state_(std::make_unique<State>())
 {
     State& s = *state_;
-    s.build = build;
+    s.revolution = build == Build::kRevolution;
+    s.build = RulesOf(build);
     s.tick = static_cast<int16_t>(tick_microseconds);
     s.defaults[7] = 100;
     s.defaults[10] = 0x40;
@@ -397,11 +546,14 @@ Driver::Driver(Build build, int tick_microseconds) : state_(std::make_unique<Sta
         s.notes[i].duration = -1;
     }
     s.free_notes = 0;
-    for (int i = 0; i < kVoices; i++)
+    // SSD's settings give it voices 0 to 63 by default (0x8014516C). A title may give it fewer (SetVoiceCount).
+    s.voice_count = s.revolution ? kRevolutionVoices : kVoices;
+    s.voices.resize(static_cast<std::size_t>(s.voice_count));
+    for (int i = 0; i < s.voice_count; i++)
     {
         Voice& voice = s.VoiceAt(i);
         voice.index = static_cast<uint16_t>(i);
-        voice.bit = static_cast<uint16_t>(1 << i);
+        voice.bit = uint64_t{1} << i;
     }
     // The pool of the sound effects' sequences (0x0206E920).
     for (int i = 0; i < kEffectSequences; i++)
@@ -433,10 +585,38 @@ void Driver::HoldVoices(uint16_t voices)
     state_->held_mask = voices;
 }
 
+void Driver::SetBusLevel(int bus, uint8_t level)
+{
+    state_->bus_levels.at(static_cast<std::size_t>(bus)) = level;
+    for (Voice& voice : state_->voices)
+    {
+        if (voice.channel != nullptr)
+        {
+            voice.flags |= 0x80;
+        }
+    }
+}
+
+void Driver::SetVoiceCount(int count)
+{
+    if (!state_->revolution || count < 1 || count > kRevolutionVoices)
+    {
+        throw std::invalid_argument("SSD's voices must be from 1 to 64, in the revolution build");
+    }
+
+    state_->voice_count = count;
+    state_->voices.resize(static_cast<std::size_t>(count));
+}
+
+int Driver::VoiceCount() const
+{
+    return state_->voice_count;
+}
+
 std::optional<uint16_t> Driver::AddBank(const WaveBank& bank, uint32_t samples)
 {
     Bank kept;
-    kept.id = xsflib::LoadLe16(&bank.header[0x0E]);
+    kept.id = bank.Id();
     if (state_->BankById(kept.id) != nullptr)
     {
         return std::nullopt;
@@ -678,6 +858,10 @@ ntr::snd::CommandList Driver::Tick(uint16_t channel_status)
 {
     State& s = *state_;
     s.total_ticks++;
+    if (s.revolution)
+    {
+        s.PlayAxFrame();
+    }
     if (s.song)
     {
         s.StepSequence(*s.song);
@@ -687,9 +871,16 @@ ntr::snd::CommandList Driver::Tick(uint16_t channel_status)
         s.StepSequence(*effect);
     }
     s.StepVoices();
-    s.UpdateVoices();
+    if (s.revolution)
+    {
+        s.UpdateRevolutionVoices();
+    }
+    else
+    {
+        s.UpdateVoices();
+    }
     s.WriteCommands(s.commands);
-    s.CheckEndedChannels(channel_status);
+    s.CheckEndedChannels(s.revolution ? s.AxRunning() : channel_status);
     ntr::snd::CommandList list = std::move(s.commands);
     s.commands.clear();
     return list;
@@ -804,6 +995,7 @@ ChannelView Driver::GetChannel(int channel) const
                      .volume = static_cast<uint8_t>(c.volume_fade.current >> 16),
                      .expression = c.expression,
                      .synth_volume = sequence.synth.combined_volume,
+                     .voices_volume = c.volume,
                      .pan = c.pan,
                      .bend = c.bend,
                      .key_bend = c.key_bend,
@@ -811,7 +1003,8 @@ ChannelView Driver::GetChannel(int channel) const
                      .damper = (c.flags & 1) != 0,
                      .jitter = c.jitter,
                      .random_keys = c.random_high != 0,
-                     .lfo_level = c.lfo_level};
+                     .lfo_level = c.lfo_level,
+                     .sends = c.sends};
     for (std::size_t i = 0; i < c.lfos.size(); i++)
     {
         view.lfos[i] = ValuesOf(c.lfos[i]);
@@ -882,6 +1075,43 @@ std::vector<uint8_t> EnvelopeLevels(const EnvelopeValues& values, int tick_micro
     return levels;
 }
 
+int32_t RevolutionFrequency(uint16_t pitch)
+{
+    const uint8_t place = tables::kKeyPlaces[(pitch >> 8) & 0x7F];
+    const uint32_t frequency = tables::kRevolutionFrequencies[(pitch & 0xFF) + ((place & 0xF) << 8)];
+    const int shift = 4 - (place >> 4);
+    return static_cast<int32_t>(shift >= 0 ? frequency >> shift : frequency << -shift);
+}
+
+uint32_t RevolutionRatio(int32_t frequency)
+{
+    // Single precision, as SSD computes it: the frequency over 32,000, then times 65,536, truncated.
+    const float ratio = static_cast<float>(frequency) / 32000.0f;
+    const float scaled = 65536.0f * ratio;
+    return scaled <= 0.0f ? 0 : static_cast<uint32_t>(scaled);
+}
+
+uint16_t RevolutionLevel(uint16_t channel_volume, int32_t note_volume, uint8_t level)
+{
+    const int32_t product = Wrap(int64_t{channel_volume} * note_volume);
+    const int32_t scaled = std::clamp(Wrap(int64_t{product} << 15) / (127 * 127), 0, 0x8000);
+    const int32_t enveloped = Wrap(int64_t{level} * scaled) / 127;
+    return static_cast<uint16_t>(Wrap(int64_t{enveloped} * enveloped) / 0x8000);
+}
+
+uint16_t RevolutionSendLevel(uint8_t send, uint16_t bus_level)
+{
+    const int32_t product = Wrap(int64_t{send} * bus_level) / 127;
+    return static_cast<uint16_t>(Wrap(int64_t{Wrap(int64_t{product} * product)} << 15) / (127 * 127));
+}
+
+std::array<uint16_t, 2> RevolutionMix(uint16_t level, uint8_t pan)
+{
+    const std::size_t at = 2 * std::min<std::size_t>(pan, 0x7F);
+    return {static_cast<uint16_t>(Wrap(int64_t{level} * tables::kRevolutionPanLevels[at]) / 0x8000),
+            static_cast<uint16_t>(Wrap(int64_t{level} * tables::kRevolutionPanLevels[at + 1]) / 0x8000)};
+}
+
 int32_t VoiceTimer(uint16_t pitch, uint8_t format)
 {
     const uint8_t place = tables::kKeyPlaces[(pitch >> 8) & 0x7F];
@@ -914,10 +1144,22 @@ VoiceView Driver::GetVoice(int voice) const
     view.started = static_cast<int8_t>(v.envelope.active) == 1;
     view.releasing = v.envelope.state == kRelease || v.envelope.state == kReleaseEnd;
     view.level = static_cast<uint8_t>(v.state & 0xFF);
+    view.note_volume = v.note_volume;
     // StartVoice gives the voice level 0xFF until the next tick steps its envelope. The first update's volume follows
     // from the level of that step, which a copy of the envelope takes.
     int32_t volume = v.volume;
-    if ((v.state & 0xFF) == 0xFF)
+    if (state_->revolution)
+    {
+        // AX's level out of 32,768 on the scale of the DS's volumes, rounded up: only a level of 0 gives 0.
+        uint32_t level = v.level;
+        if ((v.state & 0xFF) == 0xFF)
+        {
+            Envelope next = v.envelope;
+            level = AxLevel(*v.channel, v, static_cast<uint8_t>(std::clamp<int32_t>(next.Tick(state_->tick), 0, 0x7F)));
+        }
+        volume = static_cast<int32_t>((level * 127 + 0x7FFF) / 0x8000);
+    }
+    else if ((v.state & 0xFF) == 0xFF)
     {
         Envelope next = v.envelope;
         volume = HardwareVolume(*v.channel, v, std::clamp<int32_t>(next.Tick(state_->tick), 0, 0x7F));
@@ -943,6 +1185,20 @@ VoiceView Driver::GetVoice(int voice) const
     view.rate = xsflib::LoadLe32(&v.sample[0x10]);
     view.key_group = static_cast<uint8_t>(v.channel_key_group & 0xFF);
     view.key_group_voices = v.group_voices;
+    std::copy_n(v.lfos.outputs.begin(), view.lfo_outputs.size(), view.lfo_outputs.begin());
+    view.marks = v.flags;
+    if (state_->revolution)
+    {
+        view.frequency = v.frequency;
+        view.ratio = v.ratio;
+        view.mix_level = v.level;
+        view.pan = v.pan_index;
+        view.mix = RevolutionMix(v.level, v.pan_index);
+        view.sends = {static_cast<uint16_t>(Wrap(int64_t{v.send_levels[0]} * v.level) / 0x8000),
+                      static_cast<uint16_t>(Wrap(int64_t{v.send_levels[1]} * v.level) / 0x8000)};
+        view.playing = v.ax_playing;
+    }
+
     return view;
 }
 

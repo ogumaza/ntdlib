@@ -48,8 +48,11 @@ struct LoadedCode
     std::optional<uint32_t> overlay = {};
 };
 
-// The word of `code` at `address`, a multiple of 4. Nothing for an address that isn't a multiple of 4, or whose word
-// isn't all in `code`.
+// The word at `address`, a multiple of 4, of `bytes`, code whose first byte is at `start`. Nothing for an address that
+// isn't a multiple of 4, or whose word isn't all in `bytes`.
+std::optional<uint32_t> WordAt(std::span<const uint8_t> bytes, uint32_t start, uint32_t address);
+
+// The word of `code` at `address`, as WordAt over the bytes of `code` and its address.
 std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address);
 
 // A word of a game's code that a table expects: the word at `address` of the ARM9 binary, or of the ARM9 overlay

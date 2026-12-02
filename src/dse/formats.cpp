@@ -16,6 +16,7 @@
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
 
+#include "common/byte_order_copy.h"
 #include "common/le_writer.h"
 #include "common/magic.h"
 #include "ntdlib/dse/oldest.h"
@@ -322,7 +323,334 @@ void WriteRecords(Writer& w, const char* label, const RecordTable& table)
     w.Pad(16, {}, 0);
 }
 
+using detail::ByteOrderCopy;
+
+// The walk of a big-endian file under LittleEndian reads its fields through a ByteOrderCopy, at the places of the
+// little-endian files, which the readers above read.
+
+// Whether the 4 bytes at `at` are `label`. A label is the same in both byte orders, and the walk doesn't mark it.
+bool LabelIs(const ByteOrderCopy& layout, std::size_t at, const char* label)
+{
+    return at <= layout.Size() && layout.Size() - at >= 4 && HasMagic(layout.Input().subspan(at), label);
+}
+
+// A value that keeps its place in both byte orders, as the little-endian readers read it.
+uint16_t Le16(ByteOrderCopy& layout, std::size_t at)
+{
+    return xsflib::LoadLe16(layout.Bytes(at, 2).data());
+}
+
+// A chunk's header at `at`: the two 16-bit fields after its label and its size. Gives the size.
+uint32_t Chunk(ByteOrderCopy& layout, std::size_t at)
+{
+    layout.U16(at + 4);
+    layout.U16(at + 6);
+
+    return layout.U32(at + 12);
+}
+
+// The fields of a header that every kind has: 4 zero bytes, the size, the version and the id.
+void LayOutHeader(ByteOrderCopy& layout)
+{
+    layout.U32(0x04);
+    layout.U32(0x08);
+    layout.U16(0x0C);
+    layout.U16(0x0E);
+}
+
+// A song's or a sound effect's settings at `at` (SequenceInfo).
+void LayOutSettings(ByteOrderCopy& layout, std::size_t at)
+{
+    for (const std::size_t field : {0x00, 0x02, 0x10, 0x12, 0x14, 0x16})
+    {
+        layout.U16(at + field);
+    }
+}
+
+// The track chunks from `at` on, and the eoc chunk after them. Gives the place after the eoc chunk.
+std::size_t LayOutTracks(ByteOrderCopy& layout, std::size_t at)
+{
+    while (LabelIs(layout, at, "trk "))
+    {
+        const uint32_t size = Chunk(layout, at);
+        at = AlignUp(at + 16 + std::min<std::size_t>(size, layout.Size() - at - 16), 4);
+    }
+    if (LabelIs(layout, at, "eoc "))
+    {
+        Chunk(layout, at);
+        at += 16;
+    }
+
+    return at;
+}
+
+// A table of `slots` 16-bit offsets at `base`. Gives the offsets.
+std::vector<uint16_t> LayOutOffsets(ByteOrderCopy& layout, std::size_t base, std::size_t slots)
+{
+    std::vector<uint16_t> offsets;
+    for (std::size_t i = 0; i < slots; i++)
+    {
+        offsets.push_back(layout.U16(base + 2 * i));
+    }
+
+    return offsets;
+}
+
+void LayOutSong(ByteOrderCopy& layout)
+{
+    layout.U16(0x30);
+    layout.U16(0x32);
+    Chunk(layout, Song::kHeaderSize);
+    LayOutSettings(layout, Song::kHeaderSize + 16);
+    LayOutTracks(layout, Song::kHeaderSize + 16 + SequenceInfo::kSize);
+}
+
+// A program at `at`: its number, its LFOs and its splits. The counts of its splits and of its LFOs are single bytes.
+void LayOutProgram(ByteOrderCopy& layout, std::size_t at)
+{
+    layout.U16(at);
+    const std::size_t splits = Le16(layout, at + 2);
+    const std::size_t lfos = layout.U8(at + 0x0B);
+    std::size_t p = at + 0x10;
+    for (std::size_t i = 0; i < lfos; i++, p += 0x10)
+    {
+        layout.U32(p + 4);
+        layout.U16(p + 8);
+        layout.U16(p + 0x0A);
+        layout.U16(p + 0x0C);
+    }
+    p += 0x10;
+    for (std::size_t i = 0; i < splits; i++, p += SplitView::kSize)
+    {
+        layout.U16(p + SplitView::kWave);
+        layout.U16(p + SplitView::kTuning);
+    }
+}
+
+void LayOutWaveBank(ByteOrderCopy& layout)
+{
+    layout.U32(0x3C);
+    layout.U16(0x44);
+    const std::size_t waves = layout.U16(0x46);
+    const std::size_t programs = layout.U16(0x48);
+    layout.U32(0x4C);
+
+    bool samples = false;
+    for (std::size_t at = WaveBank::kHeaderSize; at < layout.Size();)
+    {
+        const bool end = LabelIs(layout, at, "eod ");
+        const std::size_t base = at + 16;
+        const uint32_t size = Chunk(layout, at);
+        if (end)
+        {
+            break;
+        }
+
+        if (LabelIs(layout, at, "wavi"))
+        {
+            for (const uint16_t offset : LayOutOffsets(layout, base, waves))
+            {
+                if (offset != 0)
+                {
+                    // The wave's number at 0x02 is little-endian in both forms.
+                    for (const std::size_t field : {0x04, 0x10, 0x12})
+                    {
+                        layout.U16(base + offset + field);
+                    }
+
+                    for (const std::size_t field : {0x20, 0x24, 0x28, 0x2C})
+                    {
+                        layout.U32(base + offset + field);
+                    }
+                }
+            }
+        }
+        else if (LabelIs(layout, at, "prgi"))
+        {
+            for (const uint16_t offset : LayOutOffsets(layout, base, programs))
+            {
+                if (offset != 0)
+                {
+                    LayOutProgram(layout, base + offset);
+                }
+            }
+        }
+
+        samples = samples || LabelIs(layout, at, "pcmd");
+        at = AlignUp(base + std::min<std::size_t>(size, layout.Size() - base), 16);
+    }
+
+    // A bank without samples gives its main bank's id at 0x40, in 16 bits.
+    if (samples)
+    {
+        layout.U32(0x40);
+    }
+    else
+    {
+        layout.U16(0x40);
+    }
+}
+
+// A table of records at `base`, up to `end` (ReadRecords). Each record of a bnkl chunk contains the number of its bank
+// ids in its first 2 bytes, little-endian in both forms, then 2 bytes and the ids (SoundEffects::BankIds).
+void LayOutRecords(ByteOrderCopy& layout, std::size_t base, std::size_t end, bool bank_ids)
+{
+    std::vector<std::size_t> offsets;
+    std::size_t first = end - base;
+    for (std::size_t i = 0; 2 * i < first; i++)
+    {
+        const uint16_t offset = layout.U16(base + 2 * i);
+        if (offset != 0)
+        {
+            first = std::min<std::size_t>(first, offset);
+            offsets.push_back(offset);
+        }
+    }
+
+    if (!bank_ids)
+    {
+        return;
+    }
+    for (std::size_t r = 0; r < offsets.size(); r++)
+    {
+        // A record runs to the next one, and the last to the chunk's end. The reader refuses a table out of order.
+        const std::size_t record_end = r + 1 < offsets.size() ? offsets[r + 1] : end - base;
+        const std::size_t count = Le16(layout, base + offsets[r]);
+        for (std::size_t i = 0; i < count && offsets[r] + 4 + 2 * i + 2 <= record_end; i++)
+        {
+            layout.U16(base + offsets[r] + 4 + 2 * i);
+        }
+    }
+}
+
+void LayOutSoundEffects(ByteOrderCopy& layout)
+{
+    const std::size_t slots = layout.U16(0x30);
+    if (!LabelIs(layout, SoundEffects::kHeaderSize, "seq "))
+    {
+        // The second layout: the offsets count from the file's start.
+        for (const uint16_t offset : LayOutOffsets(layout, SoundEffects::kHeaderSize, slots))
+        {
+            if (offset != 0)
+            {
+                LayOutSettings(layout, offset);
+                LayOutTracks(layout, offset + SequenceInfo::kSize);
+            }
+        }
+        return;
+    }
+
+    for (std::size_t at = SoundEffects::kHeaderSize; at < layout.Size();)
+    {
+        const bool end = LabelIs(layout, at, "eod ");
+        const std::size_t base = at + 16;
+        const uint32_t size = Chunk(layout, at);
+        const std::size_t chunk_end = base + std::min<std::size_t>(size, layout.Size() - base);
+        if (end)
+        {
+            break;
+        }
+
+        if (LabelIs(layout, at, "seq "))
+        {
+            for (const uint16_t offset : LayOutOffsets(layout, base, slots))
+            {
+                if (offset != 0)
+                {
+                    LayOutSettings(layout, base + offset);
+                    LayOutTracks(layout, base + offset + SequenceInfo::kSize);
+                }
+            }
+        }
+        else if (LabelIs(layout, at, "mcrl") || LabelIs(layout, at, "bnkl"))
+        {
+            LayOutRecords(layout, base, chunk_end, LabelIs(layout, at, "bnkl"));
+        }
+        at = AlignUp(chunk_end, 16);
+    }
+}
+
 } // namespace
+
+std::optional<DspWaveHeader> DspWaveHeaderAt(std::span<const uint8_t> samples, uint32_t position)
+{
+    if (samples.size() < DspWaveHeader::kSize || position > samples.size() - DspWaveHeader::kSize)
+    {
+        return std::nullopt;
+    }
+
+    const uint8_t* h = samples.data() + position;
+    const auto s16 = [h](std::size_t at)
+    {
+        return static_cast<int16_t>(xsflib::LoadBe16(h + at));
+    };
+    DspWaveHeader header{.samples = xsflib::LoadBe32(h),
+                         .nibbles = xsflib::LoadBe32(h + 0x04),
+                         .rate = xsflib::LoadBe32(h + 0x08),
+                         .loops = xsflib::LoadBe16(h + 0x0C) != 0,
+                         .format = xsflib::LoadBe16(h + 0x0E),
+                         .loop_start = xsflib::LoadBe32(h + 0x10),
+                         .end = xsflib::LoadBe32(h + 0x14),
+                         .current = xsflib::LoadBe32(h + 0x18),
+                         .gain = xsflib::LoadBe16(h + 0x3C),
+                         .pred_scale = h[0x3F],
+                         .hist1 = s16(0x40),
+                         .hist2 = s16(0x42),
+                         .loop_pred_scale = h[0x45],
+                         .loop_hist1 = s16(0x46),
+                         .loop_hist2 = s16(0x48)};
+    for (std::size_t i = 0; i < header.coefs.size(); i++)
+    {
+        header.coefs[i] = s16(0x1C + 2 * i);
+    }
+
+    return header;
+}
+
+bool IsBigEndian(std::span<const uint8_t> file)
+{
+    if (file.size() < 0x10 || xsflib::LoadBe16(&file[0x0C]) != kVersion)
+    {
+        return false;
+    }
+
+    return HasMagic(file, "smdb") || HasMagic(file, "swdb") || HasMagic(file, "sedb");
+}
+
+bool IsBigEndianSong(std::span<const uint8_t> file)
+{
+    return HasMagic(file, "smdb");
+}
+
+std::vector<uint8_t> LittleEndian(std::span<const uint8_t> file)
+{
+    if (!IsBigEndian(file))
+    {
+        throw xsflib::FormatError("not a big-endian DSE file");
+    }
+
+    ByteOrderCopy layout(file, true, false);
+    LayOutHeader(layout);
+
+    // The magic word's second letter gives the kind: m, w or e.
+    if (file[1] == 'm')
+    {
+        LayOutSong(layout);
+    }
+    else if (file[1] == 'w')
+    {
+        LayOutWaveBank(layout);
+    }
+    else
+    {
+        LayOutSoundEffects(layout);
+    }
+
+    std::vector<uint8_t> bytes = layout.Take();
+    bytes[3] = 'l';
+
+    return bytes;
+}
 
 int ArgumentBytes(uint8_t code, uint8_t next)
 {
@@ -370,6 +698,12 @@ void SequenceInfo::SetChannelCount(uint8_t count)
 
 Song Song::Parse(std::span<const uint8_t> file)
 {
+    if (IsBigEndian(file))
+    {
+        Song song = Parse(LittleEndian(file));
+        song.byte_order = ByteOrder::kBig;
+        return song;
+    }
     if (IsOldestVersion(file))
     {
         return Parse(Upgraded(file));
@@ -502,6 +836,13 @@ std::vector<uint8_t> Program::Bytes() const
 
 WaveBank WaveBank::Parse(std::span<const uint8_t> file)
 {
+    if (IsBigEndian(file))
+    {
+        WaveBank bank = Parse(LittleEndian(file));
+        bank.byte_order = ByteOrder::kBig;
+        bank.wave_coding = WaveCoding::kDspAdpcm;
+        return bank;
+    }
     if (IsOldestVersion(file))
     {
         return Parse(Upgraded(file));
@@ -708,6 +1049,12 @@ std::vector<uint8_t> WaveBank::Write() const
 
 SoundEffects SoundEffects::Parse(std::span<const uint8_t> file)
 {
+    if (IsBigEndian(file))
+    {
+        SoundEffects effects = Parse(LittleEndian(file));
+        effects.byte_order = ByteOrder::kBig;
+        return effects;
+    }
     const xsflib::Reader r(file);
     CheckHeader(r, "sedl");
     if (IsSecondLayout(r))

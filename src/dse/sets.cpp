@@ -286,6 +286,21 @@ std::optional<SequenceSet> FindSequenceSet(std::span<const NamedFile> files, con
 {
     if (!sequence.effect)
     {
+        // SSD on the Wii plays a song with every wave bank of the song's folder loaded.
+        const auto song = std::ranges::find(files, sequence.path, &NamedFile::path);
+        if (song != files.end() && IsBigEndianSong(song->bytes))
+        {
+            SequenceSet found{.file = static_cast<std::size_t>(song - files.begin())};
+            for (std::size_t i = 0; i < files.size(); i++)
+            {
+                if (HasMagic(files[i].bytes, "swdb") && FolderOf(files[i].path) == FolderOf(song->path))
+                {
+                    found.banks.push_back(i);
+                }
+            }
+            return found;
+        }
+
         for (const SongSet& set : FindSongSets(files))
         {
             if (files[set.song].path == sequence.path)

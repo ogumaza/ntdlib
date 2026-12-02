@@ -393,11 +393,17 @@ public:
     // never sounded.
     xsflib::rip::Timing AtLimit() const;
 
+    // The length of a sound that ends: the end of its last sound, or a silent sound if it never sounded. A tool whose
+    // model of the sound decides where it ends hears the blocks up to there and takes this.
+    xsflib::rip::Timing Ended() const;
+
+    // `timing` with the sound's first sample that isn't 0 and its first sound, each rounded to the millisecond, for a
+    // sound that sounded. A tool that takes a loop's timing from its model of the sound adds the first sounds that the
+    // blocks gave.
+    xsflib::rip::Timing Heard(xsflib::rip::Timing timing) const;
+
 private:
     long long Ms(uint64_t frames) const;
-
-    // The length of a sound that ends: the end of its last sound.
-    xsflib::rip::Timing Ended() const;
 
     // A loop whose second pass ends at frame `frame`, with a second pass of `pass` frames (LoopFinder::PassFrames). The
     // later passes repeat the second. The first pass may be longer or shorter. The pass's start is the length less two
@@ -405,10 +411,6 @@ private:
     // refuses the pass, the loop has none: a pass of 0, or two passes that would start more than
     // xsflib::rip::kShortFirstPassMs before the analysis did. Its milliseconds are whole, rounded down.
     xsflib::rip::Timing Looped(uint64_t frame, uint64_t pass) const;
-
-    // `timing` with the sound's first sample that isn't 0 and its first sound, each rounded to the millisecond, for a
-    // sound that sounded.
-    xsflib::rip::Timing Heard(xsflib::rip::Timing timing) const;
 
     GameLengthRules rules_;
     uint64_t frames_ = 0;

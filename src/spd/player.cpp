@@ -589,8 +589,8 @@ void Player::SetReverb(uint32_t message)
             active_end_ = kChannels - 2;
             ClearChannel(channels_[kChannels - 2]);
             ClearChannel(channels_[kChannels - 1]);
-            const uint32_t left_registers = kChannelRegisters + kReverbLeft * 16;
-            const uint32_t right_registers = kChannelRegisters + kReverbRight * 16;
+            const uint32_t left_registers = ntr::ChannelRegister(kReverbLeft, 0);
+            const uint32_t right_registers = ntr::ChannelRegister(kReverbRight, 0);
             Write(kCapture0Address, 4, left);
             Write(kCapture1Address, 4, right);
             Write(kCapture0Length, 2, kReverbLength);
@@ -609,8 +609,8 @@ void Player::SetReverb(uint32_t message)
             Write(right_registers + kStartByte, 1, kReverbControl);
             Write(kCaptureControl, 2, kCaptureStart);
         }
-        Write(kChannelRegisters + kReverbLeft * 16 + kCnt, 2, static_cast<uint32_t>(level));
-        Write(kChannelRegisters + kReverbRight * 16 + kCnt, 2, static_cast<uint32_t>(level));
+        Write(ntr::ChannelRegister(kReverbLeft, kCnt), 2, static_cast<uint32_t>(level));
+        Write(ntr::ChannelRegister(kReverbRight, kCnt), 2, static_cast<uint32_t>(level));
     }
     reverb_ = level;
 }

@@ -233,7 +233,8 @@ void Performer::OnNote(const snd::NoteEvent& e)
     // The channel's last note stops at once on the console.
     if (v.sounding)
     {
-        CutVoice(e.channel, 0.0, "note cut short by another note's channel (rings on in its release)");
+        CutVoice(e.channel, 0.0, Cutter::kLaterNote,
+                 "note cut short by another note's channel (rings on in its release)");
     }
 
     // The settings that the tick's commands have changed so far, then a part for the note.

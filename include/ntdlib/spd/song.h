@@ -23,6 +23,8 @@
 #include <span>
 #include <vector>
 
+#include "ntdlib/ntr/sound.h"
+
 namespace ntdlib::spd
 {
 
@@ -86,13 +88,8 @@ struct Instrument
     Envelope EnvelopeOf() const;
 };
 
-// The formats of SOUNDxCNT, bits 29-30.
-enum class SampleFormat : uint8_t
-{
-    kPcm8 = 0,
-    kPcm16 = 1,
-    kImaAdpcm = 2,
-};
+// The formats of SOUNDxCNT, bits 29-30. A sample plays PCM or IMA-ADPCM.
+using SampleFormat = ntr::ChannelFormat;
 
 // A sample: its header and the bytes that the hardware plays. The header has 12 bytes, and the sample's data follows.
 // The driver gives the hardware the header's address plus 10 as the data's start. Super Princess Peach loads its blocks
@@ -109,7 +106,7 @@ struct Sample
     std::span<const uint8_t> data; // from the header's byte 8, (loop_start + loop_length) words
 
     SampleFormat Format() const;
-    // Whether the hardware repeats the loop (repeat mode 1).
+    // Whether the hardware repeats the loop (ntr::ChannelRepeat::kLoop).
     bool Loops() const;
     // The rate at which the hardware plays the sample at the root key.
     double Rate() const;

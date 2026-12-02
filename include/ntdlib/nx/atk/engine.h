@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -119,6 +120,22 @@ public:
 
     // Whether a sound still plays or a channel still sounds.
     bool IsBusy() const;
+
+    // Whether the effects on the aux buses may still ring after the frames run so far. With an effect that the renderer
+    // runs on a bus (a delay, a reverb or a light limiter), they ring until no channel has played and the output has
+    // had no sound (louder than ±8, xsflib::rip::Audible) for a second and the longest delay of a bus, in whole frames
+    // rounded up. A channel here is a channel of a sequence sound or a wave sound (Channels). A stream sound's voices
+    // don't count. A channel that plays can send to the effects, and a delay gives it back later. A bus delays its
+    // samples by the sum of its effects' delays (EffectBase::InputDelay).
+    //
+    // The wait is a rule of thumb, not a bound. The renderer's delay and reverb round their products down. Once a line
+    // holds a negative sample, the output stays below 0 for ever. With a delay of two channels at a spread of 0.3, it
+    // stays at -1 at a feedback of 0.2 and a low-pass of 0.4, as WarioWare: Move It!'s Delay_Waltz sets them, but at
+    // -6 at a feedback of 0.9 and a low-pass of 1, -10 at 0.95 and 1, and -32 at 1 and 1. A bus's volume above 1
+    // scales it. Below -8, the effects ring for ever. A delay of 6 channels at a spread near 1 can leave a gap of two
+    // delay times between the echoes on the front pair. With a delay longer than a second, that gap outlasts the wait.
+    // With aux effects alone, or none, the effects ring while a sample of the output isn't 0.
+    bool EffectsRinging() const;
 
     // A host's mute of track `track` of the player at `player` among the engine's players (its Id()). nn::atk has no
     // such mute. The game's mute and silence of a track change what the track plays. A muted track plays on as before,
@@ -235,6 +252,8 @@ public:
 private:
     using Players = ntdlib::nwsnd::SoundPlayers<SequenceSoundPlayer, WaveSoundPlayer, StreamSoundPlayer>;
 
+    static constexpr uint64_t kNeverSounded = std::numeric_limits<uint64_t>::max();
+
     // An effect on a bus: an aux effect with the renderer's aux and the buffer it processes the samples in, or an
     // effect that the renderer runs.
     struct AttachedEffect
@@ -293,10 +312,15 @@ private:
     UserProcedureHook user_procedure_;
     ntdlib::nwsnd::TrackMutes muted_tracks_; // the host's mutes (MuteTrack)
     int metered_player_ = -1;                // the player whose tracks have meters (MeterTracks)
+
+    // The frames since the output last had sound or a channel last played (EffectsRinging), or kNeverSounded before
+    // either.
+    uint64_t quiet_frames_ = kNeverSounded;
 };
 
 // The voices at each level, the channels, the players and the starts that wait, the archive of each player, the random
-// numbers, the global variables and the effects. The voices point into the engine that saved them.
+// numbers, the global variables, the effects and the frames since the output last had sound. The voices point into the
+// engine that saved them.
 struct Engine::Snapshot
 {
     const Engine* owner = nullptr;
@@ -310,6 +334,7 @@ struct Engine::Snapshot
     std::vector<int> player_archives;
     std::array<std::vector<std::shared_ptr<const EffectAux>>, 4> effects;           // by bus, as the engine holds them
     std::array<std::vector<std::shared_ptr<const EffectBase>>, 4> renderer_effects; // the same
+    uint64_t quiet_frames = kNeverSounded;
 };
 
 // Archive mode's whole stack for one sound archive: the renderer, set up as nn::atk sets it up by default, and the

@@ -278,7 +278,7 @@ std::optional<FileChunk> FindGroupFile(const Paths& paths, const Read& read, con
 {
     for (const std::string& path : paths)
     {
-        if (!IsGroupFileName(ntdlib::detail::FileNameOf(path), name, flavor))
+        if (!IsGroupFileName(ntdlib::FileNameOf(path), name, flavor))
         {
             continue;
         }

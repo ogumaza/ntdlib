@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -113,6 +114,12 @@ void TestWordAt()
     XSFLIB_CHECK(!ntr::WordAt(code, 0x01FFFFFC));
     XSFLIB_CHECK(!ntr::WordAt(code, 0x02000008));
     XSFLIB_CHECK(!ntr::WordAt(ntr::LoadedCode{}, 0));
+
+    // The same rule over bytes and the address of their first byte.
+    XSFLIB_CHECK(ntr::WordAt(code.bytes, 0x02000000, 0x02000004) == 0x88776655u);
+    XSFLIB_CHECK(!ntr::WordAt(code.bytes, 0x02000000, 0x02000006));
+    XSFLIB_CHECK(!ntr::WordAt(code.bytes, 0x02000000, 0x02000008));
+    XSFLIB_CHECK(!ntr::WordAt(std::span<const uint8_t>(code.bytes).first(3), 0x02000000, 0x02000000));
 }
 
 void TestMissingWord()

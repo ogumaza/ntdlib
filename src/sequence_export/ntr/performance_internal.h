@@ -242,6 +242,13 @@ public:
     }
 
 private:
+    // What takes a channel from the note that it holds.
+    enum class Cutter
+    {
+        kLaterNote,
+        kLock,
+    };
+
     const snd::Driver& Driver() const
     {
         return player_.Driver();
@@ -345,8 +352,8 @@ private:
 
     // Stops the voice of `channel` at once, as the console stops the channel. CC120 at `after` stops it where it sounds
     // alone on its part. Otherwise MIDI plays its release, or lets its release ring on, and the approximation `what`
-    // counts it.
-    void CutVoice(int channel, double after, const std::string& what);
+    // counts it. A held note records the tick and `cutter` (NoteChannel).
+    void CutVoice(int channel, double after, Cutter cutter, const std::string& what);
 
     // Sends the game's locks of channels that come by the frame that runs next (PerformOptions::channel_locks), and
     // stops the voices on the channels that a lock takes.

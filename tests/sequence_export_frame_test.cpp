@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -206,6 +207,23 @@ void TestText()
     XSFLIB_CHECK(!ParseInteger(""));
     XSFLIB_CHECK(!ParseInteger("x"));
     XSFLIB_CHECK(!ParseInteger("4294967296"));
+}
+
+// An input's output folders take distinct names, without regard to case, after the names already taken.
+void TestUniqueFolders()
+{
+    std::set<std::string> folders = {"samples"};
+
+    const std::string first = UniqueFolder("BGM", folders);
+    const std::string second = UniqueFolder("bgm", folders);
+    const std::string third = UniqueFolder("BGM", folders);
+    const std::string samples = UniqueFolder("Samples", folders);
+
+    XSFLIB_CHECK(first == "BGM");
+    XSFLIB_CHECK(second == "bgm_2");
+    XSFLIB_CHECK(third == "BGM_3");
+    XSFLIB_CHECK(samples == "Samples_2");
+    XSFLIB_CHECK(folders == std::set<std::string>({"bgm", "bgm_2", "bgm_3", "samples", "samples_2"}));
 }
 
 void TestFiles()
@@ -817,6 +835,7 @@ void TestOutputOnlyHelp()
 int main()
 {
     TestText();
+    TestUniqueFolders();
     TestFiles();
     TestGroupFilesInSarcs();
     TestGroupFilesOfThe3ds();

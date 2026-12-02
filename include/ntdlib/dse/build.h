@@ -29,7 +29,9 @@
 #include <span>
 #include <vector>
 
+#include "ntdlib/dol.h"
 #include "ntdlib/dse/driver.h"
+#include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/main_memory.h"
 #include "ntdlib/ntr/rom.h"
 
@@ -42,6 +44,12 @@ struct CodeBlock
     uint32_t address = 0;
     std::span<const uint8_t> bytes;
 };
+
+// A block for each part of `code`, in its order, with the part's address and a view of its bytes. The blocks keep no
+// copy: `code` has to outlive them. A call with an rvalue vector of parts, const or not, doesn't compile: the vector
+// would end before its blocks.
+std::vector<CodeBlock> CodeBlocksOf(std::span<const ntr::LoadedCode> code);
+std::vector<CodeBlock> CodeBlocksOf(const std::vector<ntr::LoadedCode>&& code) = delete;
 
 // Whether `word` is a pointer that a fingerprint leaves out: an address in main memory or in the ARM9's fast code
 // memory below it (0x01FF8000 up to main memory's end), or in the 256 KiB below 0x02800000 that hold the ARM9's fast
@@ -102,7 +110,20 @@ std::optional<Build> BuildOf(std::span<const CodeBlock> code);
 // that doesn't decompress.
 std::optional<Build> BuildOf(const ntr::Rom& rom);
 
-// The name of `build` in words: "earlier", "middle", "late middle" or "later".
+// Each place in the main program `dol` of a Wii title that contains a table of SSD's handlers, the revolution build:
+// 112 words that point to PowerPC code in the DOL, all within 64 KiB of the lowest, with no handler inside the function
+// of another, and with the shape that FindDriverCode requires of ARM code. `block` is the index of the section that
+// contains the table. The fingerprint covers the table's shape and the masked words
+// (ppc::MaskedHash) of each handler, up to its first exit (ppc::FunctionWords). `functions` counts the handlers that
+// differ, and `words` their words.
+std::vector<DriverCode> FindDriverCode(const Dol& dol);
+
+// The build of the driver in the main program `dol` of a Wii title: the revolution build where a table of handlers
+// gives the fingerprint of a known build, and the masked words of its core (ppc::MaskedHash) at their distance from the
+// lowest handler give that build's hash. Nothing otherwise.
+std::optional<Build> BuildOf(const Dol& dol);
+
+// The name of `build` in words: "oldest", "earlier", "middle", "late middle", "later" or "revolution".
 const char* NameOf(Build build);
 
 } // namespace ntdlib::dse

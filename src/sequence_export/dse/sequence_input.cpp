@@ -122,6 +122,39 @@ std::vector<SequenceInput> ReadSequences(std::span<const ntdlib::dse::NamedFile>
         inputs.push_back(std::move(input));
     }
 
+    // A big-endian song of the Wii plays every big-endian wave bank of its folder.
+    for (std::size_t i = 0; i < files.size(); i++)
+    {
+        const std::string& path = files[i].path;
+        const std::optional<ntdlib::dse::SequenceSet> set =
+            ntdlib::dse::IsBigEndianSong(files[i].bytes) ? ntdlib::dse::FindSequenceSet(files, {path}) : std::nullopt;
+        if (!set)
+        {
+            continue;
+        }
+        if (set->banks.empty())
+        {
+            warnings.push_back(path + ": no wave bank goes with the song");
+            continue;
+        }
+
+        SequenceInput input{.folder = FolderOf(path), .name = StemOf(path), .ref = {path}, .song = songs.Get(i)};
+        if (!input.song)
+        {
+            continue;
+        }
+
+        for (const std::size_t bank : set->banks)
+        {
+            if (const std::shared_ptr<const ntdlib::dse::WaveBank> read_bank = banks.Get(bank))
+            {
+                input.banks.push_back(read_bank);
+                input.bank_paths.push_back(files[bank].path);
+            }
+        }
+        inputs.push_back(std::move(input));
+    }
+
     for (const ntdlib::dse::EffectSet& set : ntdlib::dse::FindEffectSets(files))
     {
         const std::string& path = files[set.effects].path;
@@ -183,7 +216,7 @@ std::vector<std::map<uint16_t, std::string>> SfzBankNames(std::span<const Sequen
         for (std::size_t b = 0; b < inputs[i]->banks.size(); b++)
         {
             const ntdlib::dse::WaveBank* bank = inputs[i]->banks[b].get();
-            const uint16_t id = xsflib::LoadLe16(&bank->header[0x0E]);
+            const uint16_t id = bank->Id();
             if (played[i].try_emplace(id, bank, inputs[i]->bank_paths.at(b)).second)
             {
                 banks_of_id[id].insert(bank);

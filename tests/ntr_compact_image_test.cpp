@@ -184,9 +184,9 @@ void TestDsiSectors()
     XSFLIB_CHECK((sectors.Around(0x4000, 0x4100) == std::pair<uint32_t, uint32_t>{0x4000, 0x4100}));
     XSFLIB_CHECK((ntr::DigestSectors{}.Around(0x5001, 0x5002) == std::pair<uint32_t, uint32_t>{0x5001, 0x5002}));
     // A DS image has no digest, whatever its header's bytes at 0x200.
-    Bytes ds_image = nds_files::BuildImage(Spec()).first;
-    xsflib::StoreLe32(&ds_image[0x200], 0x400);
-    XSFLIB_CHECK(ntr::DigestSectorsOf(ntr::Rom::Parse(ds_image)).size == 0);
+    Bytes nitro_image = nds_files::BuildImage(Spec()).first;
+    xsflib::StoreLe32(&nitro_image[0x200], 0x400);
+    XSFLIB_CHECK(ntr::DigestSectorsOf(ntr::Rom::Parse(nitro_image)).size == 0);
 }
 
 // A partial image, a DSi-enhanced image, and a file past the FAT.

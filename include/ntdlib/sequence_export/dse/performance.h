@@ -8,6 +8,14 @@
 // driver gives to other notes are therefore the ones that the console cuts, and a voice whose wave ends without a loop
 // ends as on the console.
 //
+// The revolution build, SSD on the Wii, plays on the driver alone: AX plays each voice's wave, and a voice of a
+// one-shot wave ends where AX passes the wave's last sample (dse::Driver::Tick). A tick is an AX frame of 3 ms. The
+// model gives a note no voice where every voice of its key group's range is taken, or every voice that the title gives
+// SSD (rvl::snd::SsdVoiceCount). The performance keeps the model's choice. In each tick of a song of the titles of
+// rvl/snd/ssd_setups.h, the model starts the voices that SSD starts, with the same waves and ratios, and drops the
+// notes that SSD drops. A note on a channel without a program plays nothing, as in SSD. The performance warns of
+// each track that plays such notes, and of each bank id that a channel selects and no bank of the files contains.
+//
 // Each channel of the sequence is a MIDI track: the channels hold the settings, and every track plays on one. The
 // performance plays the main loop the number of times that the options give, and marks the pass that a player looping
 // on the markers repeats as the game plays the next pass (ntdlib/sequence_export/passes.h).
@@ -49,7 +57,8 @@ struct PresetKey
     std::array<ntdlib::dse::LfoValues, 4> lfos = {};
     int8_t lfo_level = 0; // the level of the LFOs of type 3 (0xBE)
 
-    // The build whose rules the zones and the LFOs follow (PresetZones, PresetLfos).
+    // The build of the driver. The zones and the LFOs follow the rules of dse::RulesOf(build) (PresetZones,
+    // PresetLfos). The revolution build's zones take AX's pitch and SSD's pans (PresetZone::build).
     ntdlib::dse::Build build = ntdlib::dse::Build::kLater;
 };
 
@@ -93,7 +102,7 @@ struct NoteVoices
 // Each track's changes of its channel's volume and pan come in the order of their ticks, with each setting's value at
 // the end of its tick. The volume runs from 0 to 127: the value of the channel's volume fade (0xE0 and 0xE1). The pan
 // runs from -64 for the left to 63 for the right: the channel's pan, with the synth's. The changes count from a volume
-// of 127 and the centre. Tracks that play on one channel take the same changes. DSE has no sends.
+// of 127 and the centre. Tracks that play on one channel take the same changes. The editor's changes hold no sends.
 struct Performance : PerformanceBase
 {
     std::vector<PresetKey> presets;
@@ -144,6 +153,16 @@ struct PerformOptions
     // split then stays one zone, at the mean power of its highest velocity, in place of a zone for each range of
     // velocities (MeanPowerRanges).
     bool one_velocity_range = false;
+
+    // The revolution build: the levels of aux buses A and B, from 0 to 127, that the game's start of an effect on each
+    // gives SSD (dse::Driver::SetBusLevel, rvl::snd::SsdSetupOf). A bus without an effect has level 0. CC91 takes each
+    // channel's send to bus A at bus A's level, against the voice's level (dse::RevolutionSendLevel). The DS's builds
+    // have no sends, and their CC91 is 0.
+    std::array<uint8_t, 2> bus_levels = {};
+
+    // The revolution build: the voices that the title's settings give SSD (dse::Driver::SetVoiceCount,
+    // rvl::snd::SsdVoiceCount).
+    int voices = ntdlib::dse::Driver::kRevolutionVoices;
 };
 
 // Plays the song or the sound effect of `files` and records it. Throws std::invalid_argument for files with neither.

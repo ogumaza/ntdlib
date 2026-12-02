@@ -210,6 +210,11 @@ std::unique_ptr<EffectBase> EffectDelay::Clone() const
     return std::make_unique<EffectDelay>(*this);
 }
 
+int64_t EffectDelay::InputDelay() const
+{
+    return HeldTime(delay_, max_delay_);
+}
+
 void EffectReverb::AddEffect(audio::Renderer& renderer, int mix)
 {
     if (IsAdded())
@@ -371,6 +376,11 @@ std::unique_ptr<EffectBase> EffectReverb::Clone() const
     return std::make_unique<EffectReverb>(*this);
 }
 
+int64_t EffectReverb::InputDelay() const
+{
+    return predelay_;
+}
+
 void EffectLightLimiter::AddEffect(audio::Renderer& renderer, int mix)
 {
     if (IsAdded())
@@ -491,6 +501,11 @@ void EffectLightLimiter::SetEnabled(bool enabled)
 std::unique_ptr<EffectBase> EffectLightLimiter::Clone() const
 {
     return std::make_unique<EffectLightLimiter>(*this);
+}
+
+int64_t EffectLightLimiter::InputDelay() const
+{
+    return HeldTime(look_ahead_, max_look_ahead_);
 }
 
 } // namespace ntdlib::nx::atk

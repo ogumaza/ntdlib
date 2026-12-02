@@ -148,15 +148,14 @@ std::vector<uint8_t> UncompressBackward(std::span<const uint8_t> data)
     return out;
 }
 
+std::optional<uint32_t> WordAt(std::span<const uint8_t> bytes, uint32_t start, uint32_t address)
+{
+    return xsflib::Le32At(bytes, start, address);
+}
+
 std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address)
 {
-    if (code.bytes.size() < 4 || address < code.address || address % 4 != 0 ||
-        address - code.address > code.bytes.size() - 4)
-    {
-        return std::nullopt;
-    }
-
-    return xsflib::LoadLe32(&code.bytes[address - code.address]);
+    return xsflib::Le32At(code.bytes, code.address, address);
 }
 
 std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const GameWord> words)

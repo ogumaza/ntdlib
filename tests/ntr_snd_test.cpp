@@ -365,11 +365,10 @@ snd::Command NoiseSetup()
 // The writes of the driver to the registers of `channel`.
 std::vector<Write> ChannelWrites(const Driver& driver, int channel)
 {
-    const uint32_t first = 0x04000400 + 0x10 * static_cast<uint32_t>(channel);
     std::vector<Write> writes;
     for (const Write& write : driver.registers.writes)
     {
-        if (write.address >= first && write.address < first + 0x10)
+        if (ntdlib::ntr::IsChannelRegister(write.address) && ntdlib::ntr::ChannelOfRegister(write.address) == channel)
         {
             writes.push_back(write);
         }

@@ -9,6 +9,8 @@
 #include <optional>
 #include <vector>
 
+#include "ntdlib/ntr/sound.h"
+
 namespace ntdlib::spd
 {
 
@@ -20,17 +22,13 @@ namespace
 constexpr uint8_t kAttack = 1;
 constexpr uint8_t kSustain = 3;
 
-// SOUNDxCNT's top byte: the repeat mode in bits 3-4, the format in bits 5-6.
-constexpr uint32_t kChannelRegisters = 0x04000400;
-constexpr uint32_t kRegisterBytes = 16;
+// The byte of SOUNDxCNT that holds the repeat mode and the format.
 constexpr uint32_t kControlTop = 3;
-constexpr uint8_t kRepeatLoop = 1;
-constexpr uint8_t kFormatPsg = 3;
 
-// Whether the top byte of SOUNDxCNT plays a wave without end: a loop, or a square wave or noise.
-bool PlaysOn(uint8_t top)
+// Whether a channel at `settings` plays a wave without end: a loop, or a square wave or noise.
+bool PlaysOn(const ntr::ChannelControl& settings)
 {
-    return ((top >> 3) & 3) == kRepeatLoop || ((top >> 5) & 3) == kFormatPsg;
+    return settings.repeat == ntr::ChannelRepeat::kLoop || settings.format == ntr::ChannelFormat::kPsg;
 }
 
 // Calls `f` with the player and the track of each track that reads events.
@@ -136,12 +134,13 @@ SoundLength MeasureSound(Player& player, int slot, int sound, uint32_t max_frame
     {
         for (const RegisterWrite& write : player.Frame())
         {
-            const uint32_t offset = write.address - kChannelRegisters;
-            if (write.address >= kChannelRegisters && offset < kChannels * kRegisterBytes &&
-                offset % kRegisterBytes + write.size > kControlTop && offset % kRegisterBytes <= kControlTop)
+            const uint32_t at = ntr::ChannelRegisterOffset(write.address);
+            if (ntr::IsChannelRegister(write.address) && at <= kControlTop && at + write.size > kControlTop)
             {
-                const uint32_t shift = 8 * (kControlTop - offset % kRegisterBytes);
-                plays_on[offset / kRegisterBytes] = PlaysOn(static_cast<uint8_t>(write.value >> shift));
+                // The write's bytes at their places in SOUNDxCNT.
+                const uint32_t control = write.value << (8 * at);
+                const auto channel = static_cast<std::size_t>(ntr::ChannelOfRegister(write.address));
+                plays_on[channel] = PlaysOn(ntr::DecodeChannelControl(control));
             }
         }
         loops.Note(player, frame);

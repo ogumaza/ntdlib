@@ -139,22 +139,13 @@ private:
 
     std::optional<uint32_t> Word(uint32_t address) const
     {
-        if (address < base_ || address % 4 != 0 || code_.size() < 4 || address - base_ > code_.size() - 4)
-        {
-            return std::nullopt;
-        }
-
-        return xsflib::LoadLe32(&code_[address - base_]);
+        return xsflib::Le32At(code_, base_, address);
     }
 
     std::optional<uint32_t> Half(uint32_t address) const
     {
-        if (address < base_ || address % 2 != 0 || code_.size() < 2 || address - base_ > code_.size() - 2)
-        {
-            return std::nullopt;
-        }
-
-        return xsflib::LoadLe16(&code_[address - base_]);
+        const std::optional<uint16_t> half = xsflib::Le16At(code_, base_, address);
+        return half ? std::optional<uint32_t>(*half) : std::nullopt;
     }
 
     // Reads one Thumb instruction. Returns false where the routine's path ends. The formats are those of the

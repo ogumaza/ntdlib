@@ -21,9 +21,11 @@
 namespace ntdlib::flipper
 {
 
-std::unique_ptr<FileDisc> DiscFromFiles(const std::vector<xsflib::psf::FileChunk>& files,
-                                        const std::string& header_path, uint32_t magic_offset, uint32_t magic,
-                                        uint32_t offset_unit)
+namespace
+{
+
+// The data of each path of a set's FILE chunks: the last chunk with that path.
+std::map<std::string, const std::vector<uint8_t>*> LatestFiles(const std::vector<xsflib::psf::FileChunk>& files)
 {
     std::map<std::string, const std::vector<uint8_t>*> latest;
     for (const xsflib::psf::FileChunk& file : files)
@@ -31,10 +33,19 @@ std::unique_ptr<FileDisc> DiscFromFiles(const std::vector<xsflib::psf::FileChunk
         latest[file.path] = &file.data;
     }
 
+    return latest;
+}
+
+} // namespace
+
+std::unique_ptr<FileDisc> DiscFromFiles(const std::vector<xsflib::psf::FileChunk>& files,
+                                        const std::string& header_path, uint32_t magic_offset, uint32_t magic,
+                                        uint32_t offset_unit)
+{
     std::vector<uint8_t> header(disc::kHeaderSize, 0);
     xsflib::StoreBe32(&header[magic_offset], magic);
-    std::vector<std::pair<std::string, std::span<const uint8_t>>> disc_files;
-    for (const auto& [path, data] : latest)
+    PathFiles disc_files;
+    for (const auto& [path, data] : LatestFiles(files))
     {
         if (path == header_path)
         {
@@ -47,6 +58,17 @@ std::unique_ptr<FileDisc> DiscFromFiles(const std::vector<xsflib::psf::FileChunk
     }
 
     return std::make_unique<FileDisc>(std::move(header), disc_files, offset_unit);
+}
+
+std::unique_ptr<FileArchive> ArchiveFromFiles(const std::vector<xsflib::psf::FileChunk>& files)
+{
+    PathFiles archive_files;
+    for (const auto& [path, data] : LatestFiles(files))
+    {
+        archive_files.emplace_back(path, *data);
+    }
+
+    return std::make_unique<FileArchive>(archive_files);
 }
 
 void AppendAudioBlock(std::vector<int16_t>& out, std::span<const uint8_t, 32> block)

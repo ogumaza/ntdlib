@@ -5,9 +5,11 @@
 // Driver::kSlowTickMicroseconds and any other value Driver::kTickMicroseconds. In the middle builds, byte 0x0D of 0
 // gives Driver::kTickMicroseconds and any other value Driver::kSlowTickMicroseconds. The middle build also takes the
 // slow tick when byte 0x0C is 0. In the later build, byte 0x11 of 0 gives Driver::kTickMicroseconds and any other
-// value Driver::kSlowTickMicroseconds. The tick belongs to the game's settings, not to the build of its driver: one
-// image can start the same driver twice with different settings. A game's rows therefore give the tick by the path of
-// the songs and the banks of sound effects. ticks.cpp gives the addresses where each game sets it.
+// value Driver::kSlowTickMicroseconds. In the revolution build of the Wii, byte 0x11 of 0 gives
+// Driver::kRevolutionTickMicroseconds and any other value Driver::kSlowTickMicroseconds. The tick belongs to the game's
+// settings, not to the build of its driver: one image can start the same driver twice with different settings. A game's
+// rows therefore give the tick by the path of the songs and the banks of sound effects. ticks.cpp gives the addresses
+// where each game sets it.
 //
 // A game's start-up may also take voices of the driver for other work, such as a player of streams. HeldVoicesOf gives
 // them.

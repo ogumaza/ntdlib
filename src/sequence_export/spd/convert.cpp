@@ -59,7 +59,8 @@ std::string SourceName(const Source& source)
     char name[32];
     if (source.header == 0)
     {
-        std::snprintf(name, sizeof(name), source.noise ? "noise" : "square_%d", source.control & 7);
+        const auto duty = static_cast<int>(ntdlib::ntr::DecodeChannelControlTop(source.control).duty);
+        std::snprintf(name, sizeof(name), source.noise ? "noise" : "square_%d", duty);
     }
     else
     {
@@ -159,9 +160,10 @@ uint16_t Memory::Read16(uint32_t address) const
 SourceWave WaveOf(const Memory& memory, const Source& source)
 {
     SourceWave wave;
+    const ntdlib::ntr::ChannelControl settings = ntdlib::ntr::DecodeChannelControlTop(source.control);
     if (source.header == 0)
     {
-        wave.pcm.channels.push_back(source.noise ? NoiseSamples() : PsgSamples(source.control & 7));
+        wave.pcm.channels.push_back(source.noise ? NoiseSamples() : PsgSamples(static_cast<int>(settings.duty)));
         wave.pcm.loop = true;
         wave.pcm.loop_start = 0;
         wave.pcm.loop_end = static_cast<uint32_t>(wave.pcm.channels[0].size());
@@ -179,14 +181,14 @@ SourceWave WaveOf(const Memory& memory, const Source& source)
     {
         bytes[i] = memory.Read8(start + static_cast<uint32_t>(i));
     }
-    const int format = (source.control >> 5) & 3;
+    const auto format = static_cast<int>(settings.format);
     wave.pcm.channels.push_back(
         ntdlib::sdat::DecodeWords(bytes, words, static_cast<ntdlib::sdat::WaveEncoding>(std::min(format, 2))));
 
     const auto length = static_cast<uint32_t>(wave.pcm.channels[0].size());
     const uint32_t loop_start =
         format == 2 ? (source.loop > 0 ? (source.loop - 1u) * 8 : 0) : source.loop * (4u >> format);
-    if (((source.control >> 3) & 3) == 1 && loop_start < length)
+    if (settings.repeat == ntdlib::ntr::ChannelRepeat::kLoop && loop_start < length)
     {
         wave.pcm.loop = true;
         wave.pcm.loop_start = loop_start;

@@ -15,7 +15,7 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::common` | The consoles' address types, the PowerPC's negated fused multiply-adds, the PowerPC's and ARM's conversions of a float to a 32-bit integer, AArch64's floating-point minimum and maximum and its reciprocal's estimate and step, DOL executables, REL modules, the builds of the Wii's sound code that a main.dol links, a decoder of the DEFLATE and zlib streams in GSF files and Rare's N64 blocks, the decoders of Yay0 and Yaz0, the music that a game plays as several sequences together (`ntdlib/sound_pieces.h`), the length of a held note (`ntdlib/held_notes.h`), the rounding of a value up to a multiple and of a float to the nearest 32-bit integer (`ntdlib/rounding.h`), a number with leading zeros as a game writes it in a file name (`ntdlib/zero_padded.h`), bytes mapped at a base address that a driver's code reads by address (`ntdlib/mapped_bytes.h`), and the warnings that the models of drivers collect (`ntdlib/warnings.h`) |
 | `ntdlib::ppc` | A PowerPC interpreter for the GameCube, the Wii and the Wii U |
 | `ntdlib::dsp` | The DSP of the GameCube, the Wii and the Wii U, with each console's memory, and the accelerator's reads and the accumulators' helpers for models of a DSP program |
-| `ntdlib::flipper` | The devices that the GameCube and the Wii share (the DSP interface, the audio interface, EXI, a disc of files and the hardware page's shared blocks), and the parts of a machine for game mode that don't depend on its other devices, with a snapshot of the devices that both consoles have. Also the host's side of the Z2 start-up's parameters and the wave list that a rip writes into a JAudio driver's parameters |
+| `ntdlib::flipper` | The devices that the GameCube and the Wii share (the DSP interface, the audio interface, EXI, a disc of files, a title's U8 archive of files and the hardware page's shared blocks), and the parts of a machine for game mode that don't depend on its other devices, with a snapshot of the devices that both consoles have. Also the host's side of the Z2 start-up's parameters and the wave list that a rip writes into a JAudio driver's parameters |
 | `ntdlib::ax` | What the Wii's and the Wii U's AX libraries share: the constants, the voice allocation and the low-pass coefficients |
 | `ntdlib::disc` | GameCube and Wii disc images: ISO, NKit, WBFS and WDF, and extracted discs. With `GameOptions::titles`, also the Wii's titles, such as WiiWare games, from a folder with their TMD and decrypted contents. Titles and file names come out in UTF-8. They're decoded from Shift-JIS, or from Windows-1252 for the title of a disc from outside Japan. With `GameOptions::cpk_sound_archives`, also the sound archives inside CRI's CPK archives, stored as they are or compressed with CRILAYLA (`ntdlib/disc/cpk.h`). Also FSYS archives, with LZSS, the compression of their files (`ntdlib/disc/fsys.h`). Pokémon Colosseum keeps most of its files in FSYS archives. It requires no other library |
 | `ntdlib::disc_containers` | The containers that store a disc image compressed or in sparse blocks: GCZ, CISO, WIA and RVZ, opened through `ntdlib::disc` |
@@ -53,7 +53,7 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::ntr_snd` | A model of the DS's sound driver on the ARM7 (SND): its sequencer, its channels and its commands. The sequencer reads its sequences through the decoder of their bytecode, in the form of `ntdlib::commands`. The encoder comes with it |
 | `ntdlib::sdat` | The DS's sound archives (SDAT) and their files: sequences (SSEQ), sequence archives (SSAR), banks (SBNK), wave archives (SWAR), waves (SWAV) and streams (STRM), with the decoding of their waves and streams. The writers lay each file out as the SDK's tools do. EncodeWave encodes samples into a wave of PCM8, PCM16 or IMA-ADPCM. ReadArchiveModel reads an archive as the fields of its items, and BuildArchive lays an archive out from them as the tools do |
 | `ntdlib::sdat_cut` | A DS sound archive (SDAT) cut into pieces for an editor by the rules of `ntdlib::sar_layout`: its sequence files (SSEQ) and sequence archives (SSAR), decoded into the form of `ntdlib::commands`, and the runs of bytes between them. A sequence archive's table gives each of its sequences' starts as a field. Joining the pieces gives the archive back byte for byte. After an edit, joining lays the pieces out again and writes the archive's offsets and sizes |
-| `ntdlib::dse` | The files of Procyon Studio's sound driver for the DS (Digital Sound Elements, DSE): songs (smdl), wave banks (swdl) and banks of sound effects (sedl). The writers give a file back byte for byte, and lay a changed one out in the same way. Also a model of the driver's part on the ARM9: it plays a song, and gives each tick's commands for the ARM7's sound driver |
+| `ntdlib::dse` | The files of Procyon Studio's sound driver (Digital Sound Elements, DSE): the DS's songs (smdl), wave banks (swdl) and banks of sound effects (sedl), and the Wii's big-endian files (smdb, swdb and sedb), also inside AT7 packs. The writers give a DS file back byte for byte, and lay a changed one out in the same way. Also a model of the driver. On the DS, it models the driver's part on the ARM9: it plays a song, and gives each tick's commands for the ARM7's sound driver. On the Wii, it models SSD, the driver's build that plays its voices on AX |
 | `ntdlib::dse_layout` | A game's DSE files cut into pieces for an editor by the rules of `ntdlib::sar_layout`: the tracks of each song and sound effect, decoded into the form of `ntdlib::commands`, and the runs of bytes between them. Joining the pieces gives each file back byte for byte. After an edit, joining lays the pieces out again and writes the sizes, the offsets and the table of a bank of sound effects |
 | `ntdlib::dse_player` | DSE's songs and sound effects on the models of DSE's driver, the DS's sound driver and the sound unit, with the steps of xsflib's archive mode |
 | `ntdlib::dse_lengths` | The length analysis of DSE's songs and sound effects on the model of DSE's driver, with xsflib's analysis |
@@ -79,7 +79,7 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::sequence_export_jaudio` | Conversion of JAudio's sound data to MIDI, SoundFont 2 and SFZ files, from a game's folder, disc image or title. A converter of NintendoWare's sound archives can take JAudio games with it too. A conversion can play other sounds beside its sequence. Jungle Beat's chord layers use that. It links `ntdlib::sequence_export`, `ntdlib::jaudio` and `ntdlib::disc` |
 | `ntdlib::sequence_export_ntr` | Conversion of the DS's sound archives to MIDI, SoundFont 2 and SFZ files, on the model of the DS's sound driver. A cartridge image's DSE files, Universomo's songs, Nintendo SPD's sounds and Krawall's music convert with them. It links `ntdlib::sequence_export`, `ntdlib::ntr_archive_player`, `ntdlib::sequence_export_dse`, `ntdlib::sequence_export_universomo`, `ntdlib::sequence_export_spd` and `ntdlib::sequence_export_krawall_ntr` |
 | `ntdlib::sequence_export_ntr_profiles` | The profiles of known DS games (`ntdlib::ntr_profiles`) as the options and arrangements of a converter of the DS's sound archives. It links `ntdlib::sequence_export_ntr` and `ntdlib::ntr_profiles` |
-| `ntdlib::sequence_export_dse` | Conversion of DSE's songs and sound effects to MIDI, SoundFont 2 and SFZ files, on the models of DSE's driver and the DS's sound driver. It links `ntdlib::sequence_export` and `ntdlib::dse_player` |
+| `ntdlib::sequence_export_dse` | Conversion of DSE's songs and sound effects to MIDI, SoundFont 2 and SFZ files, on the models of DSE's driver and the DS's sound driver, and of the Wii's DSE songs on the model of SSD. It links `ntdlib::sequence_export` and `ntdlib::dse_player` |
 | `ntdlib::sequence_export_universomo` | Conversion of Universomo's songs to MIDI, SoundFont 2 and SFZ files, on the model of its sequencer, and the songs of a cartridge image. It links `ntdlib::sequence_export` and `ntdlib::universomo_player` |
 | `ntdlib::sequence_export_krawall_ntr` | Conversion of the music files of a DS game with Krawall to MIDI and SoundFont 2 files, on the model of the player with the DS's mixer, and the music files of a cartridge image. It links `ntdlib::sequence_export`, `ntdlib::sequence_export_krawall` and `ntdlib::krawall_ntr` |
 | `ntdlib::sequence_export_spd` | Conversion of Nintendo SPD's sounds to MIDI, SoundFont 2 and SFZ files, on the model of its driver, and the sounds of a cartridge image. It links `ntdlib::sequence_export`, `ntdlib::spd` and `ntdlib::sdat` |
@@ -180,13 +180,42 @@ From installed copies (`cmake --install build` after configuring each library wi
 installed first:
 
 ```cmake
-find_package(ntdlib 8.0 REQUIRED)
+find_package(ntdlib 9.0 REQUIRED)
 target_link_libraries(my_program PRIVATE ntdlib::sar)
 ```
 
 ntdlib's package finds xsflib, and seqlib with `NTDLIB_EXPORT_STEPS`. `NTDLIB_SEQUENCE_EXPORT` turns that option
 on. A project that uses `ntdlib::sequence_export` or the steps adds seqlib first. Then it sets
 `NTDLIB_SEQUENCE_EXPORT` or `NTDLIB_EXPORT_STEPS` and adds xsflib and ntdlib.
+
+## Credits
+
+- [GBATEK](https://problemkaputt.de/gbatek.htm), by Martin Korth
+- [3dbrew](https://www.3dbrew.org/), by its contributors
+- [WiiBrew](https://wiibrew.org/), by its contributors
+- [Nintendo Switch Brew](https://switchbrew.org/), by its contributors
+- [Yet Another GameCube Documentation](https://www.gc-forever.com/yagcd/), by groepaz
+- [GameCube DSP User's Manual](https://github.com/dolphin-emu/dolphin/tree/master/docs/DSP/GameCube_DSP_Users_Manual),
+  by Duddie
+- [Wiimm's ISO Tools](https://wit.wiimm.de/), by Wiimm
+- [LZ4 Block Format Description](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md), by Yann Collet
+- ARM Architecture Reference Manual, by ARM
+- The PowerPC architecture books and the PowerPC 750CL user's manual, by IBM
+- [Dolphin](https://github.com/dolphin-emu/dolphin), by the Dolphin Emulator Project (reference only, no code used)
+- [Eden](https://eden-emu.dev/), by the Eden Contributors (reference only, no code used)
+- [Cemu](https://cemu.info/)
+- [Azahar](https://azahar-emu.org/), by the Azahar Emulator Project (reference only, no code used)
+- [melonDS](https://melonds.kuribo64.net/), by Arisotura (reference only, no code used)
+- [mGBA](https://mgba.io/), by Vicki Pfau
+- [Unicorn](https://www.unicorn-engine.org/), by Nguyen Anh Quynh and Dang Hoang Vu (reference only, no code used)
+- [tww](https://github.com/zeldaret/tww) and [tp](https://github.com/zeldaret/tp), by zeldaret
+- [pikmin2](https://github.com/projectPiki/pikmin2), by projectPiki
+- [Petari](https://github.com/SMGCommunity/Petari) and [Garigari](https://github.com/SMGCommunity/Garigari), by
+  SMGCommunity
+- [fsa](https://github.com/sh1ftmaker/fsa), by sh1ftmaker (reference only, no code used)
+- [ogws](https://github.com/doldecomp/ogws) and [mkw](https://github.com/doldecomp/mkw), by doldecomp
+
+The credits for the code that ntdlib builds on are in the READMEs of its libraries.
 
 ## Licence
 

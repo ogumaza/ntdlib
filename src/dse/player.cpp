@@ -22,6 +22,7 @@
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/rounding.h"
+#include "ntdlib/rvl/ax/pb.h"
 
 namespace ntdlib::dse
 {
@@ -30,6 +31,8 @@ namespace
 {
 
 namespace snd = ntr::snd;
+
+static_assert(kAxFrameMs == 1000.0 * rvl::ax::kSamplesPerFrame / rvl::ax::kSampleRate);
 
 constexpr uint32_t kSoundBias = 0x04000504;
 constexpr uint32_t kSoundBiasMiddle = 0x200;
@@ -129,7 +132,7 @@ std::vector<uint16_t> Player::LoadBanks(const SequenceFiles& files)
         const std::optional<uint16_t> id = AddBank(*bank);
         if (!id)
         {
-            refused.push_back(xsflib::LoadLe16(&(bank->header)[0x0E]));
+            refused.push_back(bank->Id());
         }
         else if (!bank->samples && files.main_bank != nullptr)
         {
@@ -139,7 +142,21 @@ std::vector<uint16_t> Player::LoadBanks(const SequenceFiles& files)
     return refused;
 }
 
-bool Player::Start(const SequenceFiles& files, const StartParameters& song_start)
+std::vector<uint16_t> LoadBanks(Driver& driver, const SequenceFiles& files)
+{
+    std::vector<uint16_t> refused;
+    for (const WaveBank* bank : files.banks)
+    {
+        if (!driver.AddBank(*bank, 0))
+        {
+            refused.push_back(bank->Id());
+        }
+    }
+
+    return refused;
+}
+
+bool StartSequence(Driver& driver, const SequenceFiles& files, const StartParameters& song_start)
 {
     if (files.effects == nullptr)
     {
@@ -147,19 +164,24 @@ bool Player::Start(const SequenceFiles& files, const StartParameters& song_start
         {
             throw std::invalid_argument("the files hold no song or sound effect");
         }
-        dse_.PlaySong(*files.song, song_start);
-        dse_.Follow(dse::Driver::kSong);
+        driver.PlaySong(*files.song, song_start);
+        driver.Follow(Driver::kSong);
         return true;
     }
 
     // A fresh driver gives a sound effect the first sequence of the pool.
-    const std::optional<uint16_t> id = AddEffects(*files.effects);
-    if (!id || !dse_.PlayEffect(*id, files.effect))
+    const std::optional<uint16_t> id = driver.AddEffects(*files.effects);
+    if (!id || !driver.PlayEffect(*id, files.effect))
     {
         return false;
     }
-    dse_.Follow(0);
+    driver.Follow(0);
     return true;
+}
+
+bool Player::Start(const SequenceFiles& files, const StartParameters& song_start)
+{
+    return StartSequence(dse_, files, song_start);
 }
 
 void Player::PlaceWaves(uint16_t id, const WaveBank& main_bank)

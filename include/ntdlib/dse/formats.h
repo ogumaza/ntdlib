@@ -14,6 +14,12 @@
 //
 // The readers keep every byte of a file. The writers give the file back byte for byte, and lay out a changed one in the
 // same way.
+//
+// Some of the Wii's games keep DSE files of version 0x415 in a big-endian form: smdb, swdb and sedb in place of smdl,
+// swdl and sedl. Their 16-bit and 32-bit fields are big-endian, and every other byte keeps its place: the events of a
+// track, the key groups, and the counts of a program's splits and of a bank list's ids. The year of a header's date and
+// a wave's number in its entry are little-endian in both forms. Their waves are DSP ADPCM. The readers read such a file
+// in the little-endian layout that LittleEndian gives, and record its byte order. The writers write that layout.
 
 #pragma once
 
@@ -35,6 +41,66 @@ constexpr uint16_t kVersion = 0x0415;
 
 // The version of Luminous Arc's files.
 constexpr uint16_t kOldestVersion = 0x0402;
+
+// The byte order of a file's 16-bit and 32-bit fields.
+enum class ByteOrder : uint8_t
+{
+    kLittle, // the DS's files: smdl, swdl and sedl
+    kBig,    // the Wii's files: smdb, swdb and sedb
+};
+
+// How a wave bank's samples are coded.
+enum class WaveCoding : uint8_t
+{
+    kNitro,    // in the format of each wave's entry (WaveInfo::Format): PCM8, PCM16 or IMA-ADPCM
+    kDspAdpcm, // DSP ADPCM. The format field gives 0x100 for every wave.
+};
+
+// The header of 0x60 bytes in front of each wave in the samples of a bank of WaveCoding::kDspAdpcm. Its fields are
+// big-endian. The wave's entry gives the header's position (WaveInfo::SamplePosition), and the wave's frames follow
+// the header. The addresses count nibbles from the first frame (wave/adpcm.h). SSD gives AX these values for a voice
+// (0x80151828 in Line Attack Heroes' main program).
+struct DspWaveHeader
+{
+    static constexpr std::size_t kSize = 0x60;
+
+    uint32_t samples = 0;               // 0x00
+    uint32_t nibbles = 0;               // 0x04
+    uint32_t rate = 0;                  // 0x08
+    bool loops = false;                 // 0x0C, a 16-bit flag
+    uint16_t format = 0;                // 0x0E
+    uint32_t loop_start = 0;            // 0x10, the address of the loop's first sample
+    uint32_t end = 0;                   // 0x14, the address of the last sample
+    uint32_t current = 0;               // 0x18, the address of the first sample
+    std::array<int16_t, 16> coefs = {}; // 0x1C
+    uint16_t gain = 0;                  // 0x3C
+    // The predictor and scale of the first frame and the two samples before it (0x3E to 0x42), and those of the
+    // loop's start (0x44 to 0x48). Each predictor and scale is the low byte of a 16-bit field.
+    uint8_t pred_scale = 0;
+    int16_t hist1 = 0;
+    int16_t hist2 = 0;
+    uint8_t loop_pred_scale = 0;
+    int16_t loop_hist1 = 0;
+    int16_t loop_hist2 = 0;
+};
+
+// The header of the wave at `position` of a bank's samples, or nothing where the samples end inside the header.
+std::optional<DspWaveHeader> DspWaveHeaderAt(std::span<const uint8_t> samples, uint32_t position);
+
+// Whether `file` starts with the header of a big-endian DSE file: smdb, swdb or sedb, and version 0x415.
+bool IsBigEndian(std::span<const uint8_t> file);
+
+// Whether `file` starts with smdb, the magic word of a big-endian song. SSD plays such songs on the Wii.
+bool IsBigEndianSong(std::span<const uint8_t> file);
+
+// The big-endian file `file` laid out as a little-endian one, field by field: the magic word of the DS's form, and
+// each 16-bit and 32-bit field of the headers, the chunks' headers, the settings of the songs and the sound effects,
+// the waves' entries, the programs, their LFOs and splits, and the tables of offsets and of bank ids. The samples, the
+// tracks' events and the records of a bank of sound effects' mcrl chunk stay as they are. A bank of sound effects of
+// the second layout (UnsupportedLayout) is laid out too. A field that two structures share is laid out once. The
+// readers then read the result as they read a file of the DS. Throws xsflib::FormatError for a file that isn't
+// big-endian, for a chunk or a table that runs past the end of `file`, and for fields that overlap.
+std::vector<uint8_t> LittleEndian(std::span<const uint8_t> file);
 
 // A file of a layout that the readers recognise but don't read. A bank of sound effects of the second layout holds no
 // chunk around its sequences, and no mcrl, bnkl or eod chunk. The table of its sequences' offsets follows the header
@@ -186,10 +252,11 @@ struct Song
 
     static constexpr std::size_t kHeaderSize = 0x40;
 
-    // Reads `file`. Throws xsflib::FormatError for another magic word or version, a chunk header that the file's kind
-    // doesn't have, a track without an end, or a chunk past the end of `file`.
+    // Reads `file`, of either byte order. Throws xsflib::FormatError for another magic word or version, a chunk header
+    // that the file's kind doesn't have, a track without an end, or a chunk past the end of `file`.
     static Song Parse(std::span<const uint8_t> file);
 
+    // The file in the little-endian layout, whatever the byte order.
     std::vector<uint8_t> Write() const;
 
     // Every byte of the header: the magic word, the size at 0x08, the version at 0x0C, the date at 0x18 and the name
@@ -197,6 +264,7 @@ struct Song
     std::array<uint8_t, kHeaderSize> header = {};
     SequenceInfo info;
     std::vector<Track> tracks;
+    ByteOrder byte_order = ByteOrder::kLittle; // the file's, before LittleEndian
 };
 
 // A wave's parameters: an entry of 64 bytes of a bank's wavi chunk.
@@ -207,7 +275,7 @@ struct WaveInfo
     static constexpr std::size_t kSize = 0x40;
 
     uint16_t Id() const;
-    uint16_t Format() const; // 0 for PCM8, 0x100 for PCM16, 0x200 for IMA-ADPCM
+    uint16_t Format() const; // 0 for PCM8, 0x100 for PCM16, 0x200 for IMA-ADPCM in a bank of WaveCoding::kNitro
     bool Loops() const;
     uint32_t SampleRate() const;
     uint32_t SamplePosition() const; // in the samples of the bank that holds them
@@ -479,11 +547,18 @@ struct WaveBank
     // Some banks' headers give this in place of the wavi chunk's size.
     static constexpr uint32_t kNoWaviSize = 0xFFFFFFFF;
 
-    // Reads `file`. Throws xsflib::FormatError as Song::Parse does, and for a table that names an entry past its
-    // chunk or an entry of another number.
+    // Reads `file`, of either byte order. Throws xsflib::FormatError as Song::Parse does, and for a table that names an
+    // entry past its chunk or an entry of another number.
     static WaveBank Parse(std::span<const uint8_t> file);
 
+    // The file in the little-endian layout, whatever the byte order.
     std::vector<uint8_t> Write() const;
+
+    // The bank's id, at 0x0E of the header. A channel selects the bank by its id.
+    uint16_t Id() const
+    {
+        return xsflib::LoadLe16(&header[0x0E]);
+    }
 
     // Every byte of the header, with the date and the name as in a song's. The writer sets the size at 0x08, the size
     // of the samples at 0x40 when the bank holds them and the header doesn't give 0 there, the slots of the waves at
@@ -494,6 +569,8 @@ struct WaveBank
     std::optional<Instruments> instruments;
     std::optional<std::vector<uint8_t>> samples; // the pcmd chunk
     std::vector<uint8_t> after_samples;          // the bytes that pad the pcmd chunk to 16 bytes
+    ByteOrder byte_order = ByteOrder::kLittle;   // the file's, before LittleEndian
+    WaveCoding wave_coding = WaveCoding::kNitro; // kDspAdpcm for a big-endian bank
 };
 
 // A table of records of a bank of sound effects (mcrl or bnkl): a 16-bit offset for each slot, then the records in
@@ -521,10 +598,11 @@ struct SoundEffects
 
     static constexpr std::size_t kHeaderSize = 0x40;
 
-    // Reads `file`. Throws xsflib::FormatError as WaveBank::Parse does, and UnsupportedLayout for a bank of the
-    // second layout.
+    // Reads `file`, of either byte order. Throws xsflib::FormatError as WaveBank::Parse does, and UnsupportedLayout
+    // for a bank of the second layout.
     static SoundEffects Parse(std::span<const uint8_t> file);
 
+    // The file in the little-endian layout, whatever the byte order.
     std::vector<uint8_t> Write() const;
 
     // The ids of the wave banks that a game loads for effect `effect`, from the record of its slot in the bnkl chunk:
@@ -538,6 +616,7 @@ struct SoundEffects
     std::vector<std::optional<EffectSequence>> sequences; // the seq chunk's slots
     RecordTable macros;                                   // mcrl
     RecordTable bank_lists;                               // bnkl
+    ByteOrder byte_order = ByteOrder::kLittle;            // the file's, before LittleEndian
 };
 
 } // namespace ntdlib::dse

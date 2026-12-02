@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "ntdlib/ntr/sound.h"
 #include "ntdlib/spd/song.h"
 
 namespace ntdlib::spd
@@ -37,7 +38,9 @@ constexpr double kFrameSeconds = 4096.0 * 64.0 / 33513982.0;
 constexpr int kTickFrames = 160;
 
 constexpr int kPlayers = 16;
-constexpr int kChannels = 16;
+
+// The sound unit's channels (ntr::kChannels), all of which the driver uses.
+constexpr int kChannels = static_cast<int>(ntr::kChannels);
 
 // The kinds of a message, from its first byte. Byte 1 holds a length of a fade or a value, and the upper halfword
 // a sound and its set (sound << 6 | set) or a mask of players.
@@ -73,6 +76,13 @@ struct Layout
     uint32_t set_a = 0; // set A's block
     uint32_t set_b = 0; // set B's block
 };
+
+// The buffers of the capture reverb, as offsets from the start of the sound area (Layout::area). The left buffer starts
+// at kCaptureLeft and the right one at kCaptureRight, 0x2000 bytes later. Each capture writes 1,536 words (0x1800
+// bytes), and the data of the right buffer ends at 0x87400. kCaptureEnd is the end of the second 0x2000-byte slot.
+constexpr uint32_t kCaptureLeft = 0x83C00;
+constexpr uint32_t kCaptureRight = 0x85C00;
+constexpr uint32_t kCaptureEnd = 0x87C00;
 
 // Super Princess Peach's layout: the area at 0x0214A140, set A at the offset that the header gives slot 0, and set B
 // right after set A. The game's start-up sends the area's address to the driver in command 1, and 0x10000 in command

@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MIT
 
 // Tests of the build of DSE's driver in a game's code (ntdlib/dse/build.h), on made-up ARM code: a table of 112
-// handlers, the handlers, and a function that they call.
+// handlers, the handlers, and a function that they call. The revolution build's tests use made-up PowerPC code in a
+// DOL: the table in a data section, and the handlers in a text section.
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
-#include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/dol.h"
 #include "ntdlib/dse/build.h"
+#include "ntdlib/ntr/code.h"
+#include "ntdlib/ppc/branch.h"
+#include "ntdlib/testing/byte_writer.h"
+#include "ntdlib/testing/dol_files.h"
 
 namespace
 {
@@ -66,13 +73,7 @@ std::vector<uint8_t> DriverCode(uint32_t base, const Driver& driver)
     words.push_back(helper);
     words.push_back(driver.constant);
 
-    std::vector<uint8_t> bytes(4 * words.size());
-    for (std::size_t i = 0; i < words.size(); i++)
-    {
-        xsflib::StoreLe32(&bytes[4 * i], words[i]);
-    }
-
-    return bytes;
+    return ntdlib::testing::ByteWriter(false).U32s(words).Take();
 }
 
 std::vector<dse::DriverCode> Find(uint32_t base, const Driver& driver)
@@ -190,13 +191,7 @@ void TestMaskedMovingWord()
 // The words of `code` as a block at 0x02000000.
 std::vector<uint8_t> Bytes(const std::vector<uint32_t>& code)
 {
-    std::vector<uint8_t> bytes(4 * code.size());
-    for (std::size_t i = 0; i < code.size(); i++)
-    {
-        xsflib::StoreLe32(&bytes[4 * i], code[i]);
-    }
-
-    return bytes;
+    return ntdlib::testing::ByteWriter(false).U32s(code).Take();
 }
 
 // A function ends at its first unconditional exit that no forward branch passes: LDR into pc, a data-processing write
@@ -215,6 +210,130 @@ void TestArmFunctionWords()
     XSFLIB_CHECK(dse::ArmFunctionWords({kBase, far}, kBase) == 2);
 }
 
+// A block for each part of the code, in order, with the part's address and a view of its bytes.
+void TestCodeBlocksOf()
+{
+    const std::vector<ntdlib::ntr::LoadedCode> code = {{.address = 0x02000000, .bytes = {1, 2, 3, 4}},
+                                                       {.address = 0x02180000, .bytes = {5, 6}, .overlay = 3}};
+
+    const std::vector<dse::CodeBlock> blocks = dse::CodeBlocksOf(code);
+
+    XSFLIB_CHECK(blocks.size() == 2);
+    XSFLIB_CHECK(blocks.at(0).address == 0x02000000);
+    XSFLIB_CHECK(blocks.at(0).bytes.data() == code[0].bytes.data() && blocks.at(0).bytes.size() == 4);
+    XSFLIB_CHECK(blocks.at(1).address == 0x02180000);
+    XSFLIB_CHECK(blocks.at(1).bytes.data() == code[1].bytes.data() && blocks.at(1).bytes.size() == 2);
+    XSFLIB_CHECK(dse::CodeBlocksOf(std::span<const ntdlib::ntr::LoadedCode>()).empty());
+}
+
+// A made-up main program with the shape of SSD's table: the handlers in a text section at `base`, and the table in a
+// data section 64 KiB on. The shared handler of the unsupported codes is a blr, and each other handler an ori of r3 and
+// a blr. The first handler's ori gives `first_value`. With `switch_table`, each handler goes on to a shared blr at the
+// end with a b, as the cases of a switch do, and the unsupported codes take that blr.
+std::vector<uint8_t> PpcDriverDol(uint32_t base, uint16_t first_value = 1, bool switch_table = false)
+{
+    constexpr uint32_t kBlr = 0x4E800020;
+    constexpr uint32_t kOriR3 = 0x60630000; // ori r3, r3, 0: a li would lose its immediate (ppc::MaskedWord)
+    std::size_t supported = 0;
+    for (std::size_t code = 0; code < kHandlers; code++)
+    {
+        supported += Unsupported(code) ? 0 : 1;
+    }
+    const uint32_t first = base + 4;
+    const uint32_t end = first + 8 * static_cast<uint32_t>(supported);
+
+    std::vector<uint32_t> code = {kBlr};
+    for (std::size_t handler = 0; handler < supported; handler++)
+    {
+        const uint32_t at = first + 8 * static_cast<uint32_t>(handler);
+        const uint32_t value = handler == 0 ? first_value : static_cast<uint32_t>(handler + 1);
+        code.push_back(kOriR3 | value);
+        code.push_back(switch_table ? ntdlib::ppc::Branch(at + 4, end) : kBlr);
+    }
+    code.push_back(kBlr);
+    std::vector<uint32_t> table;
+    for (std::size_t c = 0, handler = 0; c < kHandlers; c++)
+    {
+        const uint32_t unsupported = switch_table ? end : base;
+        table.push_back(Unsupported(c) ? unsupported : first + 8 * static_cast<uint32_t>(handler++));
+    }
+
+    const std::vector<uint8_t> text = ntdlib::testing::ByteWriter().U32s(code).Take();
+    std::vector<uint8_t> dol =
+        ntdlib::testing::DolWithData(base + 0x10000, ntdlib::testing::ByteWriter().U32s(table).Take());
+    ntdlib::testing::SetDolSection(dol, 0, static_cast<uint32_t>(dol.size()), base, static_cast<uint32_t>(text.size()));
+    dol.insert(dol.end(), text.begin(), text.end());
+
+    return dol;
+}
+
+// The table of a main program, and the code that it reaches: the shared handler and 83 handlers of 2 words. The same
+// code at another address gives the same fingerprint, and a changed immediate another.
+void TestFindsPpcTable()
+{
+    const std::vector<uint8_t> file = PpcDriverDol(0x80004000);
+    const ntdlib::Dol dol = ntdlib::Dol::ParseMain(file);
+    const std::vector<uint8_t> moved_file = PpcDriverDol(0x80200000);
+    const std::vector<uint8_t> changed_file = PpcDriverDol(0x80004000, 0x7F);
+
+    const std::vector<dse::DriverCode> found = dse::FindDriverCode(dol);
+    const std::vector<dse::DriverCode> moved = dse::FindDriverCode(ntdlib::Dol::ParseMain(moved_file));
+    const std::vector<dse::DriverCode> changed = dse::FindDriverCode(ntdlib::Dol::ParseMain(changed_file));
+
+    XSFLIB_CHECK(found.size() == 1);
+    XSFLIB_CHECK(found.at(0).table == 0x80014000);
+    XSFLIB_CHECK(found.at(0).block == 1);
+    XSFLIB_CHECK(found.at(0).lowest_handler == 0x80004000);
+    XSFLIB_CHECK(found.at(0).functions == 84);
+    XSFLIB_CHECK(found.at(0).words == 1 + 83 * 2);
+    XSFLIB_CHECK(moved.size() == 1 && moved.at(0).fingerprint == found.at(0).fingerprint);
+    XSFLIB_CHECK(changed.size() == 1 && changed.at(0).fingerprint != found.at(0).fingerprint);
+    XSFLIB_CHECK(!dse::BuildOf(dol));
+}
+
+// The jump table of a switch points into one function: the first case's function runs on to the shared end. No table
+// of SSD's handlers is found there.
+void TestRefusesSwitchTable()
+{
+    const std::vector<uint8_t> file = PpcDriverDol(0x80004000, 1, true);
+    const ntdlib::Dol dol = ntdlib::Dol::ParseMain(file);
+
+    const std::vector<dse::DriverCode> found = dse::FindDriverCode(dol);
+
+    XSFLIB_CHECK(found.empty());
+    XSFLIB_CHECK(!dse::BuildOf(dol));
+}
+
+// A main program without SSD gives no table and no build: one with AX's microcode only, and one whose data section has
+// 112 words that point to one blr in its text section.
+void TestDolWithoutSsd()
+{
+    constexpr uint32_t kText = 0x80004000;
+    const std::vector<uint8_t> text = ntdlib::testing::ByteWriter().U32s(std::vector<uint32_t>{0x4E800020}).Take();
+    const std::vector<uint32_t> words(kHandlers, kText);
+    std::vector<uint8_t> one_handler =
+        ntdlib::testing::DolWithData(kText + 0x10000, ntdlib::testing::ByteWriter().U32s(words).Take());
+    ntdlib::testing::SetDolSection(one_handler, 0, static_cast<uint32_t>(one_handler.size()), kText,
+                                   static_cast<uint32_t>(text.size()));
+    one_handler.insert(one_handler.end(), text.begin(), text.end());
+    const ntdlib::Dol microcode = ntdlib::Dol::ParseMain(ntdlib::testing::MicrocodeDol(0x140, ""));
+    const ntdlib::Dol one = ntdlib::Dol::ParseMain(one_handler);
+
+    XSFLIB_CHECK(dse::FindDriverCode(microcode).empty() && !dse::BuildOf(microcode));
+    XSFLIB_CHECK(dse::FindDriverCode(one).empty() && !dse::BuildOf(one));
+}
+
+// Whether CodeBlocksOf compiles for an argument of type `Code`.
+template <typename Code>
+constexpr bool kMakesBlocks = requires(Code&& code) { dse::CodeBlocksOf(std::forward<Code>(code)); };
+
+// CodeBlocksOf takes a vector that outlives its blocks, and refuses an rvalue one, const or not, whose blocks would
+// dangle.
+static_assert(kMakesBlocks<std::vector<ntdlib::ntr::LoadedCode>&>);
+static_assert(kMakesBlocks<const std::vector<ntdlib::ntr::LoadedCode>&>);
+static_assert(!kMakesBlocks<std::vector<ntdlib::ntr::LoadedCode>>);
+static_assert(!kMakesBlocks<const std::vector<ntdlib::ntr::LoadedCode>>);
+
 } // namespace
 
 int main()
@@ -226,6 +345,10 @@ int main()
     TestPointsIntoMemory();
     TestMaskedMovingWord();
     TestArmFunctionWords();
+    TestCodeBlocksOf();
+    TestFindsPpcTable();
+    TestRefusesSwitchTable();
+    TestDolWithoutSsd();
 
     return xsflib::testing::Summary("DSE build");
 }

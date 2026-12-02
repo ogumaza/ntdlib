@@ -130,12 +130,6 @@ double TimerCents(int32_t timer, uint8_t format, uint32_t sample_rate)
     return 1200.0 * std::log2(rate / sample_rate);
 }
 
-// The cents above the sample's rate at which a zone of `tuning` plays `key`.
-double ZoneCents(const ZoneTuning& tuning, int key)
-{
-    return 100.0 * (key - tuning.root_key) + 100.0 * tuning.coarse + tuning.fine;
-}
-
 // Program 0 of the test's bank plays wave 0 (32,000 Hz) with the tuning of -4814. The game's code gave keys 72, 96 and
 // 120 these timers (kPlayedKeys).
 constexpr uint32_t kWaveZeroRate = 32000;

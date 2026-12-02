@@ -321,7 +321,9 @@ std::vector<uint32_t> SoundOffs(const Performance& performance)
 // A note of 700 ticks at the default tempo (half a tick in each of the driver's frames) on track 0, on channel 6. A
 // lock of channels 6 and 7 before frame 100 ends the note at tick 50. A lock from the start keeps the note from
 // starting, and an unlock before frame 100 changes nothing for it: a note that gets no channel never starts later. The
-// console stops a locked channel at once. The cut note therefore also gets a sound-off.
+// console stops a locked channel at once. The cut note therefore also gets a sound-off. Its place on the channels says
+// that the lock took the channel (NoteChannel::cut_by_lock). TestChannels in the editor's test checks that a later note
+// that takes a channel leaves the flag clear.
 void TestChannelLock()
 {
     const sdat_files::Bytes bytecode = {
@@ -344,6 +346,11 @@ void TestChannelLock()
     const std::vector<uint32_t> cut_offs = SoundOffs(cut);
     Check(SoundOffs(whole).empty() && cut_offs.size() == 1 && cut_offs[0] >= 49 && cut_offs[0] <= 50,
           "the lock stops the cut note at once");
+    Check(whole.note_channels.size() == 1 && !whole.note_channels[0].cut_tick && !whole.note_channels[0].cut_by_lock,
+          "without a lock, nothing takes the note's channel");
+    Check(cut.note_channels.size() == 1 && cut.note_channels[0].cut_tick >= 49u &&
+              cut.note_channels[0].cut_tick <= 50u && cut.note_channels[0].cut_by_lock,
+          "the note records that the lock took its channel");
 }
 
 // A note of 10 ticks with a slow release on channel 6. A lock before frame 100 (tick 50) stops the release with a

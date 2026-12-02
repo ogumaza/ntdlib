@@ -44,9 +44,20 @@ void Performer::SyncChannel(int number, double after)
     // the envelope. CC11 contains the expression, the synth volume and the level of the channel pan (PanGain). The
     // zones contain the rest of the level of the pan. CC10 contains the position of the pan. The driver gives the sound
     // unit the hardware pan of its pan. For a mixer that pans linearly (PerformOptions::linear_pans), CC10 contains the
-    // pan, and CC11 contains no level of the pan.
+    // pan, and CC11 contains no level of the pan. The revolution build mixes the pan by SSD's table (PanPositionOf).
     RecordMix(number, channel);
     const int channel_pan = ChannelPan(number);
+
+    // The send to bus A in the revolution build: the send level of the channel at the level of the bus, squared,
+    // against the level of the voice (dse::RevolutionSendLevel). CC91 takes it in steps of 1/127. The DS's builds have
+    // no reverb send. CC91 is then 0: a synth that follows General MIDI 2 gives a channel without CC91 a send of 40.
+    const auto reverb =
+        options_.build == ntdlib::dse::Build::kRevolution
+            ? static_cast<uint8_t>(std::min<long>(
+                  std::lround(127.0 * ntdlib::dse::RevolutionSendLevel(channel.sends[0], options_.bus_levels[0]) /
+                              kAxFullLevel),
+                  127))
+            : uint8_t{0};
 
     // The part that new notes go to, and every part on which a note of the channel sounds. The voices that release
     // follow the channel's settings, as MIDI's notes do. The oldest build's voices keep the pan that they start with: a
@@ -63,21 +74,19 @@ void Performer::SyncChannel(int number, double after)
     for (const uint8_t part : parts)
     {
         const int pan = PartPan(number, part, channel_pan);
-        const double pan_level = options_.linear_pans ? 1.0 : std::sqrt(PanGain(pan));
+        const double pan_level = options_.linear_pans ? 1.0 : std::sqrt(PanGainOf(options_.build, pan));
         const double level = channel.expression * std::clamp<int>(channel.synth_volume, 0, 127) / 127.0 * pan_level;
         s_.recorder.RaiseLevelPeak(level);
         const uint8_t unmuted = s_.recorder.Expression(level);
         const uint8_t expression = PartMuted(number, part) ? 0 : unmuted;
 
-        // The driver has no reverb send. CC91 is 0: a synth that follows General MIDI 2 gives a channel without CC91 a
-        // send of 40.
         const std::array<std::pair<EventKind, uint8_t>, 5> settings = {{
             {EventKind::kVolume, static_cast<uint8_t>(std::min<int>(channel.volume, 127))},
             {EventKind::kExpression, expression},
             {kUnmutedExpression, unmuted},
-            {EventKind::kPan,
-             options_.linear_pans ? static_cast<uint8_t>(std::clamp(pan, 0, 127)) : PanController(pan)},
-            {EventKind::kReverb, 0},
+            {EventKind::kPan, options_.linear_pans ? static_cast<uint8_t>(std::clamp(pan, 0, 127))
+                                                   : PanControllerOf(options_.build, pan)},
+            {EventKind::kReverb, reverb},
         }};
 
         // A mute is no change of the settings, and the CC11 without it is (kUnmutedExpression). A quiet note under a
@@ -139,9 +148,9 @@ float Performer::NotePitch(uint32_t number) const
 {
     // A voice that the driver has freed in this tick still counts among the note's until the tick ends (EndFrame).
     const MidiNote& note = s_.notes.at(number);
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
-        if ((note.voices & (1u << v)) == 0)
+        if ((note.voices & (uint64_t{1} << v)) == 0)
         {
             continue;
         }
@@ -169,7 +178,7 @@ int Performer::ChannelPan(int track) const
 
 int Performer::PartPan(int track, uint8_t part, int channel_pan) const
 {
-    if (options_.build != ntdlib::dse::Build::kOldest || !PartSounds(track, part))
+    if (ntdlib::dse::RulesOf(options_.build) != ntdlib::dse::Build::kOldest || !PartSounds(track, part))
     {
         return channel_pan;
     }
@@ -204,9 +213,9 @@ bool Performer::PartAudible(int track, uint8_t part) const
             return false;
         }
 
-        for (int v = 0; v < kVoices; v++)
+        for (int v = 0; v < Driver().VoiceCount(); v++)
         {
-            if ((note.voices & (1u << v)) != 0 && VoiceAudible(v))
+            if ((note.voices & (uint64_t{1} << v)) != 0 && VoiceAudible(v))
             {
                 return true;
             }
@@ -342,19 +351,19 @@ void Performer::ListSilentNotes()
         }
 
         // Each voice's hardware volume is 0. Where the envelope's level would be heard, the channel and the note play
-        // too quietly for the console's volumes. Below kInaudibleLevel, the envelope has faded out.
+        // too quietly for the console's volumes. Below InaudibleLevel, the envelope has faded out.
         bool silent = true;
         bool faded = false;
-        for (int v = 0; v < kVoices; v++)
+        for (int v = 0; v < Driver().VoiceCount(); v++)
         {
             const auto index = static_cast<std::size_t>(v);
-            if ((note.voices & (1u << v)) == 0)
+            if ((note.voices & (uint64_t{1} << v)) == 0)
             {
                 continue;
             }
 
             silent = silent && s_.started[index] && s_.volumes[index] == 0;
-            faded = faded || s_.levels[index] < kInaudibleLevel;
+            faded = faded || s_.levels[index] < InaudibleLevel(options_.build);
         }
         if (!silent)
         {
@@ -391,10 +400,10 @@ double Performer::TailVolume(uint32_t number, const MidiNote& note) const
 {
     const double ms = static_cast<double>(s_.frame - (note.held ? note.frame : note.release_frame)) * s_.frame_ms;
     double amplitude = 0.0;
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
         const VoiceFit& f = s_.fits[static_cast<std::size_t>(v)];
-        if ((note.voices & (1u << v)) != 0 && f.note == number && f.fit)
+        if ((note.voices & (uint64_t{1} << v)) != 0 && f.note == number && f.fit)
         {
             amplitude = std::max(amplitude, note.held ? f.fit->Held(ms) : f.fit->Released(ms));
         }
@@ -413,9 +422,9 @@ int Performer::LoudestOther(int track, uint8_t part, uint32_t number) const
             continue;
         }
 
-        for (int v = 0; v < kVoices; v++)
+        for (int v = 0; v < Driver().VoiceCount(); v++)
         {
-            if ((other.voices & (1u << v)) != 0)
+            if ((other.voices & (uint64_t{1} << v)) != 0)
             {
                 loudest = std::max<int>(loudest, s_.volumes[static_cast<std::size_t>(v)]);
             }
@@ -464,6 +473,7 @@ std::optional<double> Performer::VoiceTimerPitch(int voice, uint8_t key) const
     PresetZone zone;
     zone.tuning = view.tuning;
     zone.format = view.format;
+    zone.build = options_.build;
 
     return TimerBend(zone, SampleRateOf(view.format, view.rate), key, DriverPitch(voice));
 }
@@ -475,14 +485,14 @@ uint16_t Performer::DriverPitch(int voice) const
     return static_cast<uint16_t>(channel.bend + view.tuning + view.jitter + (view.key << 8) + view.key_bend);
 }
 
-uint16_t Performer::DoubledVoices(uint16_t voices) const
+uint64_t Performer::DoubledVoices(uint64_t voices) const
 {
     int first = 0;
-    while (first < kVoices && (voices & (1u << first)) == 0)
+    while (first < Driver().VoiceCount() && (voices & (uint64_t{1} << first)) == 0)
     {
         first++;
     }
-    if (first == kVoices)
+    if (first == Driver().VoiceCount())
     {
         return 0;
     }
@@ -490,11 +500,11 @@ uint16_t Performer::DoubledVoices(uint16_t voices) const
     const VoiceView played = Driver().GetVoice(first);
     const uint16_t bank = Driver().GetChannel(played.channel).bank;
     const uint16_t pitch = DriverPitch(first);
-    uint16_t doubled = 0;
-    for (int v = 0; v < kVoices; v++)
+    uint64_t doubled = 0;
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
         const VoiceView view = Driver().GetVoice(v);
-        if ((voices & (1u << v)) != 0 || s_.voices[static_cast<std::size_t>(v)] == 0 || !view.allocated ||
+        if ((voices & (uint64_t{1} << v)) != 0 || s_.voices[static_cast<std::size_t>(v)] == 0 || !view.allocated ||
             !view.followed || !view.started || !VoiceAudible(v))
         {
             continue;
@@ -503,20 +513,20 @@ uint16_t Performer::DoubledVoices(uint16_t voices) const
         if (view.wave == played.wave && view.format == played.format && view.rate == played.rate &&
             Driver().GetChannel(view.channel).bank == bank && DriverPitch(v) == pitch)
         {
-            doubled = static_cast<uint16_t>(doubled | 1u << v);
+            doubled |= uint64_t{1} << v;
         }
     }
 
     return doubled;
 }
 
-std::optional<double> Performer::TimerPitch(uint16_t voices, uint32_t number, uint8_t key) const
+std::optional<double> Performer::TimerPitch(uint64_t voices, uint32_t number, uint8_t key) const
 {
     std::optional<double> pitch;
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
         const VoiceView view = Driver().GetVoice(v);
-        if ((voices & (1u << v)) == 0 || !view.allocated || !view.followed || view.note != number)
+        if ((voices & (uint64_t{1} << v)) == 0 || !view.allocated || !view.followed || view.note != number)
         {
             continue;
         }
@@ -603,7 +613,7 @@ std::optional<MidiNote> Performer::LeaveVoice(int voice, bool cut, double after)
     }
 
     MidiNote& note = found->second;
-    note.voices = static_cast<uint16_t>(note.voices & ~(1u << voice));
+    note.voices &= ~(uint64_t{1} << voice);
     if (note.voices != 0)
     {
         return std::nullopt;
@@ -635,7 +645,7 @@ std::optional<MidiNote> Performer::LeaveVoice(int voice, bool cut, double after)
     {
         const uint8_t level = s_.levels[static_cast<std::size_t>(voice)];
         const std::optional<int32_t> release = s_.release_ticks[static_cast<std::size_t>(voice)];
-        rings = !release || int64_t{*release} * (level - kInaudibleLevel) > level;
+        rings = !release || int64_t{*release} * (level - InaudibleLevel(options_.build)) > level;
     }
 
     // The note's voices no longer sound. CC120 stops its part where no other note that can be heard sounds there and
@@ -730,10 +740,10 @@ void Performer::KeepStarts()
         {
             const int older = s_.volumes[static_cast<std::size_t>(v)];
             const int newer = first < s_.volumes.size() ? s_.volumes[first] : 0;
-            return (note.doubled & (1u << v)) != 0 && s_.voices[static_cast<std::size_t>(v)] != 0 && older > 0 &&
-                   newer > 0 && std::max(older, newer) <= kMaskingRatio * std::min(older, newer);
+            return (note.doubled & (uint64_t{1} << v)) != 0 && s_.voices[static_cast<std::size_t>(v)] != 0 &&
+                   older > 0 && newer > 0 && std::max(older, newer) <= kMaskingRatio * std::min(older, newer);
         };
-        if (std::ranges::any_of(std::views::iota(0, kVoices), within_masking))
+        if (std::ranges::any_of(std::views::iota(0, Driver().VoiceCount()), within_masking))
         {
             s_.out.approximations[kPhaseLine]++;
         }
@@ -839,7 +849,7 @@ void Performer::EndFrame()
     // from a stop.
     const double after = s_.FrameAfter();
     std::vector<int> left;
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
         const auto index = static_cast<std::size_t>(v);
         if (s_.voices[index] == 0)
@@ -889,14 +899,20 @@ void Performer::EndFrame()
 
 bool Performer::Advance()
 {
-    player_->RunTick();
+    RunTick();
     EndFrame();
     return Driver().SequencePlays();
 }
 
 bool Performer::AnySounding() const
 {
-    return player_->BusyChannels() != 0;
+    if (player_)
+    {
+        return player_->BusyChannels() != 0;
+    }
+
+    return std::ranges::any_of(std::views::iota(0, Driver().VoiceCount()),
+                               [this](int v) { return Driver().GetVoice(v).playing; });
 }
 
 } // namespace

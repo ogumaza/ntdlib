@@ -7,13 +7,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "seqlib/sf2/reader.h"
 #include "seqlib/sf2/soundfont.h"
 #include "xsflib/testing/check.h"
 
@@ -82,33 +80,6 @@ void TestOldestPan()
           "the later build pans both notes on one part");
 }
 
-// The pan and attenuation generators of the zones of `sf2` that play the sample named `sample`, in the order of the
-// instruments' zones. A generator that a zone leaves out is 0.
-std::vector<std::pair<int, int>> PansAndAttenuations(const std::vector<uint8_t>& sf2, const std::string& sample)
-{
-    const seqlib::sf2::Records records = seqlib::sf2::Read(sf2);
-    std::vector<std::pair<int, int>> zones;
-    for (std::size_t z = 0; z + 1 < records.Count("ibag", 4); z++)
-    {
-        const std::map<uint16_t, uint16_t> gens = records.ZoneGens(z);
-        const auto id = gens.find(seqlib::sf2::kSampleId);
-        if (id == gens.end() ||
-            std::string(reinterpret_cast<const char*>(records.Record("shdr", 46, id->second))) != sample)
-        {
-            continue;
-        }
-
-        const auto gen = [&](uint16_t op)
-        {
-            const auto found = gens.find(op);
-            return found != gens.end() ? static_cast<int16_t>(found->second) : 0;
-        };
-        zones.emplace_back(gen(seqlib::sf2::kPan), gen(seqlib::sf2::kInitialAttenuation));
-    }
-
-    return zones;
-}
-
 // A sound effect for a mixer that pans linearly (PerformOptions::linear_pans). The track sets the channel pan to `pan`.
 // It plays key 48 of program 0, whose split is at the centre, then key 48 of program 1, whose splits have pans of 0x20
 // and 0x60. The DSE driver gives a voice the sum of the split pan and the channel pan, less 0x40 (dse::Driver, from the
@@ -125,12 +96,8 @@ Conversion ConvertPannedEffect(const TestFiles& test, uint8_t pan, bool linear_p
                                      {0x92, 0x18, 0xAC, 0x01},
                                      files::Note(0x7F, 0, 0, 0x18, 1),
                                      {0x92, 0x18, 0x98}});
-    const ntdlib::dse::SoundEffects effects = EffectOf(track);
-    SequenceFiles effect = test.Song();
-    effect.song = nullptr;
-    effect.effects = &effects;
 
-    return ConvertSequence(effect, "fx_000", {.linear_pans = linear_pans}, kProgram);
+    return ConvertEffect(test, track, {.linear_pans = linear_pans});
 }
 
 void TestLinearPans()

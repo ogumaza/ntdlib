@@ -87,8 +87,9 @@ struct SequenceSet
     std::optional<std::size_t> main_bank = {};
 };
 
-// The files that FindSongSets and FindEffectSets find for `sequence`. Nothing when `files` hold no such song, or no
-// such bank of sound effects with that slot.
+// The files that FindSongSets and FindEffectSets find for `sequence`. A big-endian song of the Wii (smdb) plays every
+// big-endian wave bank (swdb) of its folder, in their order: SSD's games load them all, and a channel selects a bank by
+// its id. Nothing when `files` contain no such song, or no such bank of sound effects with that slot.
 std::optional<SequenceSet> FindSequenceSet(std::span<const NamedFile> files, const SequenceRef& sequence);
 
 } // namespace ntdlib::dse

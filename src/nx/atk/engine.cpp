@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/rip/length.h"
+
 #include "ntdlib/nwsnd/archive_files.h"
 #include "ntdlib/nwsnd/channel.h"
 #include "ntdlib/nwsnd/engine_host.h"
@@ -37,6 +39,12 @@ namespace
 
 // How the engine reads the archive's files: the Switch's flavour, with the rules that stop at the first problem.
 const sar::Options kSarOptions{sar::Flavor::kNx, {}, false, sar::Rules::kStopAtFirstProblem};
+
+// The frames of a second, and a frame's nanoseconds: the renderer's frame (ArchiveModel::kFrameSamples at
+// ArchiveModel::kSampleRate).
+static_assert(ArchiveModel::kSampleRate % ArchiveModel::kFrameSamples == 0);
+constexpr uint64_t kSecondFrames = ArchiveModel::kSampleRate / ArchiveModel::kFrameSamples;
+constexpr int64_t kFrameNanoseconds = int64_t{1'000'000'000} * ArchiveModel::kFrameSamples / ArchiveModel::kSampleRate;
 
 // The voices that the pools hold: in the enhanced mode, those that the sound system can grow to.
 int PoolSize(const EngineOptions& options)
@@ -255,6 +263,17 @@ void Engine::RunFrame()
     MuteVoices();
     MeterVoices();
     renderer_->RenderFrame();
+
+    // The effects ring on from the output's last sound, or from the last frame in which a channel played and could
+    // send to them (EffectsRinging).
+    if (xsflib::rip::Audible(renderer_->DeviceOutput()) || channels_.ActiveCount() > 0)
+    {
+        quiet_frames_ = 0;
+    }
+    else if (quiet_frames_ != kNeverSounded)
+    {
+        ++quiet_frames_;
+    }
 }
 
 void Engine::AppendEffect(int bus, std::unique_ptr<EffectAux> effect)
@@ -322,6 +341,37 @@ void Engine::UpdateEffects()
 bool Engine::IsBusy() const
 {
     return ntdlib::nwsnd::IsBusy(players_, channels_);
+}
+
+bool Engine::EffectsRinging() const
+{
+    // The longest delay of a bus, from the effects that the renderer runs.
+    bool renderer_effects = false;
+    int64_t longest = 0;
+    for (const std::vector<AttachedEffect>& bus : effects_)
+    {
+        int64_t delay = 0;
+        for (const AttachedEffect& attached : bus)
+        {
+            if (attached.renderer_effect != nullptr)
+            {
+                renderer_effects = true;
+                delay += attached.renderer_effect->InputDelay();
+            }
+        }
+
+        longest = std::max(longest, delay);
+    }
+
+    if (!renderer_effects)
+    {
+        const std::span<const int16_t> output = renderer_->DeviceOutput();
+        return std::ranges::any_of(output, [](int16_t sample) { return sample != 0; });
+    }
+
+    const auto delay_frames = static_cast<uint64_t>((longest + kFrameNanoseconds - 1) / kFrameNanoseconds);
+
+    return quiet_frames_ < kSecondFrames + delay_frames;
 }
 
 void Engine::MuteTrack(int player, int track, bool mute)
@@ -449,7 +499,7 @@ void Engine::MeterVoices()
 Engine::Snapshot Engine::Save() const
 {
     Snapshot snapshot{this,         allocator_.Save(), voice_renderer_.Save(), voices_, channels_, random_,
-                      global_vars_, players_.Save(),   player_archives_,       {},      {}};
+                      global_vars_, players_.Save(),   player_archives_,       {},      {},        quiet_frames_};
     for (std::size_t bus = 0; bus < effects_.size(); ++bus)
     {
         for (const AttachedEffect& attached : effects_[bus])
@@ -498,6 +548,7 @@ void Engine::Restore(const Snapshot& snapshot)
     channels_ = snapshot.channels;
     random_ = snapshot.random;
     global_vars_ = snapshot.global_vars;
+    quiet_frames_ = snapshot.quiet_frames;
     for (std::size_t bus = 0; bus < effects_.size(); ++bus)
     {
         std::size_t aux = 0;

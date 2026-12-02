@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <regex>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -181,6 +182,16 @@ void ListSequences(const std::string& name, const std::vector<Sequence>& selecte
     }
 }
 
+void ListFolder(const std::string& label, const std::vector<Sequence>& selected, bool several)
+{
+    const char* indent = several ? "  " : "";
+    std::printf("%s%s:\n", indent, label.c_str());
+    for (const Sequence& sequence : selected)
+    {
+        std::printf("%s  %s\n", indent, sequence.name.c_str());
+    }
+}
+
 fs::path FolderPath(fs::path input)
 {
     // A folder's path may end in a separator, "." or "..". Its name and its output folder come from the folder
@@ -224,6 +235,30 @@ void CheckOutputFolder(const fs::path& out_dir, const std::vector<std::pair<fs::
                                      Utf8(out_dir));
         }
     }
+}
+
+std::string UniqueFolder(const std::string& base, std::set<std::string>& folders)
+{
+    std::string folder = base;
+    for (int n = 2; !folders.insert(AsciiLower(folder)).second; n++)
+    {
+        folder = base + "_" + std::to_string(n);
+    }
+
+    return folder;
+}
+
+fs::path MakeOutputFolder(const fs::path& out_dir, const std::string& folder, const std::string& label,
+                          std::size_t count, bool quiet)
+{
+    const fs::path path = out_dir / PathFromUtf8(folder);
+    fs::create_directories(path);
+    if (!quiet)
+    {
+        std::printf("%s: %zu sequences -> %s\n", label.c_str(), count, Utf8(path).c_str());
+    }
+
+    return path;
 }
 
 } // namespace ntdlib::sequence_export

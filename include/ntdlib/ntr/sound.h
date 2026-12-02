@@ -99,6 +99,42 @@ constexpr uint32_t kGrownChannelRegisters = 0x04F00000;
 constexpr uint32_t kGrownChannelBytes = 0x20;
 constexpr uint32_t kGrownChannelTwin = 0x10;
 
+// The console's channels, and the bytes of the registers of each one from kSoundRegisters on: SOUNDxCNT at 0,
+// SOUNDxSAD at 4, SOUNDxTMR at 8, SOUNDxPNT at 0xA and SOUNDxLEN at 0xC.
+constexpr uint32_t kChannels = 16;
+constexpr uint32_t kChannelRegisterBytes = 0x10;
+
+// The address of the register at `offset` of channel `channel`: one of the console's channels from kSoundRegisters on,
+// or a grown channel from kGrownChannelRegisters on.
+constexpr uint32_t ChannelRegister(int channel, uint32_t offset)
+{
+    constexpr auto kConsoleChannels = static_cast<int>(kChannels);
+    if (channel >= kConsoleChannels)
+    {
+        return kGrownChannelRegisters + static_cast<uint32_t>(channel - kConsoleChannels) * kGrownChannelBytes + offset;
+    }
+
+    return kSoundRegisters + static_cast<uint32_t>(channel) * kChannelRegisterBytes + offset;
+}
+
+// Whether `address` is a register of one of the console's channels.
+constexpr bool IsChannelRegister(uint32_t address)
+{
+    return address >= kSoundRegisters && address < kSoundRegisters + kChannels * kChannelRegisterBytes;
+}
+
+// For a register of one of the console's channels: the channel, and the offset of the register from the first register
+// of that channel.
+constexpr int ChannelOfRegister(uint32_t address)
+{
+    return static_cast<int>((address - kSoundRegisters) / kChannelRegisterBytes);
+}
+
+constexpr uint32_t ChannelRegisterOffset(uint32_t address)
+{
+    return (address - kSoundRegisters) % kChannelRegisterBytes;
+}
+
 // The channels' formats, by bits 29 and 30 of SOUNDxCNT.
 enum class ChannelFormat
 {
@@ -140,6 +176,14 @@ constexpr ChannelControl DecodeChannelControl(uint32_t control)
             .duty = (control >> 24) & 7,
             .repeat = static_cast<ChannelRepeat>((control >> 27) & 3),
             .format = static_cast<ChannelFormat>((control >> 29) & 3)};
+}
+
+// The settings in SOUNDxCNT's top byte (bits 24 to 31): the duty, the repeat mode and the format. A driver may write
+// that byte alone, and a reader of its writes may keep only that byte. The volume, the divider, the hold and the pan
+// decode as 0.
+constexpr ChannelControl DecodeChannelControlTop(uint8_t top)
+{
+    return DecodeChannelControl(uint32_t{top} << 24);
 }
 
 // The DS's IMA-ADPCM decoder's state after the nibble `nibble` (0 to 15) from `state`. The DS clamps a step down to

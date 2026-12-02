@@ -28,44 +28,8 @@ constexpr uint16_t kEndOfDirectory = 0xffff;
 // The size of a DSP-ADPCM sample's settings, from the coefficients' count to the end of the coefficients.
 constexpr std::size_t kAdpcmInfoSize = 40;
 
-// DSP-ADPCM frames: a byte of predictor and scale, then 14 samples in 7 bytes.
-constexpr uint32_t kFrameSamples = 14;
-constexpr std::size_t kFrameBytes = 8;
-
 // The GameCube's DSP decodes DSP-ADPCM in its accelerator.
 constexpr wave::DspAdpcmSum kSum = wave::DspAdpcmSum::kAccelerator;
-
-// Decodes DSP-ADPCM from sample `start` to sample `end` of `data` after a jump to `start`. The DSP then takes
-// `pred_scale` as the predictor and scale of the frame that holds `start`, and `hist1` and `hist2` as the samples
-// before it. Later frames take theirs from their first byte.
-std::vector<int16_t> DecodeFrom(std::span<const uint8_t> data, uint32_t start, uint32_t end,
-                                const std::array<int16_t, 16>& coefficients, uint8_t pred_scale, int16_t hist1,
-                                int16_t hist2)
-{
-    std::vector<int16_t> out;
-    int32_t h1 = hist1, h2 = hist2;
-    uint8_t ps = pred_scale;
-    for (uint32_t s = start; s < end; s++)
-    {
-        const std::size_t frame = std::size_t{s / kFrameSamples} * kFrameBytes;
-        const uint32_t within = s % kFrameSamples;
-        if (within == 0 && s != start)
-        {
-            ps = data[frame];
-        }
-
-        const uint8_t byte = data[frame + 1 + within / 2];
-        const int32_t nibble = (within & 1) != 0 ? (byte & 0x0f) : (byte >> 4);
-        const std::size_t predictor = (ps >> 4) & 7;
-        const int16_t sample = wave::DspAdpcmSample(wave::SignedNibble(nibble), ps & 0x0f, coefficients[predictor * 2],
-                                                    coefficients[predictor * 2 + 1], h1, h2, kSum);
-        h2 = h1;
-        h1 = sample;
-        out.push_back(sample);
-    }
-
-    return out;
-}
 
 } // namespace
 
@@ -176,17 +140,10 @@ DecodedSample DecodeSample(const SampleInfo& info, std::span<const uint8_t> samp
     // Each repeat of a DSP-ADPCM loop decodes from the loop's settings. Where that differs from the first pass, keep
     // the first pass and loop on a repeat.
     const AdpcmInfo& adpcm = *info.adpcm;
-    const std::vector<int16_t> repeat = DecodeFrom(data, out.loop_start, out.loop_end, adpcm.coefficients,
-                                                   adpcm.loop_pred_scale, adpcm.loop_hist1, adpcm.loop_hist2);
-    if (std::equal(repeat.begin(), repeat.end(), out.pcm.begin() + out.loop_start))
-    {
-        return out;
-    }
-
-    out.pcm.insert(out.pcm.end(), repeat.begin(), repeat.end());
     const uint32_t loop_length = out.loop_end - out.loop_start;
-    out.loop_start = out.loop_end;
-    out.loop_end += loop_length;
+    out.loop_start = wave::AddDspAdpcmRepeat(out.pcm, data, out.loop_start, adpcm.coefficients,
+                                             {adpcm.loop_pred_scale, adpcm.loop_hist1, adpcm.loop_hist2}, kSum);
+    out.loop_end = out.loop_start + loop_length;
 
     return out;
 }

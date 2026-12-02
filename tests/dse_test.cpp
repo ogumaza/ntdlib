@@ -2,7 +2,9 @@
 
 // Tests of the readers and writers of DSE's files (ntdlib/dse/formats.h). Each test builds a file by hand in the layout
 // that formats.h describes. The reader has to find its parts, and the writer has to give the file back byte for byte.
-// The bytes of the edited files were worked out by hand from the same layout.
+// The bytes of the edited files were worked out by hand from the same layout. One builder makes each file in both byte
+// orders. The big-endian file has to read as the little-endian one, and LittleEndian has to give the little-endian
+// file.
 
 #include <algorithm>
 #include <array>
@@ -21,6 +23,7 @@
 #include "ntdlib/dse/game_starts.h"
 #include "ntdlib/dse/ticks.h"
 #include "ntdlib/testing/dse_files.h"
+#include "ntdlib/testing/dse_song_files.h"
 
 using xsflib::testing::ErrorOf;
 
@@ -28,23 +31,27 @@ namespace
 {
 
 namespace dse_files = ntdlib::testing::dse_files;
+namespace dse_song_files = ntdlib::testing::dse_song_files;
 namespace dse = ntdlib::dse;
+using dse_files::AppendSequenceInfo;
 using dse_files::BankChunk;
 using dse_files::Builder;
 using dse_files::Bytes;
 using dse_files::HeaderStart;
+using dse_files::Magic;
 using dse_files::SequenceInfoBytes;
 using dse_files::TrackChunk;
+using ntdlib::dse::ByteOrder;
 
 // A song with two tracks. Track 0 sets the tempo, plays a note with a length of one byte, pauses, ends, and holds two
 // bytes after its end. Track 1 sets its volume, and its chunk's size leaves out its end. The end is in the padding.
-Bytes SongFile()
+Bytes SongFile(ByteOrder order = ByteOrder::kLittle)
 {
-    Builder b;
-    HeaderStart(b, "smdl", 0x7901);
-    b.U32(1).U32(1).U32(0xFFFFFFFF).U32(0xFFFFFFFF);
-    b.Text("song").Append({0x00, 0x00, 0x00, 0x01, 0x10, 0xFF, 0x00, 0x00, 0xB0, 0xFF, 0xFF, 0xFF});
-    b.Append(SequenceInfoBytes(2, 2));
+    Builder b(order);
+    HeaderStart(b, Magic("smdl", order).c_str(), 0x7901);
+    b.U16(1).U16(0).Append({0x01, 0x00, 0x00, 0x00}).U32(0xFFFFFFFF).U32(0xFFFFFFFF);
+    b.Text("song").U16(0).U16(0x0100).Append({0x10, 0xFF, 0x00, 0x00}).U32(0xFFFFFFB0);
+    AppendSequenceInfo(b, 2, 2);
 
     TrackChunk(b, "trk ", 13).Append({0, 0, 0, 0, 0xA4, 0x78, 0x64, 0x60, 0x30, 0x80, 0x98, 0x8D, 0x92}).Fill(3, 0x98);
     TrackChunk(b, "trk ", 6).Append({1, 1, 0, 0, 0xE0, 0x7F}).Fill(2, 0x98);
@@ -147,38 +154,37 @@ void TestTrackFillsItsChunk()
     XSFLIB_CHECK(song.Write() == filled);
 }
 
-// A wave's parameters with `id` and a rate of 22,050 Hz.
-Bytes WaveEntry(uint16_t id)
-{
-    Builder b;
-    b.Append({0x01, 0xAA}).U16(id).Append({0x30, 0xF9, 0x3C, 0x00, 0x7F, 0x40, 0x00, 0x02, 0x00, 0x00, 0xAA, 0xAA});
-    b.U16(0x0415).U16(0x0200).Append({0x09, 0x01, 0x01, 0x08, 0x00, 0x04, 0x01, 0x01}).U32(0);
-    b.U32(22050).U32(0x10 * id).U32(0xBE).U32(0x26B);
-    b.Append({0x01, 0x01, 0x01, 0x03, 0x03, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x7F, 0x00, 0x7F, 0x28, 0xFF});
-    return b.Take();
-}
-
 // A wave bank with three wave slots (wave 1 left out), two program slots (program 0 left out), one key group and 5
-// bytes of samples. The kgrp and pcmd chunks are padded with other bytes than zeros.
-Bytes WaveBankFile()
+// bytes of samples. The kgrp and pcmd chunks are padded with other bytes than zeros. Split 0 plays wave 2 with a tuning
+// of 0x0102, values whose two bytes differ. Split 1 contains 1 in each byte after its key range. Each wave is
+// IMA-ADPCM at 22,050 Hz and loops.
+Bytes WaveBankFile(ByteOrder order = ByteOrder::kLittle)
 {
-    Builder b;
-    HeaderStart(b, "swdl", 0x7F00);
+    Builder b(order);
+    HeaderStart(b, Magic("swdl", order).c_str(), 0x7F00);
     b.Append({0x00, 0xAA, 0xAA, 0xAA}).Fill(8, 0).U32(0x10);
-    b.U32(5).U16(0).U16(3).U16(2).U16(0x0202).U32(16 + 0x80);
+    b.U32(5).U16(0).U16(3).U16(2).Append({0x02, 0x02}).U32(16 + 0x80);
 
     BankChunk(b, "wavi", 16 + 0x80).U16(16).U16(0).U16(16 + 0x40).Fill(10, 0xAA);
-    b.Append(WaveEntry(0)).Append(WaveEntry(2));
+    b.Append(dse_song_files::WaveEntry(0, 2, true, 22050, 0x00, 0xBE, 0x26B, 4, order));
+    b.Append(dse_song_files::WaveEntry(2, 2, true, 22050, 0x20, 0xBE, 0x26B, 4, order));
 
-    // Program 1: a header, one LFO, the filler and two splits.
+    // Program 1: a header with the count of its splits in a byte, one LFO, the filler and two splits.
     BankChunk(b, "prgi", 16 + 0x20 + 0x10 + 0x60).U16(0).U16(16).Fill(12, 0);
-    b.U16(1).U16(2).Append({0x7F, 0x40, 0x00, 0x0F, 0x00, 0x02, 0x00, 0x01, 0xAA, 0x00, 0x00, 0x00});
-    b.Append({0x01, 0x00, 0x01, 0x01, 0x10, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+    b.U16(1).Append({0x02, 0x00, 0x7F, 0x40, 0x00, 0x0F, 0x00, 0x02, 0x00, 0x01, 0xAA, 0x00, 0x00, 0x00});
+    b.Append({0x01, 0x00, 0x01, 0x01}).U32(0x10).U16(0x20).U16(0).U16(0).Append({0x00, 0x00});
     b.Fill(16, 0xAA);
     for (uint8_t split = 0; split < 2; split++)
     {
         b.Append({0x00, split, 0x02, 0x00, static_cast<uint8_t>(split * 64), static_cast<uint8_t>(split * 64 + 63)});
-        b.Fill(0x2A, split);
+        if (split == 0)
+        {
+            b.Fill(0x0C, 0).U16(2).U16(0x0102).Fill(0x1A, 0);
+        }
+        else
+        {
+            b.Fill(0x2A, split);
+        }
     }
 
     BankChunk(b, "kgrp", 8).Append({0x00, 0x00, 0x08, 0x08, 0x00, 0x0F, 0x00, 0x00});
@@ -262,22 +268,23 @@ void TestWaveBankRefusals()
 
 // A bank of sound effects with three slots: slot 0 left out, slot 1 with one track and slot 2 with none. Its mcrl
 // table has four slots, the third left out. Its bnkl table has two, the first left out.
-Bytes SoundEffectsFile()
+Bytes SoundEffectsFile(ByteOrder order = ByteOrder::kLittle)
 {
-    Builder b;
-    HeaderStart(b, "sedl", 0x0024);
+    Builder b(order);
+    HeaderStart(b, Magic("sedl", order).c_str(), 0x0024);
     b.U16(3).Append({0x01, 0x00, 0x00, 0x01, 0x00, 0x00}).Fill(8, 0xFF);
 
     const uint32_t second = 16 + 0x30 + 16 + 8 + 16;
     BankChunk(b, "seq ", second + 0x30 + 16).U16(0).U16(16).U16(static_cast<uint16_t>(second)).Fill(10, 0);
-    b.Append(SequenceInfoBytes(1, 1));
+    AppendSequenceInfo(b, 1, 1);
     TrackChunk(b, "trk ", 5).Append({0, 0, 0, 0, 0x98}).Fill(3, 0x98);
     TrackChunk(b, "eoc ", 0);
-    b.Append(SequenceInfoBytes(0, 0));
+    AppendSequenceInfo(b, 0, 0);
     TrackChunk(b, "eoc ", 0).Fill(8, 0);
 
+    // The mcrl chunk's records keep their bytes in both byte orders. A bnkl chunk's record keeps the count of its ids.
     BankChunk(b, "mcrl", 16).U16(8).U16(10).U16(0).U16(12).Append({0, 0, 0, 0, 1, 0, 0x45, 0x64});
-    BankChunk(b, "bnkl", 10).U16(0).U16(4).Append({1, 0, 0, 0, 0x45, 0x64}).Fill(6, 0);
+    BankChunk(b, "bnkl", 10).U16(0).U16(4).Le16(1).U16(0).U16(0x6445).Fill(6, 0);
     BankChunk(b, "eod ", 0);
     b.Put32(0x08, static_cast<uint32_t>(b.Size()));
     return b.Take();
@@ -321,13 +328,13 @@ void TestSoundEffects()
 
 // A bank of sound effects of the second layout: the header, the table of offsets from the file's start at 0x40, then
 // each sequence's settings, its tracks and an eoc chunk, with no chunk around them and no mcrl, bnkl or eod.
-Bytes SecondLayoutEffectsFile()
+Bytes SecondLayoutEffectsFile(ByteOrder order = ByteOrder::kLittle)
 {
-    Builder b;
-    HeaderStart(b, "sedl", 0x0024);
+    Builder b(order);
+    HeaderStart(b, Magic("sedl", order).c_str(), 0x0024);
     b.U16(2).Append({0x01, 0x00, 0x00, 0x00, 0x00, 0x00}).Fill(8, 0xFF);
     b.U16(0).U16(0x50).Fill(12, 0);
-    b.Append(SequenceInfoBytes(1, 1));
+    AppendSequenceInfo(b, 1, 1);
     TrackChunk(b, "trk ", 5).Append({0, 0, 0, 0, 0x98}).Fill(3, 0x98);
     TrackChunk(b, "eoc ", 0);
     b.Put32(0x08, static_cast<uint32_t>(b.Size()));
@@ -366,8 +373,90 @@ void TestSoundEffectsSecondLayout()
     XSFLIB_CHECK(!unsupported && message == "the file has no seq  chunk where one belongs");
 }
 
+// Each file in big-endian form: LittleEndian gives the little-endian file, and the reader reads it as that file with
+// the big-endian byte order. Only the song is a big-endian song (IsBigEndianSong). The writer writes the little-endian
+// file. A wave bank's waves are then DSP ADPCM.
+void TestBigEndianFiles()
+{
+    const Bytes song_little = SongFile();
+    const Bytes song_big = SongFile(ByteOrder::kBig);
+    XSFLIB_CHECK(dse::IsBigEndian(song_big) && !dse::IsBigEndian(song_little));
+    XSFLIB_CHECK(dse::LittleEndian(song_big) == song_little);
+    const dse::Song song = dse::Song::Parse(song_big);
+    XSFLIB_CHECK(song.byte_order == ByteOrder::kBig && dse::Song::Parse(song_little).byte_order == ByteOrder::kLittle);
+    dse::Song song_as_little = song;
+    song_as_little.byte_order = ByteOrder::kLittle;
+    XSFLIB_CHECK(song_as_little == dse::Song::Parse(song_little));
+    XSFLIB_CHECK(song.Write() == song_little);
+
+    const Bytes bank_little = WaveBankFile();
+    const Bytes bank_big = WaveBankFile(ByteOrder::kBig);
+    XSFLIB_CHECK(dse::IsBigEndianSong(song_big) && !dse::IsBigEndianSong(song_little) &&
+                 !dse::IsBigEndianSong(bank_big));
+    XSFLIB_CHECK(dse::LittleEndian(bank_big) == bank_little);
+    const dse::WaveBank bank = dse::WaveBank::Parse(bank_big);
+    XSFLIB_CHECK(bank.byte_order == ByteOrder::kBig && bank.wave_coding == dse::WaveCoding::kDspAdpcm);
+    const dse::WaveBank little_bank = dse::WaveBank::Parse(bank_little);
+    XSFLIB_CHECK(little_bank.byte_order == ByteOrder::kLittle && little_bank.wave_coding == dse::WaveCoding::kNitro);
+    dse::WaveBank bank_as_little = bank;
+    bank_as_little.byte_order = ByteOrder::kLittle;
+    bank_as_little.wave_coding = dse::WaveCoding::kNitro;
+    XSFLIB_CHECK(bank_as_little == little_bank);
+    XSFLIB_CHECK(bank.Write() == bank_little);
+
+    const Bytes effects_little = SoundEffectsFile();
+    const Bytes effects_big = SoundEffectsFile(ByteOrder::kBig);
+    XSFLIB_CHECK(dse::LittleEndian(effects_big) == effects_little);
+    const dse::SoundEffects effects = dse::SoundEffects::Parse(effects_big);
+    XSFLIB_CHECK(effects.byte_order == ByteOrder::kBig && effects.BankIds(1) == std::vector<uint16_t>{0x6445});
+    dse::SoundEffects effects_as_little = effects;
+    effects_as_little.byte_order = ByteOrder::kLittle;
+    XSFLIB_CHECK(effects_as_little == dse::SoundEffects::Parse(effects_little));
+    XSFLIB_CHECK(effects.Write() == effects_little);
+
+    // A bank of the second layout is laid out too, and the reader refuses it as it refuses the little-endian one.
+    const Bytes second_big = SecondLayoutEffectsFile(ByteOrder::kBig);
+    XSFLIB_CHECK(dse::LittleEndian(second_big) == SecondLayoutEffectsFile());
+    XSFLIB_CHECK(ErrorOf<dse::UnsupportedLayout>([&] { dse::SoundEffects::Parse(second_big); }) ==
+                 "the layout without a seq chunk isn't supported");
+}
+
+// LittleEndian refuses a little-endian file, a big-endian file whose chunks run past its end, and one whose fields
+// overlap: the second layout's slot 0 points 1 byte into slot 1's settings.
+void TestLittleEndianRefusals()
+{
+    const Bytes little = SongFile();
+    Bytes cut = WaveBankFile(ByteOrder::kBig);
+    cut.resize(0x100);
+    Bytes overlapping = SecondLayoutEffectsFile(ByteOrder::kBig);
+    xsflib::StoreBe16(&overlapping[0x40], 0x51);
+
+    const std::string not_big = ErrorOf<xsflib::FormatError>([&] { dse::LittleEndian(little); });
+    const std::string cut_layout = ErrorOf<xsflib::FormatError>([&] { dse::LittleEndian(cut); });
+    const std::string cut_parse = ErrorOf<xsflib::FormatError>([&] { dse::WaveBank::Parse(cut); });
+    const std::string overlap = ErrorOf<xsflib::FormatError>([&] { dse::LittleEndian(overlapping); });
+
+    XSFLIB_CHECK(not_big == "not a big-endian DSE file");
+    XSFLIB_CHECK(cut_layout.starts_with("read out of bounds at offset ") && cut_parse == cut_layout);
+    XSFLIB_CHECK(overlap == "structures that overlap");
+}
+
+// A field that two structures share is laid out once: both slots of the second layout point to the same settings.
+void TestLittleEndianSharedField()
+{
+    Bytes big = SecondLayoutEffectsFile(ByteOrder::kBig);
+    xsflib::StoreBe16(&big[0x40], 0x50);
+    Bytes little = SecondLayoutEffectsFile();
+    xsflib::StoreLe16(&little[0x40], 0x50);
+
+    const Bytes laid_out = dse::LittleEndian(big);
+
+    XSFLIB_CHECK(laid_out == little);
+}
+
 // The ticks of the profiled games: Professor Layton and the Last Specter's main game runs the tick of 16.715 ms, its
-// London Life 10 ms. Another path of a listed game has no tick, and an unlisted game has none either.
+// London Life 10 ms. Another path of a listed game has no tick, and an unlisted game has none either. The Wii's titles
+// on the revolution build run a tick of 3,003 us.
 void TestTicks()
 {
     const dse::GameTick main = dse::TickOf("BLFE", "lt4_main_en.fa/snd/BG_004.cse/");
@@ -380,6 +469,11 @@ void TestTicks()
     XSFLIB_CHECK(other.listed && !other.tick_microseconds);
     XSFLIB_CHECK(sky.listed && sky.tick_microseconds == dse::Driver::kTickMicroseconds);
     XSFLIB_CHECK(!unknown.listed && !unknown.tick_microseconds);
+    for (const char* code : {"WC8J", "WPAJ", "WPHJ", "WPFJ"})
+    {
+        const dse::GameTick wii = dse::TickOf(code, "sound/bgm/");
+        XSFLIB_CHECK(wii.listed && wii.tick_microseconds == dse::Driver::kRevolutionTickMicroseconds);
+    }
 }
 
 // Ni no Kuni's stream player holds voices 10 to 15 in every region. Explorers of Sky holds none.
@@ -533,10 +627,10 @@ void TestSequenceInfoSetters()
     XSFLIB_CHECK(Bytes(info.bytes.begin(), info.bytes.end()) == expected);
 }
 
-// Each setter of a wave's parameters writes its value where WaveEntry holds it, and leaves the other bytes.
+// Each setter of a wave's parameters writes its value where WaveEntry puts it, and leaves the other bytes.
 void TestWaveInfoSetters()
 {
-    const Bytes entry = WaveEntry(2);
+    const Bytes entry = dse_song_files::WaveEntry(2, 2, true, 22050, 0x20, 0xBE, 0x26B, 4);
     dse::WaveInfo wave;
     std::ranges::copy(entry, wave.bytes.begin());
 
@@ -640,6 +734,9 @@ int main()
     TestWaveBankRefusals();
     TestSoundEffects();
     TestSoundEffectsSecondLayout();
+    TestBigEndianFiles();
+    TestLittleEndianRefusals();
+    TestLittleEndianSharedField();
     TestTicks();
     TestHeldVoicesOf();
     TestSongStates();

@@ -102,12 +102,12 @@ Envelope Instrument::EnvelopeOf() const
 
 SampleFormat Sample::Format() const
 {
-    return static_cast<SampleFormat>((control >> 5) & 3);
+    return ntr::DecodeChannelControlTop(control).format;
 }
 
 bool Sample::Loops() const
 {
-    return ((control >> 3) & 3) == 1;
+    return ntr::DecodeChannelControlTop(control).repeat == ntr::ChannelRepeat::kLoop;
 }
 
 double Sample::Rate() const

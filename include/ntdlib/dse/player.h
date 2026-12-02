@@ -274,10 +274,29 @@ private:
     mutable std::shared_ptr<const std::vector<uint8_t>> saved_samples_;
 };
 
-// The milliseconds between DSE's ticks for a tick of `tick_microseconds` (Player::TickClocks). Throws
-// std::invalid_argument for a tick that the driver's settings can't give.
+// Loads the banks of `files` on `driver` alone, as SSD, the revolution build, loads them: each bank with its samples,
+// in their order (Driver::AddBank). The driver reads the revolution build's waves from the banks' files. Returns the
+// ids of the banks that the driver refuses. The driver then plays the bank of that id that it loaded first.
+std::vector<uint16_t> LoadBanks(Driver& driver, const SequenceFiles& files);
+
+// Starts the song of `files` on `driver`, or its sound effect, and follows its sequence (Driver::Follow), as
+// Player::Start does.
+bool StartSequence(Driver& driver, const SequenceFiles& files, const StartParameters& song_start = {});
+
+// The milliseconds of an AX frame on the Wii, in which SSD runs one tick of the revolution build: 96 samples at 32 kHz
+// (rvl::ax::kSamplesPerFrame and rvl::ax::kSampleRate, which player.cpp checks against it).
+inline constexpr double kAxFrameMs = 3.0;
+
+// The milliseconds between DSE's ticks for a tick of `tick_microseconds`: Player::TickClocks on the DS, and an AX frame
+// for the revolution build's tick (Driver::kRevolutionTickMicroseconds). Throws std::invalid_argument for a tick that
+// the driver's settings can't give.
 constexpr double TickMs(int tick_microseconds)
 {
+    if (tick_microseconds == Driver::kRevolutionTickMicroseconds)
+    {
+        return kAxFrameMs;
+    }
+
     return 1000.0 * static_cast<double>(Player::TickClocks(tick_microseconds)) / ntr::kSystemClockHz;
 }
 

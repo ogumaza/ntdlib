@@ -60,7 +60,27 @@ struct PresetZone
     // of the group's last note on the channel. A SoundFont note of the exclusive class cuts the other notes of the
     // class on its MIDI channel, and so does an SFZ note of the group (group and off_by).
     uint8_t exclusive_class = 0;
+
+    // The build of the driver (PresetKey::build). The revolution build plays the zone's pitch and pan on AX: SSD's
+    // frequencies tune it (TuningOf), and SSD's table of mix levels pans it (PanPositionOf).
+    ntdlib::dse::Build build = ntdlib::dse::Build::kLater;
 };
+
+// A pan from 0 to 127 in the terms of SoundFont's and SFZ's players, which pan by the sin/cos law, for a voice of
+// `build`. PanPositionOf gives the position from -1 for full left to 1 for full right at which that law gives the two
+// sides the console's balance. PanGainOf gives the console's level of both sides together against that law's. The
+// DS's builds play their pans on the sound unit, a mixer that pans linearly (linear_pan.h: PanPosition and PanGain).
+// The revolution build mixes a voice's level to each side by SSD's table (dse::RevolutionMix): each side moves
+// linearly from full level at its side to 23,239/32,768 at pan 64 and to 0 at the other side. The gain is 1 at the
+// sides, 1.003 at pan 64, and 0.925 at pans 32 and 96. PanControllerOf gives CC10's value for the pan's position.
+double PanPositionOf(ntdlib::dse::Build build, int pan);
+double PanGainOf(ntdlib::dse::Build build, int pan);
+uint8_t PanControllerOf(ntdlib::dse::Build build, int pan);
+
+// The attenuation in centibels that every zone of a SoundFont of `build` takes: the gain of the loudest pan against
+// the centre's. A zone at full volume at that pan then plays at full level. On the DS that is a side (PanCut). In the
+// revolution build it is the centre itself, and the cut is 0.
+double PanCutOf(ntdlib::dse::Build build);
 
 // The zones of `key`'s program in `bank`, one for each split in the order of the driver's search. A split whose wave is
 // missing from the bank has no zone.
@@ -90,6 +110,16 @@ SfzEnvelope ConvertEnvelopeForSfz(const ntdlib::dse::EnvelopeValues& e, int tick
 // The envelope's level below which a voice is silent at every volume. The driver squares the level: 12 of 127 plays 41
 // dB down, and 11 gives every voice a hardware volume of 0 (dse::VoiceView::volume).
 inline constexpr uint8_t kInaudibleLevel = 12;
+
+// The same in the revolution build. AX plays every level above 0: a level of 1 at full volume plays at 2 of 32,768
+// (dse::RevolutionLevel). SSD's release runs down to level 0 before SSD stops the voice.
+inline constexpr uint8_t kRevolutionInaudibleLevel = 1;
+
+// The envelope's level below which a voice of `build` is silent at every volume.
+constexpr uint8_t InaudibleLevel(ntdlib::dse::Build build)
+{
+    return build == ntdlib::dse::Build::kRevolution ? kRevolutionInaudibleLevel : kInaudibleLevel;
+}
 
 // The amplitude of a level of the driver's envelope against full level: the square of the level over 127.
 double LevelAmplitude(int level);

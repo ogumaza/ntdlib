@@ -240,10 +240,11 @@ struct SequenceSound
     // volume. GameRules::child_volumes sets these.
     std::map<uint8_t, float> child_volumes = {};
 
-    // The pitch ratios that the game's code gives tracks of a JAudio2 sequence through the sound's handle
-    // (JAISoundParamsMove::movePitch on the handle's child, 0x8049a24c in Super Mario Galaxy's main.dol), by the index
-    // of child_volumes. A ratio multiplies the pitch of the track and of the tracks below it, each time the sequence
-    // opens the track. GameRules::arrangements sets these.
+    // The pitch ratios that the game's code gives tracks through the sound's handle, by the index of child_volumes:
+    // JAISoundParamsMove::movePitch on the handle's child in JAudio2 (0x8049a24c in Super Mario Galaxy's main.dol), and
+    // the handle's pitch of a root track's child in JAudio1 (0x801991b4 in Luigi's Mansion's main.dol). A ratio
+    // multiplies the pitch of the track and of the tracks below it, each time the sequence opens the track.
+    // GameRules::arrangements sets these.
     std::map<uint8_t, float> child_pitches = {};
 
     // The tempo ratio that the game's code gives the sound (JAISound::setTempoProportion, 0x80298acc). The ticks run

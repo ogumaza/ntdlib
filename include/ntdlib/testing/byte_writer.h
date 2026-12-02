@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,17 @@ public:
     ByteWriter& U32(uint32_t v)
     {
         Put32(Grow(4), v);
+
+        return *this;
+    }
+
+    // Each of `values` in turn, as U32 appends it: words of code, or a table of pointers.
+    ByteWriter& U32s(std::span<const uint32_t> values)
+    {
+        for (const uint32_t v : values)
+        {
+            U32(v);
+        }
 
         return *this;
     }

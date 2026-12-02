@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// The helpers that the DSE tests share: a builder of little-endian files with the chunk headers of DSE's files, the
-// start of a file's header, a song's settings, a set of files by path, a list of named files, and the hash of the
+// The helpers that the DSE tests share: a builder of files in either byte order with the chunk headers of DSE's files,
+// the start of a file's header, a song's settings, a set of files by path, a list of named files, and the hash of the
 // driver's commands.
 
 #pragma once
@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/dse/formats.h"
 #include "ntdlib/dse/sets.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/testing/byte_writer.h"
@@ -24,25 +25,33 @@ namespace ntdlib::testing::dse_files
 
 using Bytes = std::vector<uint8_t>;
 
-// Bytes of a file, with the little-endian fields of formats.h.
+// Bytes of a file, with the fields of formats.h: little-endian as on the DS, or big-endian as on the Wii. A value that
+// keeps its place in both byte orders goes in by its bytes.
 class Builder : public ByteWriter
 {
 public:
-    Builder() : ByteWriter(false)
+    explicit Builder(dse::ByteOrder order = dse::ByteOrder::kLittle) : ByteWriter(order == dse::ByteOrder::kBig)
     {
     }
 };
 
+// The magic word of a file's kind in `order`: `little` itself (smdl, swdl or sedl), or its last letter b in place of
+// l for the Wii (smdb, swdb or sedb).
+inline std::string Magic(const std::string& little, dse::ByteOrder order)
+{
+    return order == dse::ByteOrder::kBig ? little.substr(0, 3) + "b" : little;
+}
+
 // A chunk's header: the label, the 8 bytes of a bank's chunks and the size.
 inline ByteWriter& BankChunk(ByteWriter& b, const char* label, uint32_t size)
 {
-    return b.Text(label).Append({0x00, 0x00, 0x15, 0x04, 0x10, 0x00, 0x00, 0x00}).U32(size);
+    return b.Text(label).U16(0).U16(0x0415).Append({0x10, 0x00, 0x00, 0x00}).U32(size);
 }
 
 // A track chunk's header, or an eoc chunk's with `label` "eoc ".
 inline ByteWriter& TrackChunk(ByteWriter& b, const char* label, uint32_t size)
 {
-    return b.Text(label).Append({0x00, 0x00, 0x00, 0x01, 0x04, 0xFF, 0x00, 0x00}).U32(size);
+    return b.Text(label).U16(0).U16(0x0100).Append({0x04, 0xFF, 0x00, 0x00}).U32(size);
 }
 
 // The common start of a header: the magic word, a size that the caller fills, the version, two other bytes, 8 zeros,
@@ -54,14 +63,24 @@ inline void HeaderStart(ByteWriter& b, const char* magic, uint16_t other)
     b.Text("B_TEST").Fill(1, 0).Fill(9, 0xAA);
 }
 
-// A song's settings: 48 ticks to a quarter note, `tracks` tracks and `channels` channels.
+// Appends a song's settings (dse::SequenceInfo) to `b`: 48 ticks to a quarter note, `tracks` tracks and `channels`
+// channels.
+inline ByteWriter& AppendSequenceInfo(ByteWriter& b, uint8_t tracks, uint8_t channels)
+{
+    b.U16(1).U16(0x30).Append({0x01, 0xFF, tracks, channels, 0x00, 0x00, 0x00, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF});
+    b.U16(0).U16(0x4000).U16(0x4000).U16(0x0040).Append({0x00, 0x02, 0x00, 0x08, 0x00, 0xFF, 0xFF, 0xFF});
+    b.Fill(16, 0xFF);
+
+    return b;
+}
+
+// The little-endian bytes of AppendSequenceInfo.
 inline Bytes SequenceInfoBytes(uint8_t tracks, uint8_t channels)
 {
-    Bytes info = {0x01, 0x00, 0x30, 0x00, 0x01, 0xFF, tracks, channels, 0x00, 0x00, 0x00, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF,
-                  0x00, 0x00, 0x00, 0x40, 0x00, 0x40, 0x40,   0x00,     0x00, 0x02, 0x00, 0x08, 0x00, 0xFF, 0xFF, 0xFF};
-    info.insert(info.end(), 16, 0xFF);
+    Builder b;
+    AppendSequenceInfo(b, tracks, channels);
 
-    return info;
+    return b.Take();
 }
 
 // A game's files by path.

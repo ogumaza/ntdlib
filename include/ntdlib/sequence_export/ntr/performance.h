@@ -69,6 +69,10 @@ struct NoteChannel
     // its note until the channel releases it or its wave ends. The driver gives no length to a tie's channel or to the
     // channel of an instrument whose release is 0xFF.
     std::optional<uint32_t> cut_tick;
+
+    // Whether a lock of the game's code took the channel at `cut_tick` (PerformOptions::channel_locks), in place of a
+    // later note.
+    bool cut_by_lock = false;
 };
 
 // A note that the driver never started, for an editor: it found no channel, or its program plays nothing at its key.
@@ -98,7 +102,8 @@ struct UnstartedNote
 // its track may take playing takes the channel of the lowest priority, when its priority is as high. The note there
 // then ends, sooner than its length when its length hasn't run out. Otherwise it gets no channel, and the performance
 // lists it among the notes that the driver never started, in the order of their ticks. So does a note whose program
-// plays nothing at its key. The MIDI file holds none of those.
+// plays nothing at its key. The MIDI file holds none of those. A lock of a note's channel ends the note too
+// (NoteChannel::cut_by_lock).
 //
 // Each track's changes of its volume and pan come in the order of their ticks, with each setting's value at the end of
 // its tick. The volume runs from 0 to 127, and the pan from -64 for the left to 63 for the right. A track starts at

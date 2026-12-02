@@ -107,6 +107,20 @@ int main()
     Check(muted.Playing() == (full.Playing() & ~0x00f0) && muted.Tempo() == full.Tempo(),
           "the humming-free state keeps the accompaniment and the tempo");
 
+    // While Luigi is shrunk, 0x80189468 sets the float to 2.0, and the frame gives it to the tune child of his health
+    // (0x8018be10 to 0x8018be78). The tune plays an octave higher. The other children keep their pitch, and so does
+    // child 7 in a lit room. The children and the tempo stay those of the place and the health.
+    const luigis_mansion::SingingState shrunk{SingingPlace::kHallway, 100, true};
+    const luigis_mansion::SingingState shrunk_40{SingingPlace::kHallway, 40, true};
+    const luigis_mansion::SingingState shrunk_lit{SingingPlace::kLitRoom, 100, true};
+    Check(shrunk.Pitch(4) == 2.0f && shrunk.Pitch(5) == 1.0f && shrunk.Pitch(6) == 1.0f && shrunk.Pitch(7) == 1.0f &&
+              shrunk.Pitch(0) == 1.0f && full.Pitch(4) == 1.0f,
+          "a shrunk state at 100 HP plays child 4 at twice its pitch");
+    Check(shrunk_40.Pitch(6) == 2.0f && shrunk_40.Pitch(4) == 1.0f && shrunk_lit.Pitch(7) == 1.0f,
+          "the float goes to the tune child of the health, and never to child 7");
+    Check(shrunk.Playing() == full.Playing() && shrunk.Tempo() == full.Tempo(),
+          "a shrunk state keeps the children and the tempo");
+
     // The table's states with the humming muted: one at 100 HP for each place with an accompaniment.
     std::set<SingingPlace> muted_places;
     for (const luigis_mansion::SingingState& singing : kSingingStates)

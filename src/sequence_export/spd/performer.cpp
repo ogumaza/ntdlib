@@ -35,10 +35,6 @@ namespace sp = ntdlib::spd;
 using seqlib::midi::EventKind;
 using seqlib::midi::TrackOutput;
 
-constexpr uint32_t kChannelRegisters = 0x04000400;
-constexpr uint32_t kCaptureArea = 0x83C00; // the capture buffers, from the sound area's start
-constexpr uint32_t kCaptureAreaEnd = 0x87C00;
-
 // The system clock's cycles in a frame of the driver: 4,096 ticks of the OS timer.
 constexpr double kFrameCycles = 4096.0 * 64.0;
 
@@ -290,27 +286,31 @@ private:
         bool changed = false;
         for (const sp::RegisterWrite& w : writes)
         {
-            if (w.address < kChannelRegisters || w.address >= kChannelRegisters + sp::kChannels * 16)
+            if (!ntdlib::ntr::IsChannelRegister(w.address))
             {
                 continue;
             }
 
-            const std::size_t c = (w.address - kChannelRegisters) / 16;
+            const auto c = static_cast<std::size_t>(ntdlib::ntr::ChannelOfRegister(w.address));
             Registers& r = registers_[c];
             const Registers before = r;
-            switch (w.address & 0xF)
+            switch (ntdlib::ntr::ChannelRegisterOffset(w.address))
             {
             case 0x0:
-                r.volume = static_cast<uint8_t>(w.value & 0x7F);
-                if (w.size == 4)
                 {
-                    r.pan = static_cast<uint8_t>((w.value >> 16) & 0x7F);
-                    r.control = static_cast<uint8_t>(w.value >> 24);
-                    stopped[c] = stopped[c] || (r.control & 0x80) == 0;
+                    const ntdlib::ntr::ChannelControl settings = ntdlib::ntr::DecodeChannelControl(w.value);
+                    r.volume = static_cast<uint8_t>(settings.volume);
+                    if (w.size == 4)
+                    {
+                        r.pan = static_cast<uint8_t>(settings.pan);
+                        r.control = static_cast<uint8_t>(w.value >> 24);
+                        stopped[c] = stopped[c] || (r.control & 0x80) == 0;
+                    }
                 }
                 break;
             case 0x2:
-                r.pan = static_cast<uint8_t>(w.value & 0x7F);
+                // The pan's byte at its place in SOUNDxCNT.
+                r.pan = static_cast<uint8_t>(ntdlib::ntr::DecodeChannelControl(w.value << 16).pan);
                 break;
             case 0x3:
                 r.control = static_cast<uint8_t>(w.value);
@@ -367,9 +367,11 @@ private:
     {
         EndNote(c, frame_);
         const Registers& r = registers_[c];
-        const int format = (r.control >> 5) & 3;
+        const ntdlib::ntr::ChannelControl settings = ntdlib::ntr::DecodeChannelControlTop(r.control);
+        const ntdlib::ntr::ChannelFormat format = settings.format;
         const uint32_t data = r.address & 0x07FFFFFC;
-        if (format != 3 && data >= memory_.layout.area + kCaptureArea && data < memory_.layout.area + kCaptureAreaEnd)
+        if (format != ntdlib::ntr::ChannelFormat::kPsg && data >= memory_.layout.area + sp::kCaptureLeft &&
+            data < memory_.layout.area + sp::kCaptureEnd)
         {
             captures_++;
             return;
@@ -378,7 +380,7 @@ private:
         Source source;
         source.control = static_cast<uint8_t>(r.control & 0x7F);
         Voice voice;
-        if (format == 3)
+        if (format == ntdlib::ntr::ChannelFormat::kPsg)
         {
             source.noise = c >= 14;
             voice.root = kToneKey;
@@ -391,9 +393,10 @@ private:
             source.length = r.length;
             voice.root = memory_.Read8(source.header + 2);
             voice.base = memory_.Read16(source.header + 4);
-            voice.once = ((r.control >> 3) & 3) != 1;
-            voice.samples_per_word = format == 2 ? 8.0 : format == 1 ? 2.0 : 4.0;
-            voice.length = (static_cast<double>(r.loop) + r.length - (format == 2 ? 1 : 0)) * voice.samples_per_word;
+            voice.once = settings.repeat != ntdlib::ntr::ChannelRepeat::kLoop;
+            const bool adpcm = format == ntdlib::ntr::ChannelFormat::kImaAdpcm;
+            voice.samples_per_word = adpcm ? 8.0 : format == ntdlib::ntr::ChannelFormat::kPcm16 ? 2.0 : 4.0;
+            voice.length = (static_cast<double>(r.loop) + r.length - (adpcm ? 1 : 0)) * voice.samples_per_word;
             if (voice.once && voice.length <= 0.0)
             {
                 recorder_.Approximate("notes of an empty sample left out");

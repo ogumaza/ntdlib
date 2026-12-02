@@ -145,6 +145,33 @@ void TestSelection()
     XSFLIB_CHECK(!dse::SelectionOf(set.Named(), {kBank}, dse::Build::kLater));
 }
 
+// LoadSet reads a set's files: the song or the effect's bank and slot, the banks in their order and the main bank.
+void TestLoadSet()
+{
+    const TestSet set = MakeSet();
+    const std::vector<dse::NamedFile> files = set.Named();
+    const std::optional<dse::SequenceSet> song_set = dse::FindSequenceSet(files, {kSong});
+    const std::optional<dse::SequenceSet> effect_set = dse::FindSequenceSet(files, {kEffects, 0});
+    const dse::WaveBank bank = dse::WaveBank::Parse(set.files.at(kBank));
+    const dse::WaveBank main_bank = dse::WaveBank::Parse(set.files.at(kMainBank));
+    XSFLIB_CHECK(song_set && effect_set);
+    if (!song_set || !effect_set)
+    {
+        return;
+    }
+
+    dse::LoadedFiles song;
+    dse::LoadSet(files, *song_set, std::nullopt, song);
+    dse::LoadedFiles effect;
+    dse::LoadSet(files, *effect_set, 0, effect);
+
+    XSFLIB_CHECK(song.song == dse::Song::Parse(set.files.at(kSong)) && !song.effects);
+    XSFLIB_CHECK(song.banks.size() == 1 && *song.banks[0] == bank && song.main_bank == main_bank);
+    XSFLIB_CHECK(effect.effects == dse::SoundEffects::Parse(set.files.at(kEffects)) && effect.effect == 0);
+    XSFLIB_CHECK(!effect.song && effect.banks.size() == 1 && *effect.banks[0] == bank && effect.main_bank == main_bank);
+    XSFLIB_CHECK(song.Files().song == &*song.song && song.Files().banks.size() == 1);
+}
+
 void TestPlaysAsThePlayer(const dse::SequenceRef& sequence, int frames)
 {
     TestSet set = MakeSet(sequence);
@@ -213,6 +240,7 @@ void TestRefusals()
 int main()
 {
     TestSelection();
+    TestLoadSet();
     TestPlaysAsThePlayer({kSong, std::nullopt}, 1200);
     TestPlaysAsThePlayer({kEffects, 0}, 200);
     TestSnapshot();

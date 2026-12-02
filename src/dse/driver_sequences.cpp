@@ -589,6 +589,8 @@ void Driver::State::RunTrack(Sequence& sequence, TrackState& track)
                         channel.bend_fade.current = 0;
                         event.voices = StartNote(channel, note);
                         event.number = notes_started;
+                        event.refused_in_group = refused_in_group;
+                        event.refused_by_all = refused_by_all;
                     }
                     else
                     {
@@ -599,6 +601,8 @@ void Driver::State::RunTrack(Sequence& sequence, TrackState& track)
                         {
                             event.voices = StartNote(channel, NoteAt(node));
                             event.number = notes_started;
+                            event.refused_in_group = refused_in_group;
+                            event.refused_by_all = refused_by_all;
                         }
                     }
                     for (Voice& voice : voices)

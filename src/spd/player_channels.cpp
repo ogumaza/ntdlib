@@ -295,7 +295,7 @@ void Player::WriteChannel(const Channel& channel, uint32_t settings, bool start)
 
     const bool sample = (settings & 7) == kKindSample;
     const uint32_t base = sample ? Read16(channel.sample + 4) : kToneTimer;
-    const uint32_t registers = kChannelRegisters + channel.hardware * 16u;
+    const uint32_t registers = ntr::ChannelRegister(channel.hardware, 0);
     Write(registers + kCnt, 2, channel.volume);
     const int32_t product = static_cast<int32_t>(base * PitchTable()[pitch]);
     const int amount = shift & 0xFF;
@@ -322,7 +322,7 @@ void Player::WriteChannel(const Channel& channel, uint32_t settings, bool start)
 // 0x037FA1AC: the registers of a free channel.
 void Player::ClearChannel(const Channel& channel)
 {
-    const uint32_t registers = kChannelRegisters + channel.hardware * 16u;
+    const uint32_t registers = ntr::ChannelRegister(channel.hardware, 0);
     Write(registers + kCnt, 4, 0);
     Write(registers + kTmr, 2, 0);
     Write(registers + kSad, 4, 0);

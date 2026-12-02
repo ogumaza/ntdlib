@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -107,14 +108,14 @@ inline ntdlib::dse::SoundEffects EffectOf(const Bytes& track)
     return ntdlib::dse::SoundEffects::Parse(files::EffectsFile({files::Effect{.tracks = {track}}}, 5));
 }
 
-// A sound effect of `track` on `test`'s banks, converted.
-inline Conversion ConvertEffect(const TestFiles& test, const Bytes& track)
+// A sound effect of `track` on `test`'s banks, converted with `options`.
+inline Conversion ConvertEffect(const TestFiles& test, const Bytes& track, const PerformOptions& options = {})
 {
     const ntdlib::dse::SoundEffects effects = EffectOf(track);
     SequenceFiles effect = test.Song();
     effect.song = nullptr;
     effect.effects = &effects;
-    return ConvertSequence(effect, "fx_000", {}, kProgram);
+    return ConvertSequence(effect, "fx_000", options, kProgram);
 }
 
 // The ticks and keys of a track's note-offs.
@@ -128,6 +129,56 @@ inline std::vector<std::pair<uint32_t, int>> NoteOffs(const Performance& p, std:
     return offs;
 }
 
+// The cents above the sample's rate at which a zone of `tuning` plays `key`.
+inline double ZoneCents(const ZoneTuning& tuning, int key)
+{
+    return 100.0 * (key - tuning.root_key) + 100.0 * tuning.coarse + tuning.fine;
+}
+
+// The pan and attenuation generators of the zones of `sf2` that play the sample named `sample`, in the order of the
+// instruments' zones. A generator that a zone leaves out is 0.
+inline std::vector<std::pair<int, int>> PansAndAttenuations(const std::vector<uint8_t>& sf2, const std::string& sample)
+{
+    const seqlib::sf2::Records records = seqlib::sf2::Read(sf2);
+    std::vector<std::pair<int, int>> zones;
+    for (std::size_t z = 0; z + 1 < records.Count("ibag", 4); z++)
+    {
+        const std::map<uint16_t, uint16_t> gens = records.ZoneGens(z);
+        const auto id = gens.find(seqlib::sf2::kSampleId);
+        if (id == gens.end() ||
+            std::string(reinterpret_cast<const char*>(records.Record("shdr", 46, id->second))) != sample)
+        {
+            continue;
+        }
+
+        const auto gen = [&](uint16_t op)
+        {
+            const auto found = gens.find(op);
+            return found != gens.end() ? static_cast<int16_t>(found->second) : 0;
+        };
+        zones.emplace_back(gen(seqlib::sf2::kPan), gen(seqlib::sf2::kInitialAttenuation));
+    }
+
+    return zones;
+}
+
 constexpr char kCut[] = "note cut short by another note's voice (rings on in its release)";
+
+// A sound effect's track whose third note cuts a note. Key 60 of program 0 sounds from tick 0 to 96. Keys 64, 65 and
+// 67 of program 1 start at ticks 0, 6 and 12, on the split whose wave loops. Key group 1 allows a channel two voices:
+// key 67 takes the voice of key 64 or key 65.
+inline Bytes CutTrack()
+{
+    return files::Join({{1, 0, 0, 0},
+                        {0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x00, 0xE0, 0x7F, 0xE8, 0x40},
+                        files::Note(0x60, 0, 1, 0x60, 1),
+                        {0xAC, 0x01},
+                        files::Note(0x60, 4, 0, 0x30, 1),
+                        {0x92, 0x06},
+                        files::Note(0x60, 5, 0),
+                        {0x92, 0x06},
+                        files::Note(0x60, 7, 0, 0x0C, 1),
+                        {0x92, 0x60, 0x98}});
+}
 
 } // namespace sequence_export_dse_cases

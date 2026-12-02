@@ -142,6 +142,30 @@ inline int16_t DspAdpcmSample(int32_t nibble, int32_t shift, int32_t c1, int32_t
 std::vector<int16_t> DecodeDspAdpcm(std::span<const uint8_t> data, uint32_t samples, std::span<const int16_t, 16> coefs,
                                     int16_t hist1, int16_t hist2, DspAdpcmSum sum);
 
+// Decodes DSP-ADPCM from sample `start` up to sample `end` of `data` after a jump to `start`, as a decoder does at a
+// loop's repeat. The decoder then takes `pred_scale` as the predictor and scale of the frame that contains `start`, and
+// `hist1` and `hist2` as the samples before it. Later frames take theirs from their first byte. Stops where `data`
+// ends.
+std::vector<int16_t> DecodeDspAdpcmFrom(std::span<const uint8_t> data, uint32_t start, uint32_t end,
+                                        std::span<const int16_t, 16> coefs, uint8_t pred_scale, int16_t hist1,
+                                        int16_t hist2, DspAdpcmSum sum);
+
+// The state at which each repeat of a DSP-ADPCM loop starts: the loop's predictor and scale, and the two samples
+// before the loop's start.
+struct DspAdpcmLoopState
+{
+    uint8_t pred_scale = 0;
+    int16_t hist1 = 0;
+    int16_t hist2 = 0;
+};
+
+// Each repeat of the loop of the DSP-ADPCM wave `data` decodes from `state` (DecodeDspAdpcmFrom). `pcm` is the wave's
+// first pass. It decodes from the wave's start and ends at the loop's end. Where a repeat differs from the first
+// pass, the function appends one repeat to `pcm` and returns the repeat's start: every later repeat then plays the
+// same samples, and the loop runs from there to the end of `pcm`. Otherwise it returns `loop_start`.
+uint32_t AddDspAdpcmRepeat(std::vector<int16_t>& pcm, std::span<const uint8_t> data, uint32_t loop_start,
+                           std::span<const int16_t, 16> coefs, const DspAdpcmLoopState& state, DspAdpcmSum sum);
+
 // Decodes up to `samples` samples of IMA-ADPCM, the low nibble of each byte first, from the sample `sample` and the
 // step index `index`. An index past 88 counts as 88.
 std::vector<int16_t> DecodeImaAdpcm(std::span<const uint8_t> data, uint32_t samples, int16_t sample, uint8_t index);

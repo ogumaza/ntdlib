@@ -196,9 +196,10 @@ constexpr uint16_t AccompanimentOf(SingingPlace place)
 // Luigi's steps, to 12 / 16 x 1.2 of it while he stands still. A state takes the most health of its band.
 //
 // shrunk: a poison mushroom (EnNegativeItem) has shrunk Luigi. His state 56 (0x800d0e4c) calls 0x80189468 with 1
-// (0x800b13e0 to 0x800b1424), which sets the float at 0x804d783c to 2.0. The frame gives children 4 to 6 that float
-// through 0x801991b4, and the tune plays an octave higher. Child 7 doesn't take it. Once the state's timer runs out,
-// the game calls 0x80189468 with 0 (0x800b4848 to 0x800b48a0).
+// (0x800b13e0 to 0x800b1424), which sets the float at 0x804d783c to 2.0. In each frame, 0x8018be10 to 0x8018be34 pick
+// the tune child of Luigi's health, and 0x8018be50 to 0x8018be78 give it the float through 0x801991b4 when its pitch
+// differs. The tune then plays an octave higher. Child 7 of the lit room doesn't take it (0x8018be60). Once the
+// state's timer runs out, the game calls 0x80189468 with 0 (0x800b4848 to 0x800b48a0).
 //
 // humming_muted: the tune is muted, and the accompaniment plays alone. 0x80189378 and 0x801893f0 store their argument
 // in the byte at 0x804d91b9. While it is 1 and LuigiSings plays, they write 255 to the tune byte at 0x804d7840 and mute
@@ -241,6 +242,15 @@ struct SingingState
     constexpr float Volume(unsigned child) const
     {
         return child < 16 && (Playing() >> child & 1) != 0 ? 1.0f : 0.0f;
+    }
+
+    // The pitch ratio of child `child` of track 0. The tune child of children 4 to 6 takes the float that 0x80189468
+    // sets: 2.0 while Luigi is shrunk (0x804dd070) and 1.0 otherwise (0x804dd068). A child that doesn't play the tune
+    // keeps 1.0.
+    constexpr float Pitch(unsigned child) const
+    {
+        const int tune = TuneChild();
+        return shrunk && tune >= 4 && tune <= 6 && static_cast<int>(child) == tune ? 2.0f : 1.0f;
     }
 
     // The tempo, as a factor of the sequence's.

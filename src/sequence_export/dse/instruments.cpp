@@ -31,10 +31,13 @@
 #include "ntdlib/dse/player.h"
 #include "ntdlib/linear_system.h"
 #include "ntdlib/ntr/sound.h"
+#include "ntdlib/rvl/ax/pb.h"
 #include "ntdlib/sdat/decode.h"
 #include "ntdlib/sequence_export/dse/performance.h"
+#include "ntdlib/sequence_export/linear_pan.h"
 #include "ntdlib/sequence_export/psg_samples.h"
 #include "ntdlib/sequence_export/sf2_limits.h"
+#include "ntdlib/wave/adpcm.h"
 #include "sequence_export/key_runs.h"
 
 namespace ntdlib::sequence_export::dse
@@ -45,8 +48,10 @@ namespace
 using ntdlib::dse::EnvelopeValues;
 using ntdlib::dse::SplitView;
 
-// The ticks of an envelope that the fits read: 200 s. SoundFont's slowest decay takes about 102 s.
+// The ticks of an envelope that the fits read: 200 s of ticks of the nominal length, and at least 20,000 ticks.
+// SoundFont's slowest decay takes about 102 s.
 constexpr int kEnvelopeTicks = 20000;
+constexpr int64_t kEnvelopeMicroseconds = 200'000'000;
 
 // The most samples that a fit sums. A longer stretch of levels takes every nth.
 constexpr std::size_t kFitSamples = 2000;
@@ -197,7 +202,9 @@ double FitRelease(int32_t ticks, double tick_ms)
 EnvelopeFit FitEnvelope(const EnvelopeValues& e, int tick_microseconds)
 {
     const double tick_ms = ntdlib::dse::TickMs(tick_microseconds);
-    const std::vector<uint8_t> levels = ntdlib::dse::EnvelopeLevels(e, tick_microseconds, kEnvelopeTicks);
+    const int ticks = std::max(
+        kEnvelopeTicks, static_cast<int>((kEnvelopeMicroseconds + tick_microseconds - 1) / tick_microseconds));
+    const std::vector<uint8_t> levels = ntdlib::dse::EnvelopeLevels(e, tick_microseconds, ticks);
     EnvelopeFit fit;
     if (const std::optional<int32_t> release =
             ntdlib::dse::EnvelopeTicks(e.multiplier, e.release_time, tick_microseconds))
@@ -233,7 +240,7 @@ EnvelopeFit FitEnvelope(const EnvelopeValues& e, int tick_microseconds)
     // The level that the envelope keeps: its last, where it holds it for the last tenth of the ticks.
     const uint8_t last = levels.back();
     const bool keeps =
-        std::all_of(levels.end() - kEnvelopeTicks / 10, levels.end(), [last](uint8_t level) { return level == last; });
+        std::all_of(levels.end() - ticks / 10, levels.end(), [last](uint8_t level) { return level == last; });
     fit.sustain_cb = keeps ? Centibels(LevelAmplitude(last)) : double{seqlib::sf2::kMaxCentibels};
 
     // The fit reads the fall and as many ticks again after it settles, or the rest of the ticks.
@@ -299,11 +306,27 @@ uint8_t Pick(uint8_t channel, uint8_t split)
 // The rate of the sound unit's timers: half the system clock.
 constexpr double kTimerHz = ntdlib::ntr::kSystemClockHz / 2.0;
 
-// The cents above `sample_rate` at which a voice of a wave of `format` plays at `pitch`, in 256ths of a semitone, or
-// nothing where the timer gives no rate. The driver's commands give the channel the timer's low 16 bits. The PSG's
-// lowest keys pass 0xFFFF and play higher.
-std::optional<double> PitchCents(uint8_t format, uint32_t sample_rate, uint16_t pitch)
+// AX's rate on the Wii, and the ratio of a voice that plays its wave at that rate (16.16).
+constexpr double kAxRate = ntdlib::rvl::ax::kSampleRate;
+constexpr double kAxRatioOne = 65536.0;
+
+// The cents above `sample_rate` at which a voice of a wave of `format` plays at `pitch`, in 256ths of a semitone, in
+// `build`, or nothing where the timer gives no rate. The driver's commands give the channel the timer's low 16 bits.
+// The PSG's lowest keys pass 0xFFFF and play higher. In the revolution build, AX plays the voice at 32,000 Hz times
+// the ratio of SSD's frequency at `pitch` (dse::RevolutionRatio), and the wave's format and rate don't enter.
+std::optional<double> PitchCents(ntdlib::dse::Build build, uint8_t format, uint32_t sample_rate, uint16_t pitch)
 {
+    if (build == ntdlib::dse::Build::kRevolution)
+    {
+        const uint32_t ratio = ntdlib::dse::RevolutionRatio(ntdlib::dse::RevolutionFrequency(pitch));
+        if (ratio == 0 || sample_rate == 0)
+        {
+            return std::nullopt;
+        }
+
+        return 1200.0 * std::log2(kAxRate * ratio / kAxRatioOne / sample_rate);
+    }
+
     const int32_t timer = ntdlib::dse::VoiceTimer(pitch, format) & 0xFFFF;
     if (timer == 0 || sample_rate == 0)
     {
@@ -318,7 +341,7 @@ std::optional<double> PitchCents(uint8_t format, uint32_t sample_rate, uint16_t 
 // PitchCents for key `key` of `zone` without a bend.
 std::optional<double> KeyCents(const PresetZone& zone, uint32_t sample_rate, int key)
 {
-    return PitchCents(zone.format, sample_rate, static_cast<uint16_t>(zone.tuning + (key << 8)));
+    return PitchCents(zone.build, zone.format, sample_rate, static_cast<uint16_t>(zone.tuning + (key << 8)));
 }
 
 // The volume LFOs of `shapes` at note level `level` (VolumeLfosAt).
@@ -503,6 +526,54 @@ std::vector<MeanPowerRange> MakeMeanPowerRanges(const std::vector<LfoShape>& sha
     return ranges;
 }
 
+// The DSP ADPCM wave whose header is at `position` of `samples` (dse::DspWaveHeader), at `sample_rate`, or nothing
+// where the header doesn't fit. AX decodes the wave from its first frame with the header's history, and a repeat of a
+// loop from the loop's (wave::AddDspAdpcmRepeat). A one-shot wave ends at its last sample, and a loop at the address
+// of the header's end. Each problem gives a line in `warnings`, named `name`.
+std::optional<Pcm> DecodeDspWave(std::span<const uint8_t> samples, uint32_t position, uint32_t sample_rate,
+                                 const std::string& name, std::vector<std::string>& warnings)
+{
+    const std::optional<ntdlib::dse::DspWaveHeader> header = ntdlib::dse::DspWaveHeaderAt(samples, position);
+    if (!header)
+    {
+        warnings.push_back(name + ": the wave's DSP ADPCM header runs past its samples' end");
+        return std::nullopt;
+    }
+
+    const std::span<const uint8_t> data = samples.subspan(position + ntdlib::dse::DspWaveHeader::kSize);
+    const uint32_t loop_start = ntdlib::wave::DspAdpcmSampleAt(header->loop_start);
+    const uint32_t loop_end = ntdlib::wave::DspAdpcmSampleAt(header->end) + 1;
+    const bool loops = header->loops && loop_start < loop_end;
+    const uint32_t length = loops ? loop_end : header->samples;
+
+    Pcm pcm;
+    pcm.sample_rate = sample_rate;
+    std::vector<int16_t>& decoded = pcm.channels.emplace_back(ntdlib::wave::DecodeDspAdpcm(
+        data, length, header->coefs, header->hist1, header->hist2, ntdlib::wave::DspAdpcmSum::kAccelerator));
+    if (decoded.size() < length)
+    {
+        warnings.push_back(name + ": the wave runs past its samples' end (played with zeros)");
+        decoded.resize(length, 0);
+    }
+
+    if (loops)
+    {
+        pcm.loop = true;
+        pcm.loop_start = ntdlib::wave::AddDspAdpcmRepeat(
+            decoded, data, loop_start, header->coefs, {header->loop_pred_scale, header->loop_hist1, header->loop_hist2},
+            ntdlib::wave::DspAdpcmSum::kAccelerator);
+        pcm.loop_end = static_cast<uint32_t>(decoded.size());
+    }
+
+    return pcm;
+}
+
+// The levels of the two sides that SSD's table of mix levels gives a voice at full level at `pan` (dse::RevolutionMix).
+std::array<uint16_t, 2> RevolutionPanLevels(int pan)
+{
+    return ntdlib::dse::RevolutionMix(0x8000, static_cast<uint8_t>(std::clamp(pan, 0, 127)));
+}
+
 } // namespace
 
 std::vector<PresetZone> PresetZones(const ntdlib::dse::WaveBank& bank, const PresetKey& key)
@@ -537,13 +608,15 @@ std::vector<PresetZone> PresetZones(const ntdlib::dse::WaveBank& bank, const Pre
             zone.tuning = static_cast<int16_t>(split.Tuning() + (split.CoarseTuning() << 8));
             zone.volume = static_cast<uint8_t>(program[4] * split.Volume() / 127);
             zone.pan = split.Pan();
+            zone.build = key.build;
 
             // The oldest build plays a split's multiplier of 16 or more as 1 (0x020C44B4 in Luminous Arc's ARM9
             // binary).
             const EnvelopeValues& c = key.envelope;
-            const uint8_t multiplier = key.build == ntdlib::dse::Build::kOldest && split.EnvelopeMultiplier() >= 0x10
-                                           ? 1
-                                           : split.EnvelopeMultiplier();
+            const uint8_t multiplier =
+                ntdlib::dse::RulesOf(key.build) == ntdlib::dse::Build::kOldest && split.EnvelopeMultiplier() >= 0x10
+                    ? 1
+                    : split.EnvelopeMultiplier();
             zone.envelope = {.multiplier = Pick(c.multiplier, multiplier),
                              .attack_begin = Pick(c.attack_begin, split.AttackBegin()),
                              .attack_time = Pick(c.attack_time, split.AttackTime()),
@@ -572,6 +645,55 @@ std::vector<PresetZone> PresetZones(const ntdlib::dse::WaveBank& bank, const Pre
     }
 
     return zones;
+}
+
+double PanPositionOf(ntdlib::dse::Build build, int pan)
+{
+    if (build != ntdlib::dse::Build::kRevolution)
+    {
+        return PanPosition(pan);
+    }
+
+    const std::array<uint16_t, 2> mix = RevolutionPanLevels(pan);
+    return SidesPanPosition(mix[0], mix[1]);
+}
+
+double PanGainOf(ntdlib::dse::Build build, int pan)
+{
+    if (build != ntdlib::dse::Build::kRevolution)
+    {
+        return PanGain(pan);
+    }
+
+    const std::array<uint16_t, 2> mix = RevolutionPanLevels(pan);
+    return SidesPanGain(mix[0], mix[1], 0x8000);
+}
+
+uint8_t PanControllerOf(ntdlib::dse::Build build, int pan)
+{
+    if (build != ntdlib::dse::Build::kRevolution)
+    {
+        return PanController(pan);
+    }
+
+    const std::array<uint16_t, 2> mix = RevolutionPanLevels(pan);
+    return SidesPanController(mix[0], mix[1]);
+}
+
+double PanCutOf(ntdlib::dse::Build build)
+{
+    if (build != ntdlib::dse::Build::kRevolution)
+    {
+        return PanCut();
+    }
+
+    double loudest = 0.0;
+    for (int pan = 0; pan < 128; pan++)
+    {
+        loudest = std::max(loudest, PanGainOf(build, pan));
+    }
+
+    return 200.0 * std::log10(loudest / PanGainOf(build, 64));
 }
 
 Sf2Envelope ConvertEnvelope(const EnvelopeValues& e, int tick_microseconds)
@@ -660,7 +782,8 @@ std::vector<LfoShape> PresetLfos(const PresetKey& key, int tick_microseconds)
         // The oldest build's waveform 3 swings between 0 and twice the amplitude, in four phases after its first
         // cycle (0x020C572C in Luminous Arc's ARM9 binary). SoundFont's LFO keeps the swing around 0, and `offset`
         // keeps the rest.
-        const bool oldest_triangle = key.build == ntdlib::dse::Build::kOldest && lfo.waveform == 3;
+        const bool oldest_triangle =
+            ntdlib::dse::RulesOf(key.build) == ntdlib::dse::Build::kOldest && lfo.waveform == 3;
         const double swing = lfo.waveform == 1 || oldest_triangle ? 4.0 : lfo.waveform == 6 ? 1.0 : 2.0;
         double depth = swing * lfo.amplitude * level;
         switch (lfo.output)
@@ -689,7 +812,7 @@ std::vector<LfoShape> PresetLfos(const PresetKey& key, int tick_microseconds)
         // Waveforms 1, 3 and 7 swing around 0. In the oldest build, waveform 3 swings from 0 to twice the amplitude,
         // and waveform 7 takes its values from the whole amplitude below 0 (0x020C5808). The others swing from 0 to
         // the side of the amplitude.
-        const bool oldest = key.build == ntdlib::dse::Build::kOldest;
+        const bool oldest = ntdlib::dse::RulesOf(key.build) == ntdlib::dse::Build::kOldest;
         if (lfo.waveform == 7)
         {
             shape.offset = oldest ? -depth : 0.0;
@@ -940,7 +1063,7 @@ std::vector<TunedZone> TunedZones(const PresetZone& zone, uint32_t sample_rate, 
 
 std::optional<double> TimerBend(const PresetZone& zone, uint32_t sample_rate, int key, uint16_t pitch)
 {
-    const std::optional<double> timer = PitchCents(zone.format, sample_rate, pitch);
+    const std::optional<double> timer = PitchCents(zone.build, zone.format, sample_rate, pitch);
     if (!timer || !KeyCents(zone, sample_rate, key))
     {
         return std::nullopt;
@@ -967,7 +1090,7 @@ BankSet::BankSet(const SequenceFiles& files) : main_bank_(files.main_bank)
 {
     for (const ntdlib::dse::WaveBank* bank : files.banks)
     {
-        banks_.try_emplace(xsflib::LoadLe16(&bank->header[0x0E]), bank);
+        banks_.try_emplace(bank->Id(), bank);
     }
 }
 
@@ -1010,10 +1133,12 @@ const Pcm* BankSet::Wave(uint16_t bank_id, uint16_t wave)
         bank != nullptr && wave < bank->waves.size() && bank->waves[wave] ? &*bank->waves[wave] : nullptr;
     std::span<const uint8_t> samples;
     uint32_t position = 0;
+    bool dsp_adpcm = false;
     if (info != nullptr && bank->samples)
     {
         samples = *bank->samples;
         position = info->SamplePosition();
+        dsp_adpcm = bank->wave_coding == ntdlib::dse::WaveCoding::kDspAdpcm;
     }
     else if (info != nullptr && main_bank_ != nullptr && main_bank_->samples && wave < main_bank_->waves.size() &&
              main_bank_->waves[wave])
@@ -1026,6 +1151,10 @@ const Pcm* BankSet::Wave(uint16_t bank_id, uint16_t wave)
     if (info == nullptr)
     {
         warnings_.push_back(name + ": the bank has no such wave");
+    }
+    else if (dsp_adpcm)
+    {
+        pcm = DecodeDspWave(samples, position, SampleRateOf(format, info->SampleRate()), name, warnings_);
     }
     else if (format == kPsgFormat || format == kNoiseFormat)
     {

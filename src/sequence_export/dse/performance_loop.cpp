@@ -48,8 +48,18 @@ void EndAtLoopEnd(Performance& out, uint32_t end)
 
 FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
 {
-    // The player and the performer's state go back to where they are once the copy has played (PlayProbe).
-    const Player::Snapshot snapshot = player_->Save();
+    // The player or the driver and the performer's state go back to where they are once the copy has played
+    // (PlayProbe).
+    std::optional<Player::Snapshot> snapshot;
+    std::optional<ntdlib::dse::Driver> saved_driver;
+    if (player_)
+    {
+        snapshot = player_->Save();
+    }
+    else
+    {
+        saved_driver.emplace(*driver_);
+    }
     State saved = s_;
     detail::PlayProbe(s_, until, enough, [this] { return Advance(); });
 
@@ -72,7 +82,14 @@ FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
     }
     BendChanges probe_bends = std::move(s_.bend_changes);
     std::set<std::tuple<int, uint32_t, uint8_t>> probe_strikes = std::move(s_.unstarted_strikes);
-    player_->Restore(snapshot);
+    if (player_)
+    {
+        player_->Restore(*snapshot);
+    }
+    else
+    {
+        *driver_ = *saved_driver;
+    }
     s_ = std::move(saved);
 
     // Two pitches that differ repeat only through the timer's departure from one bend (SamePitch). A pass can play a
@@ -259,7 +276,7 @@ void Performer::EndPerformance(bool finished)
     {
         const auto run_tick = [this]
         {
-            player_->RunTick();
+            RunTick();
             EndFrame();
         };
         end_ms = detail::PlayTails(s_, [this] { return AnySounding(); }, run_tick);
@@ -282,7 +299,7 @@ void Performer::EndPerformance(bool finished)
 Performance Performer::Run()
 {
     // A sound effect plays on the first sequence of the pool that doesn't play.
-    if (!player_->Start(files_, options_.song_start))
+    if (!StartSequence())
     {
         s_.out.warnings.push_back("the driver refuses the sound effect");
         return std::move(s_.out);
@@ -345,6 +362,7 @@ Performance Performer::Run()
     }
 
     detail::AddRecorderNotes(s_.out, s_.recorder);
+    WarnOfSilentNotes();
 
     // Each track takes the changes of its channel.
     s_.out.stretches.resize(std::max(s_.out.stretches.size(), track_channels_.size()));

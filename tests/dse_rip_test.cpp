@@ -131,6 +131,29 @@ void TestSelection()
     XSFLIB_CHECK(only.size() == 2 && only[1].sequence == (SequenceRef{"SOUND/SE/fx.sed", 1}) && !only[1].timing);
 }
 
+// A title's big-endian songs are songs in the order of the files. Its big-endian bank of sound effects gives none.
+void TestBigEndianSelection()
+{
+    const auto big = [](Bytes bytes, const std::string& little)
+    {
+        const std::string magic = ntdlib::testing::dse_files::Magic(little, dse::ByteOrder::kBig);
+        std::copy(magic.begin(), magic.end(), bytes.begin());
+        return bytes;
+    };
+    const ntdlib::testing::dse_files::NamedFiles title{
+        {"data.bin/me.swd", big(dse_song_files::BankFile(), "swdl")},
+        {"data.bin/song_a.smd", big(dse_song_files::SongFile(), "smdl")},
+        {"data.bin/song_b.smd", big(dse_song_files::SongFile(), "smdl")},
+        {"data.bin/se.sed", big(EffectsFile(), "sedl")},
+    };
+
+    const std::vector<rip::Job> all = rip::SelectSequences(title.files, std::regex(""), false);
+    const std::vector<rip::Job> second = rip::SelectSequences(title.files, std::regex("_b"), true);
+
+    XSFLIB_CHECK(Labels(all) == (std::vector<std::string>{"song_a", "song_b"}));
+    XSFLIB_CHECK(second.size() == 1 && second[0].sequence == (SequenceRef{"data.bin/song_b.smd"}));
+}
+
 void TestMissingData()
 {
     const Game game;
@@ -315,6 +338,7 @@ int main()
 {
     TestLabels();
     TestSelection();
+    TestBigEndianSelection();
     TestMissingData();
     TestKeepSequenceData();
     TestKeepRefusals();

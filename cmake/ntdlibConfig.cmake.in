@@ -12,7 +12,7 @@ set(NTDLIB_DISC @NTDLIB_DISC@)
 set(NTDLIB_SEQUENCE_EXPORT @NTDLIB_SEQUENCE_EXPORT@)
 set(NTDLIB_EXPORT_STEPS @NTDLIB_EXPORT_STEPS@)
 
-find_dependency(xsflib 1.13)
+find_dependency(xsflib 1.14)
 if (NTDLIB_EXPORT_STEPS)
     find_dependency(seqlib 2.0)
 endif()

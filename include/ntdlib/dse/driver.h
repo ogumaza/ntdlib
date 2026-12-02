@@ -81,10 +81,14 @@ struct NoteEvent
     int channel = 0;     // the channel of the sequence's synth
     uint8_t key = 0;
     uint8_t velocity = 0;
-    uint16_t voices = 0; // the voices that the note started, a bit for each
+    uint64_t voices = 0; // the voices that the note started, a bit for each
     bool legato = false; // the note went on in the voices of the track's previous key (0x02073E10), and started none
     uint32_t offset = 0; // the note's code, in the file of the song or of the bank of sound effects
     uint32_t length = 0; // the note's length in ticks, after the track's multiplier
+    // The note's splits that found no voice to take: every voice of the key group's range is taken, where the range
+    // leaves out some of the driver's voices, or every one of the driver's voices is taken.
+    int refused_in_group = 0;
+    int refused_by_all = 0;
 };
 
 // An event that a track of the followed sequence runs, for a performer (SequenceHooks). The driver has no such event.
@@ -139,6 +143,9 @@ struct ChannelView
     uint8_t volume = 0;       // the value of the channel's volume fade (0xE0 and 0xE1)
     uint8_t expression = 0;   // 0xE3
     int8_t synth_volume = 0;  // the synth's volume with the global volume's
+    // The volume that the updates of the channel's voices take: the synth's volume times the fade's and the expression,
+    // over 127 × 127.
+    uint16_t voices_volume = 0;
     int16_t pan = 0x40;       // the channel's pan with the synth's: a voice adds its split's pan, less 0x40
     uint16_t bend = 0;        // the tuning, the bend and the synth's bend, in 256ths of a semitone
     int16_t key_bend = 0;     // the bend of the key bend (0xD7), over its range
@@ -149,6 +156,8 @@ struct ChannelView
     int8_t lfo_level = 0;
     std::array<LfoValues, 4> lfos = {};
     EnvelopeValues envelope = {}; // the channel's override
+    // The revolution build's three send levels of the channel, for the effects (0xCB). 0 in the other builds.
+    std::array<uint8_t, 3> sends = {};
 };
 
 // What a performer reads of a voice.
@@ -165,16 +174,25 @@ struct VoiceView
     bool started = false;   // the voice's envelope runs: the voice sounds or releases
     bool releasing = false; // the envelope releases
     uint8_t level = 0;      // the envelope's level, from 0 to 127
-    int16_t key_bend = 0;   // the key bend (0xD7) over the voice's range, in 256ths of a semitone
-    int16_t jitter = 0;     // the note's random change of pitch (0xD6), in 256ths of a semitone
-    int16_t tuning = 0;     // the split's change of the key's pitch, in 256ths of a semitone
-    int8_t wave = 0;        // the wave's index in the bank
-    uint8_t format = 0;     // the wave's byte 0x13 (VoiceTimer)
-    uint32_t rate = 0;      // the wave's sample rate, at byte 0x20
+    // The note's volume, from its velocity and the volumes of the program and the split. The volume LFO's output over
+    // 64 moves it in the update of a voice.
+    uint8_t note_volume = 0;
+    int16_t key_bend = 0; // the key bend (0xD7) over the voice's range, in 256ths of a semitone
+    int16_t jitter = 0;   // the note's random change of pitch (0xD6), in 256ths of a semitone
+    int16_t tuning = 0;   // the split's change of the key's pitch, in 256ths of a semitone
+    int8_t wave = 0;      // the wave's index in the bank
+    uint8_t format = 0;   // the wave's byte 0x13 (VoiceTimer)
+    uint32_t rate = 0;    // the wave's sample rate, at byte 0x20
     // The volume that the voice's last update gave its hardware channel, from 0 to 127 (0x02074194). The update divides
     // the product of the channel's volume, the note's volume and the level by 8032, squares the quotient and divides
     // the square by 512. A quotient under 23 gives 0, and the voice is silent. A voice that the driver hasn't updated
-    // since its note took it gives the volume of its envelope's starting level.
+    // since its note took it gives the volume of its envelope's starting level. In the revolution build, the volume is
+    // the voice's level on AX (mix_level) times 127 over 32,768, rounded up: a voice is silent only at a level of 0.
+    // The one exception is a hook in the tick that starts the voice, such as SequenceHooks::on_note. The driver then
+    // hasn't stepped the voice's envelope or updated the voice. The volume then comes from the level that the
+    // envelope's first step gives, at the channel's volume and the note's volume of the hook. The fields of the voice's
+    // side on AX below (frequency, ratio, mix_level, pan, mix and sends) still contain what the voice's last update
+    // gave them: the values of the voice's previous note, or their defaults for a voice that hasn't played.
     uint8_t volume = 0;
     // The ticks in which the envelope releases to 0: the rest of its release, or a whole release from `level`. The
     // level falls in a straight line. Empty for a release that never ends, and for a voice without an envelope.
@@ -183,6 +201,24 @@ struct VoiceView
     // group that allows one voice takes the voice of the group's last note on the channel.
     uint8_t key_group = 0;
     uint8_t key_group_voices = 0;
+    // The outputs of the voice's LFOs in the last tick, by output: 1 the pitch, 2 the volume and 3 the pan (LfoValues).
+    std::array<int16_t, 4> lfo_outputs = {};
+    // The marks of what the voice's next update writes: 1 its start, 2 its stop, 0x10 its pitch, 0x20 its volume, 0x40
+    // its pan, and 0x80 its send levels in the revolution build (0xCB). The driver clears the marks when it writes the
+    // voice's commands at the end of each tick: a view in a hook during a tick (SequenceHooks) shows the marks that the
+    // tick has made so far.
+    uint16_t marks = 0;
+    // The revolution build's side of the voice on AX, 0 in the other builds (0x80150B00 and 0x801515DC): the voice's
+    // frequency in Hz, the ratio of AX's 32,000 Hz that its last update gave it (16.16), its level, the mix levels of
+    // its level by its pan (left, right), and the levels of its sends to buses A and B, all out of 32,768. `playing`:
+    // AX plays the voice's wave. A one-shot wave stops once AX passes its last sample.
+    int32_t frequency = 0;
+    uint32_t ratio = 0;
+    uint16_t mix_level = 0;
+    uint8_t pan = 0x40; // the voice's pan from 0 to 127: the split's, the channel's and the LFO's
+    std::array<uint16_t, 2> mix = {};
+    std::array<uint16_t, 2> sends = {};
+    bool playing = false;
 };
 
 // Hooks for a performer, of the sequence that it follows (Driver::Follow): each runs inside Driver::Tick.
@@ -220,7 +256,26 @@ struct SequenceHooks
 // output replaces the last LFO's in place of adding to it. Waveforms 2 and 3 turn at every phase, and waveform 3 makes
 // each phase after the first twice as long. Waveform 5 is waveform 4, and waveform 7 subtracts the whole amplitude. A
 // split's envelope multiplier of 16 or more plays as 1. The writer sends no pan: a voice's pan changes only when the
-// voice starts. BuildOf (ntdlib/dse/build.h) finds a game's build.
+// voice starts.
+//
+// The revolution build is the driver's form on the Wii, which calls itself SSD and reads big-endian files (formats.h).
+// Its sequencer, its channels and its lists of notes follow the later build. Of its 112 handlers, only the one of code
+// 0xCB differs from the later build's: it sets one of the channel's three send levels and marks the channel's voices,
+// where the later build skips the two bytes. The addresses of SSD's code below are those in Line Attack Heroes' main
+// program (WiiWare, Japan, title 00010001-5743384A): the table of handlers at 0x802F7AF8, 0xCB's handler at
+// 0x8014DDA0. The Pokémon Fushigi no Dungeon games on WiiWare contain the same handlers, apart from the order of their
+// instructions and two notices to the game in 0x98 and 0x99 that change no track or channel. The model plays the
+// sequencer of SSD. SSD's envelopes, LFOs, key groups and choice of a voice follow the later build too, with the same
+// tables of times and keys and kRevolutionVoices voices. Their hardware side is the Wii's AX: a frequency from SSD's
+// table and a ratio of AX's rate in place of a timer, a level and the mix levels of a pan table in place of the DS's
+// volume and pan, and the sends to buses A and B (VoiceView, RevolutionFrequency and the functions after it). The
+// driver sends no commands. It plays each AX voice's position in its wave instead, and a voice of a one-shot wave ends
+// once AX passes the wave's last sample. AX takes a tick's settings in the frame after the tick. SSD's check of its
+// voices (0x8015104C) reads the state of each voice's AXVPB, and AX copies the DSP's end of a wave there one frame
+// later: SSD frees the voice in the tick after the frame in which the wave ends. The driver frees it in the same tick
+// (Tick).
+//
+// BuildOf (ntdlib/dse/build.h) finds a game's build.
 enum class Build
 {
     kLater,
@@ -228,7 +283,15 @@ enum class Build
     kMiddle,
     kLateMiddle,
     kOldest,
+    kRevolution,
 };
+
+// The build whose rules `build` follows in its sequencer, channels, envelopes and LFOs: the later build for the
+// revolution build, and `build` itself for the others. A converter takes the rules of the DS's builds from it.
+constexpr Build RulesOf(Build build)
+{
+    return build == Build::kRevolution ? Build::kLater : build;
+}
 
 class Driver
 {
@@ -239,6 +302,15 @@ public:
     static constexpr int kVoices = 16;
     static constexpr int kTickMicroseconds = 10'000;
     static constexpr int kSlowTickMicroseconds = 16'715;
+
+    // The tick of the revolution build. SSD's start-up (0x80145638) takes 3,003 us where byte 0x11 of the game's
+    // settings is 0, and kSlowTickMicroseconds otherwise. The callback that SSD gives AX (0x8014CAFC) wakes SSD's
+    // thread once an AX frame of 3 ms, and each wake runs one tick.
+    static constexpr int kRevolutionTickMicroseconds = 3'003;
+
+    // The voices of the revolution build: SSD's settings give it voices 0 to 63 by default (0x8014516C). A title may
+    // give it fewer (SetVoiceCount). VoiceCount gives a driver's voices.
+    static constexpr int kRevolutionVoices = 64;
 
     // The pool of sequences of the sound effects, as the driver's default settings give it (0x0206C1C0).
     static constexpr int kEffectSequences = 4;
@@ -269,6 +341,16 @@ public:
     // priority, frees the voice at the top of its range. That may be a held voice, and the game's code then takes it
     // for the note. The model takes it too, but keeps it held from then on.
     void HoldVoices(uint16_t voices);
+
+    // The revolution build: the level of bus A (0) or B (1), from 0 to 127, that a title's start of an aux effect on
+    // the bus gives SSD (0x8014C528). It scales the sends of the voices (0x80150B00). A bus without an effect has level
+    // 0.
+    void SetBusLevel(int bus, uint8_t level);
+
+    // The revolution build: SSD takes voices 0 to `count` - 1, from 1 to kRevolutionVoices, as a title's settings give
+    // them (rvl::snd::SsdVoiceCount). The Pokémon Fushigi no Dungeon titles give SSD 61. Call it before any sequence
+    // plays.
+    void SetVoiceCount(int count);
 
     // Starts `song` as a song: the driver loads it (0x0206D808), and resumes it from its start (0x0206D9BC). The driver
     // keeps a copy of the song's bytes. A song that plays already stops first.
@@ -308,6 +390,8 @@ public:
     // bit for each hardware channel that plays, as the ARM7's driver gives them in the shared work. Throws
     // std::runtime_error where the driver's code breaks its lists of notes: when a song releases the damper while it
     // holds a note that has ended. Throws a Hang when a track runs kCommandBudget commands in a tick.
+    // The revolution build sends no commands and ignores `channel_status`: AX first plays a frame of 3 ms with the
+    // voices' last settings, and a voice whose one-shot wave ended in the frame before ends (0x8015104C).
     ntr::snd::CommandList Tick(uint16_t channel_status);
 
     // Whether the song's sequence still plays.
@@ -336,6 +420,7 @@ public:
     ChannelView GetChannel(int channel) const;
     int TrackCount() const;
     bool TrackPlays(int track) const;
+    int VoiceCount() const; // kVoices, or SSD's voices for the revolution build (SetVoiceCount)
     VoiceView GetVoice(int voice) const;
 
 private:
@@ -350,6 +435,21 @@ private:
 // (0x02074194). The voice plays 0xFFB0FF / timer samples a second, or steps of the PSG and the noise.
 std::optional<int32_t> EnvelopeTicks(uint8_t multiplier, uint8_t index, int tick_microseconds);
 int32_t VoiceTimer(uint16_t pitch, uint8_t format);
+
+// The revolution build's arithmetic of a voice on AX, for a converter (0x80150B00, 0x80151828 and 0x801515DC):
+// - RevolutionFrequency: the frequency in Hz at `pitch`, in 256ths of a semitone (tables::kRevolutionFrequencies).
+// - RevolutionRatio: AX's ratio (16.16) of its 32,000 Hz for `frequency`, in single precision and truncated.
+// - RevolutionLevel: a voice's level out of 32,768, from the channel's volume, the note's volume with the volume LFO's,
+//   and the envelope's level. The product of the volumes over 127 × 127, out of 32,768, stops at 32,768. The level
+//   scales it by `level` / 127 and squares it.
+// - RevolutionSendLevel: the level of a send out of 32,768, from the channel's send level (0xCB) and the bus's level:
+//   their product over 127, squared, over 127 × 127.
+// - RevolutionMix: a level's mix levels by pan (tables::kRevolutionPanLevels), left and right.
+int32_t RevolutionFrequency(uint16_t pitch);
+uint32_t RevolutionRatio(int32_t frequency);
+uint16_t RevolutionLevel(uint16_t channel_volume, int32_t note_volume, uint8_t level);
+uint16_t RevolutionSendLevel(uint8_t send, uint16_t bus_level);
+std::array<uint16_t, 2> RevolutionMix(uint16_t level, uint8_t pan);
 
 // The levels, from 0 to 127, that an envelope of `values` gives a voice in each of its first `ticks` ticks, as the
 // driver steps it with a tick of `tick_microseconds` (0x02074E0C and 0x02074F54), for a converter. Every value applies,

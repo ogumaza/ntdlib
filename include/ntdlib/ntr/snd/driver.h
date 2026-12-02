@@ -31,11 +31,13 @@
 
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/held_notes.h"
+#include "ntdlib/ntr/sound.h"
 
 namespace ntdlib::ntr::snd
 {
 
-constexpr int kChannelCount = 16;
+// The console's channels (ntr::kChannels).
+constexpr int kChannelCount = static_cast<int>(kChannels);
 
 // The most channels of a driver that grows its channels (Driver::GrowChannels). The console has kChannelCount.
 constexpr int kMostChannels = 1024;

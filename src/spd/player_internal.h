@@ -18,6 +18,7 @@
 
 #include "xsflib/bytes.h"
 
+#include "ntdlib/ntr/sound.h"
 #include "ntdlib/spd/player.h"
 #include "ntdlib/spd/song.h"
 
@@ -31,13 +32,11 @@ constexpr uint32_t kArea = 0x0214A140;
 constexpr uint32_t kSlotTable = 0x14;
 constexpr std::size_t kHeaderChannelGroups = 0xE;
 constexpr std::size_t kHeaderReverb = 6;
-constexpr uint32_t kCaptureLeft = 0x83C00; // the capture buffers, from the sound area's start
-constexpr uint32_t kCaptureRight = 0x85C00;
 constexpr int kMaxMessages = 64;
 constexpr int kSetBSound = 64;
 
-// The sound unit's registers.
-constexpr uint32_t kChannelRegisters = 0x04000400;
+// The registers of the sound unit: the offsets of the registers of a channel (ntr::ChannelRegister), then the addresses
+// of the capture registers.
 constexpr uint32_t kCnt = 0x0;
 constexpr uint32_t kPanByte = 0x2;
 constexpr uint32_t kStartByte = 0x3;

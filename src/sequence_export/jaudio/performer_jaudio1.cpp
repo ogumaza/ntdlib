@@ -1338,7 +1338,9 @@ void Performer::UpdateTrack1(int t)
     // parent's by the track's calc type, with the track's pan power as the weight. By default a track keeps its values.
     // A track opened in a mode with bit 0 set takes nothing from its parent. Pikmin's library (SequenceSound::jac)
     // plays the volume as it is: Jam_UpdateTrack (0x80010e20 in the USA release's main.dol) and Jam_UpdateTrackAll
-    // (0x80010ae0) multiply the volume parameter (+0x14c) into the parent's volume and square nothing.
+    // (0x80010ae0) multiply the volume parameter (+0x14c) into the parent's volume and square nothing. A pitch ratio
+    // through the sound's handle (SequenceSound::child_pitches) multiplies the track's pitch, and the tracks below it
+    // take the product as their parent's.
     Track& tr = TrackAt(t);
     float volume = tr.move[0].value;
     if (SquaresVolume(tr))
@@ -1350,7 +1352,7 @@ void Performer::UpdateTrack1(int t)
     p.volume = volume * tr.ext_volume;
     p.pan = tr.move[3].value;
     p.fx_mix = tr.move[2].value;
-    p.bend = bend;
+    p.bend = bend + tr.handle_octaves;
     // A conductor gives each of its tracks an effect send through the sound's handle (PSAutoBgm::AutoBgm::startSeq,
     // 0x8033c058 in Pikmin 2's main.dol, through 0x800b44dc). The track's send takes it by the track's calc type, with
     // register 11 as the weight (JASTrack::updateTrack). Each of the cave music's tracks keeps the handle's send alone

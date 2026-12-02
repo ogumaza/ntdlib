@@ -24,6 +24,7 @@
 namespace
 {
 
+using ntdlib::ntr::ChannelRegister;
 using ntdlib::ntr::SoundOutput;
 using ntdlib::ntr::SoundUnit;
 using ntdlib::wave::ImaAdpcmState;
@@ -56,11 +57,6 @@ constexpr uint8_t kCaptureOneShot = 0x04;
 constexpr uint8_t kCapturePcm8 = 0x08;
 constexpr uint32_t kBufferAddress = 0x02002000;
 
-uint32_t ChannelAddress(int channel, uint32_t offset)
-{
-    return ntdlib::ntr::kSoundRegisters + static_cast<uint32_t>(channel) * 0x10 + offset;
-}
-
 // A unit with the master volume at 127, the bias at 0x200 and the output on.
 struct Unit
 {
@@ -77,10 +73,10 @@ struct Unit
     // Sets up and starts a channel: SAD, TMR, PNT and LEN first, then SOUNDxCNT with the busy bit.
     void Start(int channel, uint32_t control, uint32_t loop_words, uint32_t words, uint32_t timer = kOneSamplePeriod)
     {
-        unit.Write(ChannelAddress(channel, 0x4), 4, kWaveAddress);
-        unit.Write(ChannelAddress(channel, 0x8), 4, timer | loop_words << 16);
-        unit.Write(ChannelAddress(channel, 0xC), 4, words);
-        unit.Write(ChannelAddress(channel, 0x0), 4, control | kBusy);
+        unit.Write(ChannelRegister(channel, 0x4), 4, kWaveAddress);
+        unit.Write(ChannelRegister(channel, 0x8), 4, timer | loop_words << 16);
+        unit.Write(ChannelRegister(channel, 0xC), 4, words);
+        unit.Write(ChannelRegister(channel, 0x0), 4, control | kBusy);
     }
 
     std::vector<SoundOutput> Render(int samples)
@@ -107,7 +103,7 @@ struct Unit
                       uint32_t address = kBufferAddress)
     {
         const auto at = static_cast<uint32_t>(capture);
-        unit.Write(ChannelAddress(capture * 2 + 1, 0x8), 2, timer);
+        unit.Write(ChannelRegister(capture * 2 + 1, 0x8), 2, timer);
         unit.Write(kCaptureAddress + at * 8, 4, address);
         unit.Write(kCaptureLength + at * 8, 4, words);
         unit.Write(kCaptureControl + at, 1, control | kCaptureStart);
@@ -163,17 +159,34 @@ void TestRegisters()
 {
     Unit unit;
 
-    unit.unit.Write(ChannelAddress(0, 0), 4, 0xFFFFFFFF);
-    unit.unit.Write(ChannelAddress(0, 4), 4, 0xFFFFFFFF);
+    unit.unit.Write(ChannelRegister(0, 0), 4, 0xFFFFFFFF);
+    unit.unit.Write(ChannelRegister(0, 4), 4, 0xFFFFFFFF);
     unit.unit.Write(0x04000500, 4, 0xFFFFFFFF);
     unit.unit.Write(0x04000504, 4, 0xFFFFFFFF);
 
-    XSFLIB_CHECK(unit.unit.Read(ChannelAddress(0, 0), 4) == 0xFF7F837F);
-    XSFLIB_CHECK(unit.unit.Read(ChannelAddress(0, 2), 1) == 0x7F);
-    XSFLIB_CHECK(unit.unit.Read(ChannelAddress(0, 4), 4) == 0);
+    XSFLIB_CHECK(unit.unit.Read(ChannelRegister(0, 0), 4) == 0xFF7F837F);
+    XSFLIB_CHECK(unit.unit.Read(ChannelRegister(0, 2), 1) == 0x7F);
+    XSFLIB_CHECK(unit.unit.Read(ChannelRegister(0, 4), 4) == 0);
     XSFLIB_CHECK(unit.unit.Read(0x04000500, 4) == 0xBF7F);
     XSFLIB_CHECK(unit.unit.Read(0x04000504, 2) == 0x3FF);
     XSFLIB_CHECK(unit.unit.Busy(0));
+}
+
+void TestChannelRegisters()
+{
+    // GBATEK: the registers of channel n start at 0x04000400 + 0x10 * n, up to 0x040004F0 for channel 15. The registers
+    // of the grown channels start at kGrownChannelRegisters, kGrownChannelBytes apart.
+    static_assert(ChannelRegister(0, 0) == 0x04000400);
+    static_assert(ChannelRegister(3, 0x8) == 0x04000438);
+    static_assert(ChannelRegister(15, 0xC) == 0x040004FC);
+    static_assert(ChannelRegister(16, 0) == ntdlib::ntr::kGrownChannelRegisters);
+    static_assert(ChannelRegister(18, 0x4) == ntdlib::ntr::kGrownChannelRegisters + 2 * 0x20 + 0x4);
+    static_assert(!ntdlib::ntr::IsChannelRegister(0x040003FF));
+    static_assert(ntdlib::ntr::IsChannelRegister(0x04000400));
+    static_assert(ntdlib::ntr::IsChannelRegister(0x040004FF));
+    static_assert(!ntdlib::ntr::IsChannelRegister(0x04000500));
+    static_assert(ntdlib::ntr::ChannelOfRegister(0x0400043A) == 3);
+    static_assert(ntdlib::ntr::ChannelRegisterOffset(0x0400043A) == 0xA);
 }
 
 void TestControls()
@@ -185,11 +198,11 @@ void TestControls()
     // GBATEK's SOUNDxCNT: the volume in bits 0 to 6, the divider in 8 and 9, the hold flag in 15, the pan in 16 to 22,
     // the duty in 24 to 26, the repeat mode in 27 and 28 and the format in 29 and 30.
     Unit unit;
-    unit.unit.Write(ChannelAddress(3, 0), 4, 100 | (2u << 8) | (1u << 15) | (90u << 16) | (5u << 24) | kLoop | kPcm16);
-    unit.unit.Write(ChannelAddress(5, 0), 2, 0x7F | (3u << 8));
-    unit.unit.Write(ChannelAddress(5, 2), 1, 0);
-    unit.unit.Write(ChannelAddress(5, 3), 1, (kOneShot | kAdpcm) >> 24);
-    unit.unit.Write(ChannelAddress(6, 0), 4, 0xFFFFFFFF & ~kBusy);
+    unit.unit.Write(ChannelRegister(3, 0), 4, 100 | (2u << 8) | (1u << 15) | (90u << 16) | (5u << 24) | kLoop | kPcm16);
+    unit.unit.Write(ChannelRegister(5, 0), 2, 0x7F | (3u << 8));
+    unit.unit.Write(ChannelRegister(5, 2), 1, 0);
+    unit.unit.Write(ChannelRegister(5, 3), 1, (kOneShot | kAdpcm) >> 24);
+    unit.unit.Write(ChannelRegister(6, 0), 4, 0xFFFFFFFF & ~kBusy);
     unit.unit.Write(ntdlib::ntr::kGrownChannelRegisters + ntdlib::ntr::kGrownChannelTwin, 4, 8);
     unit.unit.Write(ntdlib::ntr::kGrownChannelRegisters, 4, 30 | (1u << 8) | (127u << 16) | kPsg);
 
@@ -215,6 +228,11 @@ void TestControls()
                  (ChannelControl{.volume = 30, .divider = 1, .pan = 127, .format = ChannelFormat::kPsg}));
     XSFLIB_CHECK(unit.unit.ControlOf(0) == ChannelControl{});
     static_assert(ntdlib::ntr::DecodeChannelControl(64u << 16).pan == 64);
+
+    // The top byte alone: the duty, the repeat mode and the format. The start bit is no setting.
+    constexpr auto kTop = static_cast<uint8_t>((kBusy | (5u << 24) | kOneShot | kAdpcm) >> 24);
+    static_assert(ntdlib::ntr::DecodeChannelControlTop(kTop) ==
+                  ChannelControl{.duty = 5, .repeat = ChannelRepeat::kOneShot, .format = ChannelFormat::kImaAdpcm});
 }
 
 void TestOneShot()
@@ -402,10 +420,10 @@ void TestMixer()
     // 0x4000 at volume 64, divided by 2, at pan 96: 4096, then 1024 left and 3072 right.
     unit.Start(3, 64 | (1u << 8) | (96u << 16) | kLoop | kPcm16, 0, 4);
     // -0x1000 at volume 127, divided by 16, at pan 127: -256, all of it right.
-    unit.unit.Write(ChannelAddress(5, 0x4), 4, kWaveAddress + 0x100);
-    unit.unit.Write(ChannelAddress(5, 0x8), 4, kOneSamplePeriod);
-    unit.unit.Write(ChannelAddress(5, 0xC), 4, 4);
-    unit.unit.Write(ChannelAddress(5, 0x0), 4, 127 | (3u << 8) | (127u << 16) | kLoop | kPcm16 | kBusy);
+    unit.unit.Write(ChannelRegister(5, 0x4), 4, kWaveAddress + 0x100);
+    unit.unit.Write(ChannelRegister(5, 0x8), 4, kOneSamplePeriod);
+    unit.unit.Write(ChannelRegister(5, 0xC), 4, 4);
+    unit.unit.Write(ChannelRegister(5, 0x0), 4, 127 | (3u << 8) | (127u << 16) | kLoop | kPcm16 | kBusy);
 
     std::vector<SoundOutput> out = unit.Render(4);
 
@@ -441,10 +459,10 @@ void TestMutesAndMeters()
     }
     unit.unit.Write(0x04000500, 4, 0x8000 | 100);
     unit.Start(3, 64 | (1u << 8) | (96u << 16) | kLoop | kPcm16, 0, 4);
-    unit.unit.Write(ChannelAddress(5, 0x4), 4, kWaveAddress + 0x100);
-    unit.unit.Write(ChannelAddress(5, 0x8), 4, kOneSamplePeriod);
-    unit.unit.Write(ChannelAddress(5, 0xC), 4, 4);
-    unit.unit.Write(ChannelAddress(5, 0x0), 4, 127 | (3u << 8) | (127u << 16) | kLoop | kPcm16 | kBusy);
+    unit.unit.Write(ChannelRegister(5, 0x4), 4, kWaveAddress + 0x100);
+    unit.unit.Write(ChannelRegister(5, 0x8), 4, kOneSamplePeriod);
+    unit.unit.Write(ChannelRegister(5, 0xC), 4, 4);
+    unit.unit.Write(ChannelRegister(5, 0x0), 4, 127 | (3u << 8) | (127u << 16) | kLoop | kPcm16 | kBusy);
 
     // The meters change nothing in the output: 262,144 * 100 / 2^15 = 800, 786,432 * 100 / 2^15 = 2,400, and
     // 65,536 * 100 / 2^15 = 200.
@@ -531,10 +549,10 @@ void TestStop()
     XSFLIB_CHECK(out[3] == (SoundOutput{Left(0x4000), kBias}));
 
     // A write of the busy bit to a busy channel doesn't start it again. A write that clears it stops the channel.
-    unit.unit.Write(ChannelAddress(7, 3), 1, unit.unit.Read(ChannelAddress(7, 3), 1) | 0x80);
+    unit.unit.Write(ChannelRegister(7, 3), 1, unit.unit.Read(ChannelRegister(7, 3), 1) | 0x80);
     out = unit.Render(1);
     XSFLIB_CHECK(out[0] == (SoundOutput{Left(0x4000), kBias}));
-    unit.unit.Write(ChannelAddress(7, 0), 4, 127 | kLoop | kPcm16);
+    unit.unit.Write(ChannelRegister(7, 0), 4, 127 | kLoop | kPcm16);
     out = unit.Render(1);
     XSFLIB_CHECK(!unit.unit.Busy(7));
     XSFLIB_CHECK(out[0] == (SoundOutput{kBias, kBias}));
@@ -671,10 +689,10 @@ void TestReverb()
     const auto setup = [&](Unit& unit)
     {
         unit.Start(0, 127 | kOneShot | kPcm16, 0, 4);
-        unit.unit.Write(ChannelAddress(1, 0x4), 4, kBufferAddress);
-        unit.unit.Write(ChannelAddress(1, 0x8), 4, kOneSamplePeriod);
-        unit.unit.Write(ChannelAddress(1, 0xC), 4, 16);
-        unit.unit.Write(ChannelAddress(1, 0x0), 4, 30 | kLoop | kPcm16 | kBusy);
+        unit.unit.Write(ChannelRegister(1, 0x4), 4, kBufferAddress);
+        unit.unit.Write(ChannelRegister(1, 0x8), 4, kOneSamplePeriod);
+        unit.unit.Write(ChannelRegister(1, 0xC), 4, 16);
+        unit.unit.Write(ChannelRegister(1, 0x0), 4, 30 | kLoop | kPcm16 | kBusy);
         unit.StartCapture(0, 0, 16);
     };
     Unit unit(Pcm16(impulse));
@@ -814,7 +832,7 @@ void TestEnhancedGains()
     XSFLIB_CHECK(std::abs(out[2 * 400 + 1] - 0.625f) < 1e-6f);
 
     // Channel 0 at volume 63: its gain falls from 0.25 to 0.25 * 63 / 128 over 250 samples.
-    unit.unit.Write(ChannelAddress(0, 0x0), 1, 63);
+    unit.unit.Write(ChannelRegister(0, 0x0), 1, 63);
     out = unit.RenderEnhanced(2);
     const float from = 0.625f;
     const float to = 0.375f + 0.25f * 63.0f / 128.0f;
@@ -850,7 +868,7 @@ void TestEnhancedStop()
         unit.Start(0, control, 0, 4);
         std::vector<float> out = unit.RenderEnhanced(2);
         XSFLIB_CHECK(std::abs(out[2 * 400] - 0.5f) < 1e-6f);
-        unit.unit.Write(ChannelAddress(0, 0x0), 4, control);
+        unit.unit.Write(ChannelRegister(0, 0x0), 4, control);
         XSFLIB_CHECK(!unit.unit.Busy(0));
         out = unit.RenderEnhanced(3);
         for (std::size_t m = 300; m < out.size() / 2; m++)
@@ -879,7 +897,7 @@ void TestEnhancedRunWithoutOutput()
 
     for (Unit* unit : {&heard, &caught_up})
     {
-        unit->unit.Write(ChannelAddress(8, 0x0), 4, kControl);
+        unit->unit.Write(ChannelRegister(8, 0x0), 4, kControl);
         const std::vector<float> out = unit->RenderEnhanced(2);
         for (std::size_t m = 100; m < out.size() / 2; m++)
         {
@@ -910,7 +928,7 @@ void TestEnhancedHeldLevelWithoutOutput()
     XSFLIB_CHECK(heard.RenderEnhanced(2) == caught_up.RenderEnhanced(2));
     for (Unit* each : {&heard, &caught_up})
     {
-        each->unit.Write(ChannelAddress(8, 0x0), 4, kControl);
+        each->unit.Write(ChannelRegister(8, 0x0), 4, kControl);
     }
     XSFLIB_CHECK(heard.RenderEnhanced(2) == caught_up.RenderEnhanced(2));
 }
@@ -954,6 +972,7 @@ int main()
 {
     TestAdpcmStep();
     TestRegisters();
+    TestChannelRegisters();
     TestControls();
     TestOneShot();
     TestStartedPlace();

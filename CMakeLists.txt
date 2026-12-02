@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 8.0.0 LANGUAGES C CXX)
+project(ntdlib VERSION 9.0.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -34,7 +34,7 @@ if (NOT TARGET xsflib::common)
         set(XSFLIB_INSTALL ${NTDLIB_INSTALL})
         add_subdirectory(externals/xsflib)
     else()
-        find_package(xsflib 1.13 REQUIRED)
+        find_package(xsflib 1.14 REQUIRED)
     endif()
 endif()
 if (NTDLIB_DISC AND NOT TARGET xsflib::lzma)
@@ -292,14 +292,16 @@ target_link_libraries(ntdlib_sdat_cut PUBLIC ntdlib::sdat ntdlib::commands PRIVA
 xsflib_add_project_test(ntdlib sdat_cut ntdlib::sdat_cut)
 
 # The readers and writers of the files of Procyon Studio's sound driver for the DS, Digital Sound Elements (DSE): songs,
-# wave banks and banks of sound effects. A model of the driver's part on the ARM9 plays songs. The build of the driver
+# wave banks and banks of sound effects, and the readers of their big-endian form on the Wii. The finder of the files
+# reads a DS image's file system or a disc's or a title's files (ntdlib::disc). A model of the driver's part on the ARM9
+# plays songs. The build of the driver
 # in a game's code tells which model plays them, and the game's settings the length of its tick and the level at which
 # it starts a song.
 xsflib_add_project_library(ntdlib dse src/dse/build.cpp src/dse/formats.cpp src/dse/driver.cpp
                            src/dse/driver_sequences.cpp src/dse/driver_events.cpp src/dse/driver_voices.cpp
-                           src/dse/driver_lfos.cpp src/dse/files.cpp src/dse/game_starts.cpp src/dse/gfsa.cpp
-                           src/dse/oldest.cpp src/dse/sets.cpp src/dse/ticks.cpp)
-target_link_libraries(ntdlib_dse PUBLIC xsflib::common ntdlib::ntr ntdlib::ntr_snd PRIVATE ntdlib::disc)
+                           src/dse/driver_lfos.cpp src/dse/at7.cpp src/dse/files.cpp src/dse/game_starts.cpp
+                           src/dse/gfsa.cpp src/dse/oldest.cpp src/dse/sets.cpp src/dse/ticks.cpp)
+target_link_libraries(ntdlib_dse PUBLIC xsflib::common ntdlib::disc ntdlib::ntr ntdlib::ntr_snd)
 # The sequences and the handlers of their commands build as one translation unit, and so do the voices and their LFOs.
 set_target_properties(ntdlib_dse PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
 set_source_files_properties(src/dse/driver_sequences.cpp src/dse/driver_events.cpp PROPERTIES UNITY_GROUP dse_sequences)
@@ -568,6 +570,7 @@ if (NTDLIB_SEQUENCE_EXPORT)
     target_link_libraries(ntdlib_sequence_export_jaudio PUBLIC ntdlib::sequence_export ntdlib::disc ntdlib::jaudio)
     xsflib_add_project_library(ntdlib sequence_export_dse
         src/sequence_export/dse/convert.cpp
+        src/sequence_export/dse/game_input.cpp
         src/sequence_export/dse/instruments.cpp
         src/sequence_export/dse/performance.cpp
         src/sequence_export/dse/performance_recording.cpp
@@ -635,6 +638,7 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_dse_files ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_tuning ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_pans ntdlib::sequence_export_dse)
+    xsflib_add_project_test(ntdlib sequence_export_dse_revolution ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_linear_levels ntdlib::sequence_export_steps)
     xsflib_add_project_test(ntdlib sequence_export_dse_editor ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_universomo ntdlib::sequence_export_universomo)
@@ -686,6 +690,9 @@ xsflib_add_project_test(ntdlib ppc_idle ntdlib::ppc)
 
 # The encoder and the decoder of the relative branches, b and bl (ntdlib/ppc/branch.h).
 xsflib_add_project_test(ntdlib ppc_branch ntdlib::common)
+
+# The signatures of PowerPC code that leave out what the linker fills in (ntdlib/ppc/signatures.h).
+xsflib_add_project_test(ntdlib ppc_signatures ntdlib::common)
 
 # The decoder of an address that a lis and an ori or addi load (ntdlib/ppc/load_address.h).
 xsflib_add_project_test(ntdlib ppc_load_address ntdlib::common)
@@ -827,6 +834,11 @@ xsflib_add_project_test(ntdlib sar_archive_model ntdlib::sar_layout)
 xsflib_add_project_test(ntdlib sar_bank_edit ntdlib::sar_layout)
 xsflib_add_project_test(ntdlib sar_bank_file ntdlib::sar_layout)
 xsflib_add_project_test(ntdlib sar_byte_order ntdlib::sar_layout)
+# The copy in a byte order that sar_byte_order and the dse module share (src/common/byte_order_copy.h).
+xsflib_add_project_test(ntdlib byte_order_copy xsflib::common)
+if (NTDLIB_TESTS)
+    target_include_directories(ntdlib_byte_order_copy_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+endif()
 xsflib_add_project_test(ntdlib sar_groups ntdlib::sar_layout)
 xsflib_add_project_test(ntdlib sar_info_block ntdlib::sar_layout)
 xsflib_add_project_test(ntdlib sar_layout ntdlib::sar_layout)

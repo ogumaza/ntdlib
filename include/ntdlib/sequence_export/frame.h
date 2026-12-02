@@ -300,6 +300,10 @@ std::vector<Sequence> MatchingSequences(std::vector<Sequence> sequences, const s
 // the names are indented.
 void ListSequences(const std::string& name, const std::vector<Sequence>& selected, bool several);
 
+// Prints, for --list, the label of one of an input's output folders and the names of `selected` in it, indented under
+// the label. With `several` inputs, the lines are indented one step more, under the input's name.
+void ListFolder(const std::string& label, const std::vector<Sequence>& selected, bool several);
+
 // Thrown by a conversion for a sequence that the input alone can't convert, such as a sound that plays the instruments
 // of whichever scene the game has loaded. ConvertAll lists the sequence as not converted, and it doesn't count as a
 // failure.
@@ -440,6 +444,15 @@ std::filesystem::path FolderPath(std::filesystem::path input);
 // `used_folders` maps output folders to the inputs written there.
 void CheckOutputFolder(const std::filesystem::path& out_dir,
                        const std::vector<std::pair<std::filesystem::path, std::string>>& used_folders);
+
+// The name of a new output folder in an input's output folder: `base`, or `base` with "_2", "_3" and so on where
+// `folders` contains it already, without regard to case. Adds the name to `folders`.
+std::string UniqueFolder(const std::string& base, std::set<std::string>& folders);
+
+// Makes the output folder `folder` in `out_dir` for the `count` sequences of the input that `label` names, and reports
+// it unless `quiet`. Returns the folder's path.
+std::filesystem::path MakeOutputFolder(const std::filesystem::path& out_dir, const std::string& folder,
+                                       const std::string& label, std::size_t count, bool quiet);
 
 // Converts or lists the selected sequences in `path`. Returns 1 on any failure, otherwise 0. If `several` is set, the
 // listings start with the input's name. `used_folders` maps output directories to inputs already processed. Throws for

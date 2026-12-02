@@ -471,22 +471,11 @@ void TestConvert()
     Check(sf2.find("Converted by xyz2midi from sound effect fx_001.") != std::string::npos, "the SoundFont's comment");
 }
 
-// A note that another note cuts rings on in its release where another note sounds on its part. Key 60 of program 0
-// sounds from tick 0 to 96. Keys 64, 65 and 67 of program 1 start at ticks 0, 6 and 12, on the split whose wave loops.
-// Key group 1 allows a channel two voices: key 67 takes the voice of key 64 or key 65. Their release of 8 ticks
-// counts. A release of no ticks doesn't.
+// A note that another note cuts rings on in its release where another note sounds on its part (CutTrack). The release
+// of 8 ticks of keys 64 and 65 counts. A release of no ticks doesn't.
 void TestCuts()
 {
-    const Bytes track = files::Join({{1, 0, 0, 0},
-                                     {0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x00, 0xE0, 0x7F, 0xE8, 0x40},
-                                     files::Note(0x60, 0, 1, 0x60, 1),
-                                     {0xAC, 0x01},
-                                     files::Note(0x60, 4, 0, 0x30, 1),
-                                     {0x92, 0x06},
-                                     files::Note(0x60, 5, 0),
-                                     {0x92, 0x06},
-                                     files::Note(0x60, 7, 0, 0x0C, 1),
-                                     {0x92, 0x60, 0x98}});
+    const Bytes track = CutTrack();
     TestFiles test;
     const Conversion c = ConvertEffect(test, track);
     CheckFiles(c, "the cut");

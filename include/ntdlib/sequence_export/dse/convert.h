@@ -69,12 +69,13 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
 std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys);
 
 // The zone's level against full level, in amplitude: the square of its volume, and the gain of its pan against the
-// centre's (linear_pan.h). A zone off the centre plays above full level.
+// centre's (PanGainOf). On the DS, a zone off the centre plays above full level.
 double ZoneLevel(const PresetZone& zone);
 
 // The most in dB that a zone of the SoundFont can play above its level: the cut that its attenuation contains before it
-// reaches 0. Every zone takes the cut of a zone at full volume panned fully to one side (PanCut). For a mixer that
-// pans linearly (PerformOptions::linear_pans), the zone's level is the square of its volume, and it takes no cut.
+// reaches 0. Every zone takes the cut of a zone at full volume at the loudest pan of its build (PanCutOf): on the DS
+// panned fully to one side. For a mixer that pans linearly (PerformOptions::linear_pans), the zone's level is the
+// square of its volume, and it takes no cut.
 double ZoneHeadroomDb(const PresetZone& zone, bool linear_pans);
 
 // The sequence's SFZ files: one for each MIDI track, with the presets that it plays, and the WAV files of the samples,

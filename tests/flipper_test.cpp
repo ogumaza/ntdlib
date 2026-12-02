@@ -2,7 +2,8 @@
 
 // Tests flipper's parts that run without a game. FileDisc on made-up files: the header's fields for the file system
 // table, the table's entries, the files' data and the zeros in the rest of the last file's last 32-byte block, with the
-// GameCube's offsets in bytes and the Wii's offsets in units of 4 bytes. The register file, the processor interface,
+// GameCube's offsets in bytes and the Wii's offsets in units of 4 bytes. FileArchive: a U8 archive's header, table and
+// files. The register file, the processor interface,
 // and the audio interface's sample counter at each console's rates. MachineBase with a machine that runs no code: main
 // memory's pages, the report of unknown registers, the DMA rate that the audio interface passes on, and the blocks of
 // the hardware page that both consoles share. The boot: low memory, the file system table, the OS globals, the CPU's
@@ -107,6 +108,70 @@ void CheckDisc(uint32_t unit)
     Check(ReadDisc(disc, last, 32) == block, name + ": the last file's block reads, with zeros past the file's end");
     Check(ReadDisc(disc, last, 33).empty(), name + ": a read past the last file's block fails");
     Check(ReadDisc(disc, 0x100000, 16).empty(), name + ": a read past the end fails");
+}
+
+// Builds a U8 archive of three files, two of them in nested folders, and checks its header, its table and the files'
+// data (WiiBrew's "U8 archive").
+void CheckArchive()
+{
+    const std::vector<uint8_t> kData(1000, 0x5a);
+    const std::vector<uint8_t> kPack = {1, 2, 3, 4, 5, 6, 7};
+    const std::vector<uint8_t> kTop = {9};
+    const ntdlib::flipper::FileArchive archive(
+        {{"content/data.bin", kData}, {"content/sub/pack.bin", kPack}, {"top.bin", kTop}});
+
+    // The header: the magic, the table right after the header, the table's size and the first file's offset.
+    std::vector<uint8_t> header(0x20);
+    Check(archive.Read(0, header.data(), header.size()), "archive: the header reads");
+    const uint32_t table_size = xsflib::LoadBe32(&header[8]);
+    const uint32_t data_offset = xsflib::LoadBe32(&header[12]);
+    Check(xsflib::LoadBe32(&header[0]) == 0x55aa382d && xsflib::LoadBe32(&header[4]) == 0x20,
+          "archive: the magic and the table's offset");
+    Check(data_offset == ((0x20 + table_size + 0x1f) & ~0x1fu), "archive: the data follow the table");
+
+    // Root, top.bin, content, data.bin, sub and pack.bin: six entries, then their names. A folder lists its files
+    // before its folders. A folder gives its parent and the index after its last entry. A file gives its offset in
+    // bytes and its size.
+    std::vector<uint8_t> table(table_size);
+    Check(archive.Read(0x20, table.data(), table.size()) && table_size == 6 * 12 + 39, "archive: the table reads");
+    if (table.size() < 6 * 12)
+    {
+        return;
+    }
+
+    const auto word = [&table](int entry, int at)
+    {
+        return xsflib::LoadBe32(&table[entry * 12 + at]);
+    };
+
+    Check(table[0] == 1 && word(0, 8) == 6, "archive: the root holds every entry");
+    Check(table[24] == 1 && word(2, 4) == 0 && word(2, 8) == 6, "archive: content holds the entries after it");
+    Check(table[48] == 1 && word(4, 4) == 2 && word(4, 8) == 6, "archive: sub's parent is content");
+    for (const auto& [index, data] : {std::pair<int, const std::vector<uint8_t>*>{1, &kTop}, {3, &kData}, {5, &kPack}})
+    {
+        const uint32_t offset = word(index, 4);
+        std::vector<uint8_t> read(word(index, 8));
+        Check(table[index * 12] == 0 && offset % 32 == 0 && offset >= data_offset,
+              "archive: file " + std::to_string(index) + " starts on a 32-byte boundary");
+        Check(archive.Read(offset, read.data(), read.size()) && read == *data,
+              "archive: file " + std::to_string(index) + "'s data");
+    }
+
+    const std::string kNames = std::string("\0top.bin\0content\0data.bin\0sub\0pack.bin\0", 39);
+    Check(std::equal(kNames.begin(), kNames.end(), table.begin() + 6 * 12), "archive: the names");
+
+    // The archive ends with the last file's last 32-byte block: top.bin, the last of the files given.
+    uint8_t byte = 0;
+    Check(archive.Size() == word(1, 4) + 32 && archive.Read(archive.Size() - 1, &byte, 1) && byte == 0 &&
+              !archive.Read(archive.Size(), &byte, 1),
+          "archive: the size, and a read past it fails");
+
+    // An archive made of FILE chunks takes the last chunk of each path.
+    const auto from_chunks = ntdlib::flipper::ArchiveFromFiles({{"a.bin", {1, 2}}, {"a.bin", {3}}, {"b.bin", {4}}});
+    std::vector<uint8_t> chunk_table(3 * 12);
+    from_chunks->Read(0x20, chunk_table.data(), chunk_table.size());
+    Check(xsflib::LoadBe32(&chunk_table[8]) == 3 && xsflib::LoadBe32(&chunk_table[12 + 8]) == 1,
+          "archive: two files, the later a.bin replacing the earlier");
 }
 
 // The register file stores big-endian values, and drops the bytes past its end.
@@ -514,6 +579,7 @@ int main()
 {
     CheckDisc(1);
     CheckDisc(4);
+    CheckArchive();
     CheckRegisterFile();
     CheckProcessorInterface();
     CheckAudioInterface("GameCube", ntdlib::flipper::kGameCubeAudioInterface, 15174.0, 486e6 * 2248.0 / 108e6);

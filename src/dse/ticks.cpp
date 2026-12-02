@@ -16,6 +16,7 @@ namespace
 
 constexpr int kTick = Driver::kTickMicroseconds;
 constexpr int kSlowTick = Driver::kSlowTickMicroseconds;
+constexpr int kRevolutionTick = Driver::kRevolutionTickMicroseconds;
 
 // A row: the game's code (three letters), the start of the paths that it covers (empty for every path), and the tick.
 struct Row
@@ -76,6 +77,15 @@ constexpr Row kRows[] = {
     // Luminous Arc, the oldest build: the sound's start (0x02095524) gives DSE's start-up (0x020BF3E8) the settings
     // with byte 0x0C = 4. The start-up sets up an alarm of 10 ms.
     {"ANI", "", kTick},
+    // The revolution build on the Wii's titles. SSD's start-up (0x80145638 in Line Attack Heroes' main program) reads
+    // byte 0x11 of the game's settings. Line Attack Heroes' sound start (0x801383F0) sets it to 0 at 0x8013852C. The
+    // three Pokémon Fushigi no Dungeon games' sound start (0x80052218 in Ikuzo! Arashi's main program) fills in the
+    // settings with SSD's defaults (0x80316C98), whose byte 0x11 is 0, and starts SSD (0x8005226C) without a change to
+    // it. Mezase! Hikari and Susume! Honō contain the same calls (at 0x8005226C and 0x80052268).
+    {"WC8", "", kRevolutionTick},
+    {"WPA", "", kRevolutionTick},
+    {"WPH", "", kRevolutionTick},
+    {"WPF", "", kRevolutionTick},
 };
 
 } // namespace

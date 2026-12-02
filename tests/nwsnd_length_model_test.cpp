@@ -7,14 +7,19 @@
 // sequence back, and a console's Sounded replaces the test of the output. Last, the overload of MeasureSequence that
 // takes a start and the rules gives the timings of the overload that takes a sound, a pass longer than the limit plays
 // twice under the long limit, and a console's Tracks leaves tracks out of the wait for the other tracks' loops. The
-// timing's first sample that isn't 0 comes from the console's output, and a loop's timing has its pass.
+// timing's first sample that isn't 0 comes from the console's output, and a loop's timing has its pass. On the
+// Switch, a note sent to a delay ends with its last echo louder than the silence, and the effects ring for a second
+// and the longest delay of a bus.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xsflib/rip/length.h"
@@ -23,10 +28,13 @@
 
 #include "ntdlib/cafe/snd/length_model.h"
 #include "ntdlib/nwsnd/length_model.h"
+#include "ntdlib/nx/atk/effect.h"
+#include "ntdlib/nx/atk/engine.h"
 #include "ntdlib/nx/atk/length_model.h"
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/testing/length_cases.h"
 #include "ntdlib/testing/sar_files.h"
+#include "nwsnd_engine_files.h"
 
 namespace
 {
@@ -419,6 +427,221 @@ void TestTracks()
                 other_loop.min_ms, other_loop.max_ms, other_loop.fade_ms);
 }
 
+// A note of 250 ms sent to aux bus A at full level and to the main bus at `main_send`: key 60 for 24 ticks of 48, at
+// 120 beats a minute, on a wave of a second of samples of -4,096. The delay rounds negative samples down, away from
+// 0.
+std::vector<uint8_t> DelayedNoteArchive(uint8_t main_send)
+{
+    const std::vector<uint8_t> kNote = {0xB0, 48, 0xE1, 120, 0x00, 0xDB, main_send, 0xD9, 127, 60, 127, 24, 0xFF};
+
+    return nwsnd_engine_files::ProgramArchive(false, kNote,
+                                              {nwsnd_engine_files::ConstantPcmWave(false, 48000, -0x1000)});
+}
+
+// A delay of `delay` nanoseconds with feedback gain `feedback`: its input at full gain, no dry gain, no low-pass filter
+// and no spread between its channels. Each echo is then the last one, `delay` later and scaled by the feedback.
+std::unique_ptr<ntdlib::nx::atk::EffectDelay> EchoingDelay(int64_t delay, float feedback)
+{
+    auto effect = std::make_unique<ntdlib::nx::atk::EffectDelay>();
+    effect->SetDelayTimeMax(2'000'000'000);
+    effect->SetDelayTime(delay);
+    effect->SetInGain(1.0f);
+    effect->SetDryGain(0.0f);
+    effect->SetFeedbackGain(feedback);
+    effect->SetLowPassAmount(0.0f);
+    effect->SetChannelSpread(0.0f);
+
+    return effect;
+}
+
+// The largest magnitude of each frame of the note of DelayedNoteArchive sent only to aux bus A, without an effect,
+// until 100 frames after the engine stops. Through aux bus A without an effect, the note reaches the output as it does
+// through the main bus.
+std::vector<int> DryPeaks()
+{
+    const ntdlib::sar::SoundArchive archive = LoadArchive(DelayedNoteArchive(0), false);
+    ntdlib::nx::atk::ArchiveModel model(archive);
+    model.engine->StartSequence(0);
+    std::vector<int> peaks;
+    int quiet = 0;
+    while (quiet < 100 && peaks.size() < 2000)
+    {
+        model.engine->RunFrame();
+        int peak = 0;
+        for (const int16_t sample : model.renderer.DeviceOutput())
+        {
+            peak = std::max(peak, std::abs(static_cast<int>(sample)));
+        }
+
+        peaks.push_back(peak);
+        quiet = model.engine->IsBusy() ? 0 : quiet + 1;
+    }
+
+    return peaks;
+}
+
+// The length that the delay's echoes give a note whose frames peak at `peaks` without it: the end of the last frame
+// louder than the silence (xsflib::rip::kSilenceLevel). Echo k comes k delays late. The first is the note at full
+// gain, and each later one is the one before it scaled by the feedback. The renderer scales the feedback gain by
+// 16,056 / 16,384 (InitializeDelayEffect). The note's wave holds one value, and echoes that overlap add up.
+long long EchoedLengthMs(const std::vector<int>& peaks, int64_t delay, float feedback)
+{
+    const double kFrameNanoseconds = 5'000'000.0;
+    const double gain = static_cast<double>(feedback) * 16056.0 / 16384.0;
+    const auto delay_frames = static_cast<std::size_t>(static_cast<double>(delay) / kFrameNanoseconds);
+    std::size_t end = 0;
+    for (std::size_t frame = 0; frame < 100 * peaks.size(); ++frame)
+    {
+        double level = 0.0;
+        double scale = 1.0;
+        for (std::size_t late = delay_frames; late <= frame; late += delay_frames)
+        {
+            if (frame - late < peaks.size())
+            {
+                level += static_cast<double>(peaks[frame - late]) * scale;
+            }
+
+            scale *= gain;
+        }
+        if (level > xsflib::rip::kSilenceLevel)
+        {
+            end = frame + 1;
+        }
+    }
+
+    return static_cast<long long>(end) * 5;
+}
+
+// A note sent to a delay with feedback on aux bus A ends where its last echo louder than the silence ends, within a
+// frame, with no fade. So does the note sent to the main bus too. The delay rounds its products down, and its output
+// stays at -1 once the echoes have died away: 20 s after the end, a frame still holds a sample that isn't 0, and none
+// is louder than the silence. The effects ring for a second and the delay after the last frame in which a channel
+// played or the output had sound. The note sent only to the delay is silent until its first echo, and the analysis
+// still waits for it. A delay of 1.5 s leaves gaps of more than a second between its echoes, and the analysis waits
+// for each. A restore of the engine brings back the frames since the output's last sound.
+void TestSwitchDelay()
+{
+    using ntdlib::nx::atk::LengthConsole;
+    const std::vector<int> peaks = DryPeaks();
+    constexpr float kFeedback = 0.4f;
+    for (const uint8_t main_send : {uint8_t{0}, uint8_t{127}})
+    {
+        const ntdlib::sar::SoundArchive archive = LoadArchive(DelayedNoteArchive(main_send), false);
+        for (const int64_t delay : {int64_t{100'000'000}, int64_t{500'000'000}, int64_t{1'500'000'000}})
+        {
+            const auto make_model = [&archive, delay]
+            {
+                auto model = std::make_unique<ntdlib::nx::atk::ArchiveModel>(archive);
+                model->engine->AppendEffect(0, EchoingDelay(delay, kFeedback));
+                return model;
+            };
+            const auto measure = [&make_model]
+            {
+                return ntdlib::nwsnd::MeasureSequence<LengthConsole>(make_model, 0);
+            };
+            const long long expected = EchoedLengthMs(peaks, delay, kFeedback);
+            const std::string name = "a note sent to a delay of " + std::to_string(delay / 1'000'000) + " ms" +
+                                     (main_send == 0 ? " alone" : " and to the main bus");
+            const std::optional<xsflib::rip::Timing> timing = xsflib::rip::TryMeasure(measure);
+            CheckTiming(
+                name + " ends with its last echo louder than the silence, at " + std::to_string(expected) + " ms",
+                timing, expected - 5, expected + 5, 0);
+            Check(expected > 5 * (delay / 1'000'000), name + " gives more than five echoes");
+        }
+    }
+
+    const ntdlib::sar::SoundArchive archive = LoadArchive(DelayedNoteArchive(127), false);
+    const auto model = std::make_unique<ntdlib::nx::atk::ArchiveModel>(archive);
+    model->engine->AppendEffect(0, EchoingDelay(500'000'000, kFeedback));
+    model->engine->StartSequence(0);
+    std::optional<ntdlib::nx::atk::ArchiveModel::Snapshot> ringing;
+    bool audible = false;
+    bool not_zero = false;
+    for (int frame = 0; frame < 6000; ++frame)
+    {
+        model->engine->RunFrame();
+        const std::span<const int16_t> output = model->renderer.DeviceOutput();
+        if (frame == 500)
+        {
+            ringing = model->Save();
+        }
+        if (frame >= 5800)
+        {
+            audible = audible || xsflib::rip::Audible(output);
+            not_zero = not_zero || std::ranges::any_of(output, [](int16_t sample) { return sample != 0; });
+        }
+    }
+
+    Check(not_zero && !audible,
+          "20 s after the last echo, the delay's output isn't 0 and isn't louder than the silence");
+    Check(!model->engine->EffectsRinging(), "the delay has stopped ringing 20 s after the last echo");
+    model->Restore(*ringing);
+    Check(model->engine->EffectsRinging(), "a restore of a snapshot taken during the echoes rings again");
+}
+
+// A light limiter whose look-ahead lasts `look_ahead` nanoseconds, its longest too.
+std::unique_ptr<ntdlib::nx::atk::EffectLightLimiter> LookingAheadLimiter(int64_t look_ahead)
+{
+    auto effect = std::make_unique<ntdlib::nx::atk::EffectLightLimiter>();
+    effect->SetLookAheadTimeMax(look_ahead);
+    effect->SetLookAheadTime(look_ahead);
+
+    return effect;
+}
+
+// The frames for which `effects`, each on its aux bus, ring after the last frame in which the output had sound or a
+// channel played (Engine::EffectsRinging), for the note of DelayedNoteArchive sent to the main bus too. 0 when they
+// still ring at the end of the run.
+std::size_t RingWaitFrames(std::vector<std::pair<int, std::unique_ptr<ntdlib::nx::atk::EffectBase>>> effects)
+{
+    const ntdlib::sar::SoundArchive archive = LoadArchive(DelayedNoteArchive(127), false);
+    ntdlib::nx::atk::ArchiveModel model(archive);
+    for (auto& [bus, effect] : effects)
+    {
+        model.engine->AppendEffect(bus, std::move(effect));
+    }
+    model.engine->StartSequence(0);
+    std::size_t last_sound = 0;
+    std::optional<std::size_t> stopped;
+    for (std::size_t frame = 0; frame < 4000; ++frame)
+    {
+        model.engine->RunFrame();
+        if (xsflib::rip::Audible(model.renderer.DeviceOutput()) || model.engine->Channels().ActiveCount() > 0)
+        {
+            last_sound = frame;
+            stopped.reset();
+        }
+        else if (!stopped && !model.engine->EffectsRinging())
+        {
+            stopped = frame;
+        }
+    }
+
+    return stopped ? *stopped - last_sound : 0;
+}
+
+// After the last sound, the effects ring for a second (200 frames of 5 ms) and the longest delay of a bus in whole
+// frames. A bus delays its samples by the sum of its effects' delays: a light limiter's look-ahead of 50 ms counts 10
+// frames, and with a delay of 100 ms before it on the same bus, 30. Of a delay of 400 ms on bus A and one of 100 ms on
+// bus B, the longer counts: 80 frames.
+void TestRingWaits()
+{
+    using Effects = std::vector<std::pair<int, std::unique_ptr<ntdlib::nx::atk::EffectBase>>>;
+    Effects limiter;
+    limiter.emplace_back(0, LookingAheadLimiter(50'000'000));
+    Check(RingWaitFrames(std::move(limiter)) == 200 + 10, "a light limiter's look-ahead counts in the ring's wait");
+
+    Effects one_bus;
+    one_bus.emplace_back(0, EchoingDelay(100'000'000, 0.4f));
+    one_bus.emplace_back(0, LookingAheadLimiter(50'000'000));
+    Check(RingWaitFrames(std::move(one_bus)) == 200 + 30, "the delays of a bus's effects add up in the ring's wait");
+
+    Effects two_buses;
+    two_buses.emplace_back(0, EchoingDelay(400'000'000, 0.4f));
+    two_buses.emplace_back(1, EchoingDelay(100'000'000, 0.4f));
+    Check(RingWaitFrames(std::move(two_buses)) == 200 + 80, "the longest delay of the buses counts in the ring's wait");
+}
+
 } // namespace
 
 int main()
@@ -434,6 +657,8 @@ int main()
     TestStart();
     TestLongLimit();
     TestTracks();
+    TestSwitchDelay();
+    TestRingWaits();
 
     return xsflib::testing::Summary("nwsnd_length_model");
 }

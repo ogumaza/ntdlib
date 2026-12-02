@@ -60,6 +60,58 @@ struct LoadedFiles
     std::optional<WaveBank> main_bank;
 };
 
+// Reads the files of a set into `loaded`: the song, or with `effect` the bank of sound effects and the effect's slot,
+// then the wave banks in their order and the main bank. `sequence`, `banks` and `main_bank` name the files by a key,
+// and `file_of(key)` returns a pointer to the bytes of the file at `key`, or null when the set has no such file.
+// Returns the key of the first file that the set doesn't have, and reads no file after it. `loaded` must be empty.
+// Throws xsflib::FormatError for a file that DSE can't read.
+template <typename Key, typename FileOf>
+std::optional<Key> LoadSet(const Key& sequence, const std::vector<Key>& banks, const std::optional<Key>& main_bank,
+                           std::optional<uint16_t> effect, FileOf file_of, LoadedFiles& loaded)
+{
+    const auto* sequence_bytes = file_of(sequence);
+    if (!sequence_bytes)
+    {
+        return sequence;
+    }
+
+    if (effect)
+    {
+        loaded.effects = SoundEffects::Parse(*sequence_bytes);
+        loaded.effect = *effect;
+    }
+    else
+    {
+        loaded.song = Song::Parse(*sequence_bytes);
+    }
+
+    for (const Key& bank : banks)
+    {
+        const auto* bank_bytes = file_of(bank);
+        if (!bank_bytes)
+        {
+            return bank;
+        }
+        loaded.banks.push_back(std::make_unique<WaveBank>(WaveBank::Parse(*bank_bytes)));
+    }
+
+    if (main_bank)
+    {
+        const auto* bank_bytes = file_of(*main_bank);
+        if (!bank_bytes)
+        {
+            return *main_bank;
+        }
+        loaded.main_bank = WaveBank::Parse(*bank_bytes);
+    }
+
+    return std::nullopt;
+}
+
+// Reads the files of `set` among `files` into `loaded` (LoadSet above). `loaded` must be empty.
+void LoadSet(std::span<const NamedFile> files, const SequenceSet& set, std::optional<uint16_t> effect,
+             LoadedFiles& loaded);
+
 template <typename Program>
 struct ArchiveTraits
 {
@@ -80,40 +132,18 @@ struct ArchiveTraits
     static std::optional<std::string> LoadArchive(Set& set, const ArchiveSelection& selection,
                                                   std::optional<LoadedFiles>& archive)
     {
-        const std::vector<uint8_t>* sequence = set.File(selection.sequence.path);
-        if (!sequence)
+        const auto file_of = [&set](const std::string& path)
         {
-            return "the set has no file " + selection.sequence.path;
+            return set.File(path);
+        };
+        const std::optional<std::string> missing =
+            LoadSet(selection.sequence.path, selection.bank_paths, selection.main_bank_path, selection.sequence.effect,
+                    file_of, archive.emplace());
+        if (missing)
+        {
+            return "the set has no file " + *missing;
         }
 
-        LoadedFiles& loaded = archive.emplace();
-        if (selection.sequence.effect)
-        {
-            loaded.effects = SoundEffects::Parse(*sequence);
-            loaded.effect = *selection.sequence.effect;
-        }
-        else
-        {
-            loaded.song = Song::Parse(*sequence);
-        }
-        for (const std::string& path : selection.bank_paths)
-        {
-            const std::vector<uint8_t>* bank = set.File(path);
-            if (!bank)
-            {
-                return "the set has no file " + path;
-            }
-            loaded.banks.push_back(std::make_unique<WaveBank>(WaveBank::Parse(*bank)));
-        }
-        if (selection.main_bank_path)
-        {
-            const std::vector<uint8_t>* bank = set.File(*selection.main_bank_path);
-            if (!bank)
-            {
-                return "the set has no file " + *selection.main_bank_path;
-            }
-            loaded.main_bank = WaveBank::Parse(*bank);
-        }
         return std::nullopt;
     }
 

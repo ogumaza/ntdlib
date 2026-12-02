@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-// The song, its bank, the main bank that contains the bank's samples, and a builder of banks of sound effects. The
-// tests of DSE's driver and of what plays on it share them. The data of the driver's tests contain the commands that
+// The song, its bank, the main bank that contains the bank's samples, a builder of banks of sound effects, and a
+// builder of the Wii's banks of waves in DSP ADPCM. The songs and the programs build in either byte order. The tests
+// of DSE's driver and of what plays on it share them. The data of the driver's tests contain the commands that
 // the driver's code in Pokémon Mystery Dungeon: Explorers of Sky's ARM9 binary (North America) sent for these files.
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -15,14 +17,17 @@
 
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/testing/dse_files.h"
+#include "ntdlib/wave/adpcm.h"
 
 namespace ntdlib::testing::dse_song_files
 {
 
+using dse_files::AppendSequenceInfo;
 using dse_files::BankChunk;
 using dse_files::Builder;
 using dse_files::Bytes;
 using dse_files::HeaderStart;
+using dse_files::Magic;
 using dse_files::SequenceInfoBytes;
 using dse_files::TrackChunk;
 
@@ -54,12 +59,12 @@ inline Bytes Note(uint8_t velocity, int key, int octave, uint32_t length = 0, in
 }
 
 // A wave's parameters: `format` 0 to 4 (PCM8, PCM16, IMA-ADPCM, PSG, noise), with its loop and its place in the main
-// bank's samples, in 32-bit words.
+// bank's samples, in 32-bit words. The id is little-endian in both byte orders.
 inline Bytes WaveEntry(uint16_t id, uint8_t format, bool loops, uint32_t rate, uint32_t position, uint32_t loop_start,
-                       uint32_t loop_length, uint8_t duty = 0)
+                       uint32_t loop_length, uint8_t duty = 0, dse::ByteOrder order = dse::ByteOrder::kLittle)
 {
-    Builder b;
-    b.Append({0x01, 0xAA}).U16(id).Append({0x30, 0xF9, 0x3C, 0x00, 0x7F, 0x40, 0x00, 0x02, 0x00, 0x00, 0xAA, 0xAA});
+    Builder b(order);
+    b.Append({0x01, 0xAA}).Le16(id).U16(0xF930).Append({0x3C, 0x00, 0x7F, 0x40, 0x00, 0x02, 0x00, 0x00, 0xAA, 0xAA});
     b.U16(0x0415)
         .U16(static_cast<uint16_t>(format << 8))
         .Append({0x09, static_cast<uint8_t>(loops ? 1 : 0), 0x01, 0x08});
@@ -113,10 +118,13 @@ struct Lfo
     uint16_t envelope = 0;
 };
 
-inline Bytes Program(uint16_t id, uint8_t volume, std::initializer_list<Lfo> lfos, std::initializer_list<Split> splits)
+// A program in `order`. The count of its splits is a byte, in its place in both byte orders.
+inline Bytes Program(uint16_t id, uint8_t volume, std::initializer_list<Lfo> lfos, std::initializer_list<Split> splits,
+                     dse::ByteOrder order = dse::ByteOrder::kLittle)
 {
-    Builder b;
-    b.U16(id).U16(static_cast<uint16_t>(splits.size())).Append({volume, 0x40, 0x00, 0x0F, 0x00, 0x02, 0x00, 0x04});
+    Builder b(order);
+    b.U16(id).Append({static_cast<uint8_t>(splits.size()), 0x00});
+    b.Append({volume, 0x40, 0x00, 0x0F, 0x00, 0x02, 0x00, 0x04});
     b.Fill(4, 0);
     for (std::size_t i = 0; i < 4; i++)
     {
@@ -140,12 +148,12 @@ inline Bytes Program(uint16_t id, uint8_t volume, std::initializer_list<Lfo> lfo
     return b.Take();
 }
 
-// A table of 16-bit offsets with `slots` slots, padded to `size` bytes with `pad`, then the entries that it names in
-// their order. A slot without an entry is 0.
+// A table of 16-bit offsets in `order` with `slots` slots, padded to `size` bytes with `pad`, then the entries that it
+// names in their order. A slot without an entry is 0.
 inline Bytes OffsetTable(std::size_t slots, std::size_t size, const std::vector<std::pair<std::size_t, Bytes>>& entries,
-                         uint8_t pad)
+                         uint8_t pad, dse::ByteOrder order = dse::ByteOrder::kLittle)
 {
-    Builder b;
+    Builder b(order);
     std::vector<uint16_t> offsets(slots, 0);
     std::size_t at = size;
     for (const auto& [slot, entry] : entries)
@@ -166,11 +174,12 @@ inline Bytes OffsetTable(std::size_t slots, std::size_t size, const std::vector<
     return b.Take();
 }
 
-// A table of 16-bit offsets with `slots` slots, padded to 16 bytes with `pad`, then the entries that it names in their
-// order. The tools pad a table of waves with 0xAA, and a table of programs with zeros.
-inline Bytes Table(std::size_t slots, const std::vector<std::pair<std::size_t, Bytes>>& entries, uint8_t pad)
+// A table of 16-bit offsets in `order` with `slots` slots, padded to 16 bytes with `pad`, then the entries that it
+// names in their order. The tools pad a table of waves with 0xAA, and a table of programs with zeros.
+inline Bytes Table(std::size_t slots, const std::vector<std::pair<std::size_t, Bytes>>& entries, uint8_t pad,
+                   dse::ByteOrder order = dse::ByteOrder::kLittle)
 {
-    return OffsetTable(slots, AlignUp(slots * 2, 16), entries, pad);
+    return OffsetTable(slots, AlignUp(slots * 2, 16), entries, pad, order);
 }
 
 // A bank's header from 0x30 on: the size of its samples, its slots of waves and programs, its key groups, its kind (1
@@ -209,6 +218,23 @@ inline Bytes MainBankFile()
     BankHeader(b, static_cast<uint32_t>(pcmd.size()), 4, 5, 1, static_cast<uint32_t>(wavi.size()));
     BankChunk(b, "wavi", static_cast<uint32_t>(wavi.size())).Append(wavi);
     BankChunk(b, "pcmd", static_cast<uint32_t>(pcmd.size())).Append(pcmd);
+    BankChunk(b, "eod ", 0);
+    b.Put32(0x08, static_cast<uint32_t>(b.Size()));
+
+    return b.Take();
+}
+
+// A bank of id `id` whose waves are in a main bank (kind 2), without samples: `waves` slots of waves in `wavi`, the
+// programs in `prgi`, and `key_groups` key groups in `kgrp`.
+inline Bytes BankWithoutSamples(uint16_t id, uint16_t waves, uint8_t key_groups, const Bytes& wavi, const Bytes& prgi,
+                                const Bytes& kgrp)
+{
+    Builder b;
+    HeaderStart(b, "swdl", id);
+    BankHeader(b, ntdlib::dse::WaveBank::kNoSamples, waves, key_groups, 2, static_cast<uint32_t>(wavi.size()));
+    BankChunk(b, "wavi", static_cast<uint32_t>(wavi.size())).Append(wavi);
+    BankChunk(b, "prgi", static_cast<uint32_t>(prgi.size())).Append(prgi);
+    BankChunk(b, "kgrp", static_cast<uint32_t>(kgrp.size())).Append(kgrp).Align(16);
     BankChunk(b, "eod ", 0);
     b.Put32(0x08, static_cast<uint32_t>(b.Size()));
 
@@ -258,12 +284,74 @@ inline Bytes BankFile()
         0);
     const Bytes kgrp = Join({{0, 0, 0xFF, 8, 0, 0xFF, 0, 0}, {1, 0, 2, 8, 0, 15, 0, 0}, {2, 0, 0xFF, 4, 8, 13, 0, 0}});
 
-    Builder b;
-    HeaderStart(b, "swdl", kBankId);
-    BankHeader(b, ntdlib::dse::WaveBank::kNoSamples, 6, 3, 2, static_cast<uint32_t>(wavi.size()));
+    return BankWithoutSamples(kBankId, 6, 3, wavi, prgi, kgrp);
+}
+
+// A wave of a bank of the Wii in DSP ADPCM (dse::WaveCoding::kDspAdpcm). The bank's samples contain the wave's header
+// of 0x60 bytes (dse::DspWaveHeader), big-endian, then its frames. The header's addresses count nibbles from the first
+// frame (wave::DspAdpcmNibbleAddress): the loop's first sample, and the last sample.
+struct DspWave
+{
+    uint32_t samples = 0;
+    uint32_t rate = 32000;
+    bool loops = false;
+    uint32_t loop_start = 0;
+    uint32_t end = 0;
+    std::array<int16_t, 16> coefs = {};
+    uint8_t pred_scale = 0;
+    int16_t hist1 = 0;
+    int16_t hist2 = 0;
+    uint8_t loop_pred_scale = 0;
+    int16_t loop_hist1 = 0;
+    int16_t loop_hist2 = 0;
+    Bytes frames;
+};
+
+// The wave's header and frames.
+inline Bytes DspWaveBytes(const DspWave& w)
+{
+    Builder b(dse::ByteOrder::kBig);
+    b.U32(w.samples).U32(wave::DspAdpcmNibbleCount(w.samples)).U32(w.rate).U16(w.loops ? 1 : 0).U16(0);
+    b.U32(w.loop_start).U32(w.end).U32(wave::DspAdpcmNibbleAddress(0u));
+    for (const int16_t coef : w.coefs)
+    {
+        b.U16(static_cast<uint16_t>(coef));
+    }
+    b.U16(0).U16(w.pred_scale).U16(static_cast<uint16_t>(w.hist1)).U16(static_cast<uint16_t>(w.hist2));
+    b.U16(w.loop_pred_scale).U16(static_cast<uint16_t>(w.loop_hist1)).U16(static_cast<uint16_t>(w.loop_hist2));
+    b.PadTo(dse::DspWaveHeader::kSize).Append(w.frames);
+
+    return b.Take();
+}
+
+// A big-endian bank of the Wii of id `id` that holds its samples. Wave i of `waves` takes slot i, as PCM16 by its
+// entry's format, which a bank in DSP ADPCM gives every wave. Each wave's header starts on 32 bytes in the samples.
+// `programs` gives the programs by slot, each built in big-endian order. Key group 0 is the only group.
+inline Bytes WiiBankFile(uint16_t id, const std::vector<DspWave>& waves,
+                         const std::vector<std::pair<std::size_t, Bytes>>& programs)
+{
+    constexpr dse::ByteOrder kBig = dse::ByteOrder::kBig;
+    std::vector<std::pair<std::size_t, Bytes>> entries;
+    Builder samples(kBig);
+    for (std::size_t slot = 0; slot < waves.size(); slot++)
+    {
+        const DspWave& w = waves[slot];
+        entries.emplace_back(slot, WaveEntry(static_cast<uint16_t>(slot), 1, w.loops, w.rate,
+                                             static_cast<uint32_t>(samples.Size()), 0, 0, 0, kBig));
+        samples.Append(DspWaveBytes(w)).Align(32);
+    }
+    const Bytes pcmd = samples.Take();
+    const Bytes wavi = Table(waves.size(), entries, 0xAA, kBig);
+    const Bytes prgi = Table(128, programs, 0, kBig);
+
+    Builder b(kBig);
+    HeaderStart(b, Magic("swdl", kBig).c_str(), id);
+    BankHeader(b, static_cast<uint32_t>(pcmd.size()), static_cast<uint16_t>(waves.size()), 1, 0,
+               static_cast<uint32_t>(wavi.size()));
     BankChunk(b, "wavi", static_cast<uint32_t>(wavi.size())).Append(wavi);
     BankChunk(b, "prgi", static_cast<uint32_t>(prgi.size())).Append(prgi);
-    BankChunk(b, "kgrp", static_cast<uint32_t>(kgrp.size())).Append(kgrp).Align(16);
+    BankChunk(b, "kgrp", 8).Append({0, 0, 0xFF, 8, 0, 0xFF, 0, 0}).Align(16);
+    BankChunk(b, "pcmd", static_cast<uint32_t>(pcmd.size())).Append(pcmd);
     BankChunk(b, "eod ", 0);
     b.Put32(0x08, static_cast<uint32_t>(b.Size()));
 
@@ -351,13 +439,14 @@ inline std::vector<Bytes> Tracks()
     };
 }
 
-inline Bytes SongFile(const std::vector<Bytes>& tracks = Tracks())
+// A song of `tracks` in `order`, on the bank of kBankId. The tracks' events are the same in both byte orders.
+inline Bytes SongFile(const std::vector<Bytes>& tracks = Tracks(), dse::ByteOrder order = dse::ByteOrder::kLittle)
 {
-    Builder b;
-    HeaderStart(b, "smdl", kBankId);
-    b.U32(1).U32(1).U32(0xFFFFFFFF).U32(0xFFFFFFFF);
-    b.Text("song").Append({0x00, 0x00, 0x00, 0x01, 0x10, 0xFF, 0x00, 0x00, 0xB0, 0xFF, 0xFF, 0xFF});
-    b.Append(SequenceInfoBytes(static_cast<uint8_t>(tracks.size()), 16));
+    Builder b(order);
+    HeaderStart(b, Magic("smdl", order).c_str(), kBankId);
+    b.U16(1).U16(0).Append({0x01, 0x00, 0x00, 0x00}).U32(0xFFFFFFFF).U32(0xFFFFFFFF);
+    b.Text("song").U16(0).U16(0x0100).Append({0x10, 0xFF, 0x00, 0x00}).U32(0xFFFFFFB0);
+    AppendSequenceInfo(b, static_cast<uint8_t>(tracks.size()), 16);
     for (const Bytes& track : tracks)
     {
         TrackChunk(b, "trk ", static_cast<uint32_t>(track.size())).Append(track).Align(4, 0x98);

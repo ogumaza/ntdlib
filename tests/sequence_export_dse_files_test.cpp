@@ -17,6 +17,7 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/disc/game.h"
 #include "ntdlib/dse/files.h"
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/dse/sets.h"
@@ -31,18 +32,19 @@ namespace
 {
 
 using namespace sequence_export_dse_cases;
+using ntdlib::dse::ByteOrder;
 
-// A file whose header holds `magic`, the id at 0x0E, the main bank's id at 0x40 and the kind at 0x4B.
-Bytes Header(const char* magic, uint16_t id, uint8_t kind = 0, uint16_t main_bank = 0)
+// A file whose header contains `magic`, the id at 0x0E, the main bank's id at 0x40 and the kind at 0x4B, in `order`.
+Bytes Header(const char* magic, uint16_t id, uint8_t kind = 0, uint16_t main_bank = 0,
+             ByteOrder order = ByteOrder::kLittle)
 {
-    Bytes bytes(0x50, 0);
-    std::copy_n(magic, 4, bytes.begin());
-    bytes[0x0E] = static_cast<uint8_t>(id);
-    bytes[0x0F] = static_cast<uint8_t>(id >> 8);
-    bytes[0x40] = static_cast<uint8_t>(main_bank);
-    bytes[0x41] = static_cast<uint8_t>(main_bank >> 8);
-    bytes[0x4B] = kind;
-    return bytes;
+    dse_files::Builder b(order);
+    b.Text(magic).Fill(0x4C, 0);
+    b.Put16(0x0E, id);
+    b.Put16(0x40, main_bank);
+    b.Put8(0x4B, kind);
+
+    return b.Take();
 }
 
 // The songs' banks: by name, the folder's lone bank, and none where a folder has two lone banks. A main bank is never
@@ -91,15 +93,19 @@ void TestSongSets()
           "or else the first whose path starts with the longest part of the bank's");
 }
 
-// A DSE file as a pack holds it: the magic word, its size, version 0x415, the id at 0x0E, `name` at 0x20 and the
-// kind at 0x4B, with zeros up to `size` bytes.
-Bytes Packed(const char* magic, uint16_t id, const std::string& name, std::size_t size = 0x60, uint8_t kind = 0)
+// A DSE file as a pack contains it: the magic word, its size, version 0x415, the id at 0x0E, `name` at 0x20 and the
+// kind at 0x4B, in `order`, with zeros up to `size` bytes.
+Bytes Packed(const char* magic, uint16_t id, const std::string& name, std::size_t size = 0x60, uint8_t kind = 0,
+             ByteOrder order = ByteOrder::kLittle)
 {
-    Bytes bytes = Header(magic, id, kind);
+    dse_files::Builder b(order);
+    b.Append(Header(magic, id, kind, 0, order));
+    b.Put32(0x08, static_cast<uint32_t>(size));
+    b.Put16(0x0C, 0x0415);
+    Bytes bytes = b.Take();
     bytes.resize(size, 0);
-    xsflib::StoreLe32(&bytes[0x08], static_cast<uint32_t>(size));
-    xsflib::StoreLe16(&bytes[0x0C], 0x0415);
     std::copy(name.begin(), name.end(), bytes.begin() + 0x20);
+
     return bytes;
 }
 
@@ -149,18 +155,26 @@ void TestFindFiles()
           "a pack's file points into the pack, with the size of its header");
 }
 
+// Appends `bytes` to `out` as literals of an LZ compression with a flag byte before each 8 items: `flag`, whose bits
+// all mark literals, before each 8 bytes.
+void AppendLiterals(Bytes& out, const Bytes& bytes, uint8_t flag)
+{
+    for (std::size_t at = 0; at < bytes.size(); at += 8)
+    {
+        out.push_back(flag);
+        out.insert(out.end(), bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                   bytes.begin() + static_cast<std::ptrdiff_t>(std::min(at + 8, bytes.size())));
+    }
+}
+
 // `bytes` as the SDK's LZ77 compresses them with no copies: the type 0x10 and the size, then a flag byte of 0 before
 // each 8 bytes.
 Bytes Lz77Literals(const Bytes& bytes)
 {
     Bytes out = {0x10, static_cast<uint8_t>(bytes.size()), static_cast<uint8_t>(bytes.size() >> 8),
                  static_cast<uint8_t>(bytes.size() >> 16)};
-    for (std::size_t at = 0; at < bytes.size(); at += 8)
-    {
-        out.push_back(0);
-        out.insert(out.end(), bytes.begin() + static_cast<std::ptrdiff_t>(at),
-                   bytes.begin() + static_cast<std::ptrdiff_t>(std::min(at + 8, bytes.size())));
-    }
+    AppendLiterals(out, bytes, 0);
+
     return out;
 }
 
@@ -352,6 +366,206 @@ void TestGfsaArchive()
           "FindFiles finds the files in the archive's packs, and in the damaged archive's bytes");
 }
 
+// Big-endian files, loose and in a pack behind a header of its own. A Wii title's packs contain such files. A
+// big-endian header of another version, or with a size past the pack's end, is no file.
+void TestFindBigEndianFiles()
+{
+    Bytes old_version = Packed("smdb", 0, "OLD.SMD", 0x50, 0, ByteOrder::kBig);
+    xsflib::StoreBe16(&old_version[0x0C], 0x0402);
+    Bytes too_long = Packed("swdb", 0, "LONG.SWD", 0x50, 0, ByteOrder::kBig);
+    xsflib::StoreBe32(&too_long[0x08], 0x1000);
+    const Bytes pack = files::Join({Bytes(0x60, 0), Packed("swdb", 0, "BANK.SWD", 0x60, 0, ByteOrder::kBig),
+                                    Packed("smdb", 0, "SONG.SMD", 0x60, 0, ByteOrder::kBig), old_version,
+                                    Packed("sedb", 0, "EFFECTS", 0x40, 0, ByteOrder::kBig), too_long});
+    const dse_files::NamedFiles named = {{"song.smd", Packed("smdb", 0, "LOOSE_SONG_A.SM", 0x50, 0, ByteOrder::kBig)},
+                                         {"sound/pack.bin", pack}};
+
+    std::vector<std::string> paths;
+    for (const sets::NamedFile& file : sets::FindFiles(named.files))
+    {
+        paths.push_back(file.path);
+    }
+
+    Check(paths == std::vector<std::string>{"song.smd", "sound/pack.bin/BANK.SWD", "sound/pack.bin/SONG.SMD",
+                                            "sound/pack.bin/EFFECTS.sed"},
+          "the big-endian files, by their names");
+}
+
+// An AT7P chunk of `bytes` as literals: a flag byte of 0xFF before each 8 bytes.
+Bytes At7Literals(const Bytes& bytes)
+{
+    Bytes chunk = {'A', 'T', '7', 'P', 0, 0};
+    AppendLiterals(chunk, bytes, 0xFF);
+    xsflib::StoreLe16(&chunk[4], static_cast<uint16_t>(chunk.size()));
+
+    return chunk;
+}
+
+// An AT7X chunk of `bytes` as they are.
+Bytes At7Stored(const Bytes& bytes)
+{
+    Bytes chunk = {'A', 'T', '7', 'X', 0, 0};
+    xsflib::StoreLe16(&chunk[4], static_cast<uint16_t>(bytes.size()));
+    chunk.insert(chunk.end(), bytes.begin(), bytes.end());
+
+    return chunk;
+}
+
+// The AT7E chunk that ends a pack, and the padding after it.
+const Bytes kAt7End = {'A', 'T', '7', 'E', 'E', 'E'};
+
+// The table of an unpacked AT7 pack with `slots` entries: the offset, the size and the name of each of `files`, which
+// follow the table in their order. The entries after them are zeros.
+Bytes At7Table(const std::vector<std::pair<std::string, std::size_t>>& files, std::size_t slots)
+{
+    Bytes table(28 * slots, 0);
+    std::size_t offset = table.size();
+    for (std::size_t i = 0; i < files.size(); i++)
+    {
+        const auto& [name, size] = files[i];
+        xsflib::StoreBe32(&table[28 * i], static_cast<uint32_t>(offset));
+        xsflib::StoreBe32(&table[28 * i + 4], static_cast<uint32_t>(size));
+        std::copy(name.begin(), name.end(), table.begin() + static_cast<std::ptrdiff_t>(28 * i + 8));
+        offset += size;
+    }
+
+    return table;
+}
+
+// An AT7 pack of a table and three files: a big-endian song (a.smd) in an AT7X chunk, then "ABCDABCD" (b.tex) and a
+// big-endian bank (c.swd) in an AT7P chunk of four literals and a copy of 4 bytes from 4 bytes back, then the bank's
+// literals. The table's first offset ends it, and an entry with an offset of 0 ends it too.
+Bytes At7Pack()
+{
+    const Bytes song = Packed("smdb", 0, "BGM_PW_DUN_FORE", 0x60, 0, ByteOrder::kBig);
+    const Bytes bank = Packed("swdb", 0, "B.SWD", 0x50, 0, ByteOrder::kBig);
+    const Bytes table = At7Table({{"a.smd", song.size()}, {"b.tex", 8}, {"c.swd", bank.size()}}, 4);
+    const Bytes copy = {'A', 'T', '7', 'P', 13, 0, 0xF0, 'A', 'B', 'C', 'D', 0x1F, 0xFC};
+
+    return files::Join({At7Literals(table), At7Stored(song), copy, At7Literals(bank), kAt7End});
+}
+
+// An AT7 pack's files that contain DSE files take its place in Decompressed, under its path and their names, and
+// FindFiles reads each one as a loose file. Its other files don't. A pack that is cut short, or whose table names a
+// file past the unpacked bytes, stays as it is. FindFiles then finds the song of its stored chunk in its bytes.
+void TestAt7Pack()
+{
+    const Bytes pack = At7Pack();
+    Bytes cut = pack;
+    cut.resize(cut.size() - 10);
+    Bytes past_end = pack;
+    // The low byte of the third entry's size, at 63 in the table: in the ninth group of the literals.
+    past_end[6 + 9 * (63 / 8) + 1 + 63 % 8] = 0xFF;
+    const dse_files::NamedFiles named = {{"content/data2.bin", pack}, {"cut.bin", cut}, {"past.bin", past_end}};
+
+    std::vector<std::vector<uint8_t>> storage;
+    const std::vector<sets::NamedFile> decompressed = sets::Decompressed(named.files, storage);
+    std::vector<std::string> paths;
+    for (const sets::NamedFile& file : decompressed)
+    {
+        paths.push_back(file.path);
+    }
+
+    Check(
+        paths == std::vector<std::string>{"content/data2.bin/a.smd", "content/data2.bin/c.swd", "cut.bin", "past.bin"},
+        "the pack's DSE files in its place, and the damaged packs as they are");
+    if (decompressed.size() != 4)
+    {
+        return;
+    }
+    Check(std::ranges::equal(decompressed[0].bytes, Packed("smdb", 0, "BGM_PW_DUN_FORE", 0x60, 0, ByteOrder::kBig)) &&
+              std::ranges::equal(decompressed[1].bytes, Packed("swdb", 0, "B.SWD", 0x50, 0, ByteOrder::kBig)),
+          "the files unpacked from the stored chunk, and after the copy");
+    paths.clear();
+    for (const sets::NamedFile& file : sets::FindFiles(decompressed))
+    {
+        paths.push_back(file.path);
+    }
+    Check(paths == std::vector<std::string>{"content/data2.bin/a.smd", "content/data2.bin/c.swd",
+                                            "cut.bin/BGM_PW_DUN_FORE.smd", "past.bin/BGM_PW_DUN_FORE.smd"},
+          "FindFiles reads the pack's files as they are, and finds the stored song in the damaged packs' bytes");
+}
+
+// The refusals of AT7 packs, and the limits that they test. A copy that reaches before the output of its chunk, an
+// AT7P chunk that unpacks to more than 0xC000 bytes and an AT7X chunk of more than 0xC000 bytes each leave the pack as
+// it is in Decompressed. Chunks of 0xC000 bytes unpack. An entry with an empty name ends the table.
+void TestAt7Refusals()
+{
+    const Bytes song = Packed("smdb", 0, "S.SMD", 0x60, 0, ByteOrder::kBig);
+    const Bytes bank = Packed("swdb", 0, "B.SWD", 0x50, 0, ByteOrder::kBig);
+    const Bytes unpacked = files::Join({At7Table({{"a.smd", song.size()}}, 1), song});
+    const auto filled = [&unpacked](std::size_t size)
+    {
+        Bytes bytes = unpacked;
+        bytes.resize(size, 0);
+        return bytes;
+    };
+    // A copy of 3 bytes from 1 byte back, as the chunk's first item.
+    const Bytes copy_back = {'A', 'T', '7', 'P', 9, 0, 0x00, 0x0F, 0xFF};
+    const Bytes empty_name = files::Join(
+        {At7Table({{"a.smd", song.size()}, {"", bank.size()}, {"c.swd", bank.size()}}, 3), song, bank, bank});
+    const dse_files::NamedFiles named = {
+        {"copy_first.bin", files::Join({copy_back, At7Stored(unpacked), kAt7End})},
+        {"copy_back.bin", files::Join({At7Stored(unpacked), copy_back, kAt7End})},
+        {"literals_full.bin", files::Join({At7Literals(filled(0xC000)), kAt7End})},
+        {"literals_over.bin", files::Join({At7Literals(filled(0xC001)), kAt7End})},
+        {"stored_full.bin", files::Join({At7Stored(filled(0xC000)), kAt7End})},
+        {"stored_over.bin", files::Join({At7Stored(filled(0xC001)), kAt7End})},
+        {"empty_name.bin", files::Join({At7Stored(empty_name), kAt7End})},
+    };
+
+    std::vector<std::vector<uint8_t>> storage;
+    const std::vector<sets::NamedFile> decompressed = sets::Decompressed(named.files, storage);
+
+    std::vector<std::string> paths;
+    for (const sets::NamedFile& file : decompressed)
+    {
+        paths.push_back(file.path);
+    }
+    Check(paths == std::vector<std::string>{"copy_first.bin", "copy_back.bin", "literals_full.bin/a.smd",
+                                            "literals_over.bin", "stored_full.bin/a.smd", "stored_over.bin",
+                                            "empty_name.bin/a.smd"},
+          "the packs of 0xC000 bytes a chunk and the file before the empty name, and the other packs as they are");
+}
+
+// The DSE files of a title's files: an AT7 pack and a pack behind a header of its own. Only the bytes that the files
+// point into stay in the storage.
+void TestFindGameFiles()
+{
+    const Bytes alb = files::Join({Bytes(0x60, 0), Packed("sedb", 0, "SE090", 0x40, 0, ByteOrder::kBig),
+                                   Packed("swdb", 0, "SE090.SWD", 0x60, 0, ByteOrder::kBig)});
+    const std::map<std::string, Bytes> bytes = {
+        {"content/data2.bin", At7Pack()}, {"sound/se090.alb", alb}, {"config/map.txt", Bytes(0x100, 's')}};
+    ntdlib::disc::GameFiles game;
+    for (const auto& [path, data] : bytes)
+    {
+        game.files.push_back({path, data.size()});
+    }
+    game.read_file = [&bytes](const std::string& path, std::vector<uint8_t>& data)
+    {
+        const auto found = bytes.find(path);
+        if (found == bytes.end())
+        {
+            return false;
+        }
+        data = found->second;
+        return true;
+    };
+
+    std::vector<std::vector<uint8_t>> storage;
+    const std::vector<sets::NamedFile> found = sets::FindGameFiles(game, storage);
+    std::vector<std::string> paths;
+    for (const sets::NamedFile& file : found)
+    {
+        paths.push_back(file.path);
+    }
+
+    Check(paths == std::vector<std::string>{"content/data2.bin/a.smd", "content/data2.bin/c.swd",
+                                            "sound/se090.alb/SE090.sed", "sound/se090.alb/SE090.SWD"},
+          "the files of the pack and of the .alb file");
+    Check(storage.size() == 3, "the pack's two files and the .alb file's bytes");
+}
+
 // Songs whose banks are in another folder or follow them in a pack. A song in a folder without banks takes the only
 // bank of its name, or else the only bank of its id. A song followed by a bank of its id in its folder takes it. A song
 // in a folder with banks takes neither.
@@ -388,6 +602,30 @@ void TestSongSetsApart()
     Check(found[3].song == 7 && found[3].bank == 8, "a song followed by a bank of its id takes it");
     Check(found[4].song == 9 && found[4].bank == 10, "a bank of its name comes first");
     Check(found[5].song == 11 && !found[5].bank, "a song in a folder with banks takes no bank of another folder");
+}
+
+// A big-endian song of the Wii plays every big-endian wave bank of its folder, in their order, whatever their ids and
+// names. A bank of another folder, and a little-endian bank in its folder, aren't among them. A song of the DS keeps
+// its bank of its name.
+void TestWiiSongSet()
+{
+    const Bytes big_song = Header("smdb", 0x10, 0, 0, ByteOrder::kBig);
+    const dse_files::NamedFiles named = {
+        {"data2.bin/me.swd", Header("swdb", 0x01, 0, 0, ByteOrder::kBig)}, // 0
+        {"data2.bin/dun_boss.smd", big_song},                              // 1
+        {"data2.bin/b.swd", Header("swdb", 0x00, 0, 0, ByteOrder::kBig)},  // 2
+        {"data2.bin/x.swd", Header("swdl", 0x10)},                         // 3
+        {"other.bin/se.swd", Header("swdb", 0x02, 0, 0, ByteOrder::kBig)}, // 4
+        {"other.bin/bgm.smd", Header("smdl", 0x20)},                       // 5
+        {"other.bin/bgm.swd", Header("swdl", 0x20)},                       // 6
+    };
+
+    const std::optional<sets::SequenceSet> wii = sets::FindSequenceSet(named.files, {.path = "data2.bin/dun_boss.smd"});
+    const std::optional<sets::SequenceSet> ds = sets::FindSequenceSet(named.files, {.path = "other.bin/bgm.smd"});
+
+    Check(wii && wii->file == 1 && wii->banks == std::vector<std::size_t>{0, 2} && !wii->main_bank,
+          "every big-endian bank of the song's folder");
+    Check(ds && ds->file == 5 && ds->banks == std::vector<std::size_t>{6}, "a song of the DS keeps its bank");
 }
 
 // The banks of sound effects. A list's id takes the bank in the effects' folder, else a bank that no song plays, named
@@ -549,7 +787,12 @@ int main()
     TestDecompressed();
     TestFindFilesNumbersPastNamesInThePack();
     TestGfsaArchive();
+    TestFindBigEndianFiles();
+    TestAt7Pack();
+    TestAt7Refusals();
+    TestFindGameFiles();
     TestSongSetsApart();
+    TestWiiSongSet();
     TestEffectSets();
     TestReadSequences();
     TestSfzWaveNames();

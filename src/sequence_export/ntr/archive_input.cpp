@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <memory>
 #include <optional>
 #include <regex>
@@ -37,8 +36,7 @@
 #include "ntdlib/ntr/rom.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/sdat/formats.h"
-#include "ntdlib/sequence_export/dse/convert.h"
-#include "ntdlib/sequence_export/dse/sequence_input.h"
+#include "ntdlib/sequence_export/dse/game_input.h"
 #include "ntdlib/sequence_export/frame.h"
 #include "ntdlib/sequence_export/krawall/ntr.h"
 #include "ntdlib/sequence_export/ntr/convert.h"
@@ -84,34 +82,6 @@ std::string FolderName(const std::string& path, std::size_t number)
     }
 
     return seqlib::SafeFileName(name);
-}
-
-// Returns `base`, or `base` with "_2", "_3" and so on where `folders` contains it already, without regard to case, and
-// adds the name to `folders`.
-std::string UniqueFolder(const std::string& base, std::set<std::string>& folders)
-{
-    std::string folder = base;
-    for (int n = 2; !folders.insert(xsflib::AsciiLower(folder)).second; n++)
-    {
-        folder = base + "_" + std::to_string(n);
-    }
-
-    return folder;
-}
-
-// Makes the output folder `folder` in `out_dir` for the `count` sequences of the input that `label` names, and reports
-// it unless `quiet`. Returns the folder's path.
-fs::path MakeOutputFolder(const fs::path& out_dir, const std::string& folder, const std::string& label,
-                          std::size_t count, bool quiet)
-{
-    const fs::path path = out_dir / PathFromUtf8(folder);
-    fs::create_directories(path);
-    if (!quiet)
-    {
-        std::printf("%s: %zu sequences -> %s\n", label.c_str(), count, Utf8(path).c_str());
-    }
-
-    return path;
 }
 
 // The sequences of `input` whose labels or names match `only`.
@@ -399,115 +369,44 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             dse_files.clear();
         }
     }
-    std::vector<std::string> dse_warnings;
-    const std::vector<dse::SequenceInput> dse_inputs = dse::ReadSequences(dse_files, dse_warnings);
 
-    // The songs' states, read from the image for a game whose code keeps their levels (ntdlib::dse::GameStarts). An
-    // image whose code differs from its game's profile plays its songs at the levels of the rows.
-    std::optional<ntdlib::dse::GameStarts> game_starts;
-    if (!dse_inputs.empty())
-    {
-        try
-        {
-            game_starts.emplace(*rom);
-        }
-        catch (const xsflib::FormatError& e)
-        {
-            std::fprintf(stderr,
-                         "warning: %s: the songs' start levels can't be read (%s); they convert at full level\n",
-                         name.c_str(), e.what());
-        }
-    }
-
-    // A file of a folder's conversion: a song or a sound effect in one of its states (ntdlib::dse::GameStarts).
-    struct DseFile
-    {
-        std::size_t input = 0; // an index into the folder's `inputs`
-        ntdlib::dse::SongState state;
-    };
-    struct FoundDse
-    {
-        std::string label;
-        std::string folder;
-        std::vector<std::size_t> inputs; // indices into `dse_inputs`
-        std::vector<DseFile> files;
-        std::vector<Sequence> selected; // indices into `files`
-        int tick_microseconds = 0;
-    };
-
-    // Each folder plays with the tick that the game's settings give it (ntdlib::dse::TickOf). A folder of a game that
-    // the profiles list, but whose tick they don't give, is left out. A game that they don't list plays with the
-    // driver's default tick.
+    // The songs' states, read from the image for a game whose code keeps their levels (ntdlib::dse::GameStarts), once
+    // the first song that reads asks for them. An image whose code differs from its game's profile plays its songs at
+    // the levels of the rows.
     const std::string game_code = rom->Header().game_code;
-    struct UnknownTick
+    std::optional<ntdlib::dse::GameStarts> game_starts;
+    bool starts_read = false;
+    const auto tick = [&game_code](const std::string& folder)
     {
-        std::size_t songs = 0;
-        std::size_t effects = 0;
+        return ntdlib::dse::TickOf(game_code, folder);
     };
-    std::map<std::string, UnknownTick> unknown_ticks;
-    bool default_tick = false;
-    std::vector<FoundDse> found_dse;
-    for (std::size_t i = 0; i < dse_inputs.size(); i++)
+    const auto song_states = [&](const std::string& song)
     {
-        const ntdlib::dse::GameTick tick = ntdlib::dse::TickOf(game_code, dse_inputs[i].folder);
-        if (tick.listed && !tick.tick_microseconds)
+        if (!starts_read)
         {
-            UnknownTick& unknown = unknown_ticks[dse_inputs[i].folder];
-            (dse_inputs[i].effects ? unknown.effects : unknown.songs)++;
-            continue;
-        }
-        default_tick = default_tick || !tick.listed;
-
-        if (found_dse.empty() || dse_inputs[i].folder != dse_inputs[found_dse.back().inputs[0]].folder)
-        {
-            const std::string dse_path =
-                dse_inputs[i].folder.empty() ? "dse" : dse_inputs[i].folder.substr(0, dse_inputs[i].folder.size() - 1);
-            const std::string base = seqlib::SafeFileName(ntdlib::detail::FileNameOf(dse_path));
-            found_dse.push_back(
-                {.label = name + "/" + dse_path,
-                 .folder = UniqueFolder(base, folders),
-                 .tick_microseconds = tick.tick_microseconds.value_or(ntdlib::dse::Driver::kTickMicroseconds)});
-        }
-
-        // A song that the game starts in several states gets a file for each, after the first with the state's suffix.
-        // --only selects a state by its file's name.
-        FoundDse& group = found_dse.back();
-        const std::vector<ntdlib::dse::SongState> states =
-            dse_inputs[i].effects ? std::vector<ntdlib::dse::SongState>(1)
-            : game_starts         ? game_starts->StatesOf(dse_inputs[i].ref.path)
-                                  : ntdlib::dse::SongStatesOf(game_code, dse_inputs[i].ref.path);
-        for (const ntdlib::dse::SongState& state : states)
-        {
-            const std::string file_name = dse_inputs[i].name + state.suffix;
-            if (std::regex_search(file_name, only))
+            starts_read = true;
+            try
             {
-                group.selected.push_back({group.files.size(), file_name});
+                game_starts.emplace(*rom);
             }
-            group.files.push_back({group.inputs.size(), state});
+            catch (const xsflib::FormatError& e)
+            {
+                std::fprintf(stderr,
+                             "warning: %s: the songs' start levels can't be read (%s); they convert at full level\n",
+                             name.c_str(), e.what());
+            }
         }
-        group.inputs.push_back(i);
-    }
-    for (const auto& [folder, unknown] : unknown_ticks)
-    {
-        std::fprintf(stderr,
-                     "warning: %s: %s: the DSE driver's tick is unknown for this folder; %zu songs and %zu sound "
-                     "effects aren't converted\n",
-                     name.c_str(), folder.c_str(), unknown.songs, unknown.effects);
-    }
-    if (!options.quiet)
-    {
-        if (default_tick)
-        {
-            std::fprintf(stderr,
-                         "warning: %s: the DSE driver's tick is unknown for this game; its songs convert with the "
-                         "default of 10 ms, and note timing may be off by a few hundredths of a second\n",
-                         name.c_str());
-        }
-        for (const std::string& warning : dse_warnings)
-        {
-            std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
-        }
-    }
+
+        return game_starts ? game_starts->StatesOf(song) : ntdlib::dse::SongStatesOf(game_code, song);
+    };
+
+    // The image has a build of DSE's driver wherever it has DSE's files. Without them, the input is empty.
+    const dse::GameInput dse_input(name, dse_files,
+                                   {.build = dse_build.value_or(ntdlib::dse::Build::kLater),
+                                    .tick = tick,
+                                    .song_states = song_states,
+                                    .held_voices = ntdlib::dse::HeldVoicesOf(game_code)},
+                                   only, folders, options.quiet);
 
     // Universomo's songs, each folder of them with an output folder.
     std::vector<std::string> ums_warnings;
@@ -649,36 +548,20 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         }
         for (const Found& item : found)
         {
-            std::printf("%s%s:\n", several ? "  " : "", item.label.c_str());
-            for (const Sequence& sequence : item.selected)
-            {
-                std::printf("%s  %s\n", several ? "  " : "", sequence.name.c_str());
-            }
+            ListFolder(item.label, item.selected, several);
         }
-        for (const FoundDse& group : found_dse)
-        {
-            std::printf("%s%s:\n", several ? "  " : "", group.label.c_str());
-            for (const Sequence& sequence : group.selected)
-            {
-                std::printf("%s  %s\n", several ? "  " : "", sequence.name.c_str());
-            }
-        }
+        dse_input.List(several);
         for (const std::vector<FoundGroup>* groups : {&found_ums, &found_spd, &found_krawall})
         {
             for (const FoundGroup& group : *groups)
             {
-                std::printf("%s%s:\n", several ? "  " : "", group.label.c_str());
-                for (const Sequence& sequence : group.selected)
-                {
-                    std::printf("%s  %s\n", several ? "  " : "", sequence.name.c_str());
-                }
+                ListFolder(group.label, group.selected, several);
             }
         }
         return 0;
     }
 
-    if (std::ranges::none_of(found, [](const Found& item) { return !item.selected.empty(); }) &&
-        std::ranges::none_of(found_dse, [](const FoundDse& group) { return !group.selected.empty(); }) &&
+    if (std::ranges::none_of(found, [](const Found& item) { return !item.selected.empty(); }) && !dse_input.Selects() &&
         std::ranges::none_of(found_ums, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
         std::ranges::none_of(found_spd, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
         std::ranges::none_of(found_krawall, [](const FoundGroup& group) { return !group.selected.empty(); }))
@@ -691,15 +574,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         options.output.empty()
             ? input.parent_path() / PathFromUtf8(seqlib::SafeFileName(Utf8(input.stem()) + "_" + converter.program))
             : PathFromUtf8(options.output);
-    for (const auto& [folder, earlier] : used_folders)
-    {
-        std::error_code ignored; // no existing directory to compare
-        if (fs::equivalent(out_dir, folder, ignored))
-        {
-            throw std::runtime_error("not converted: output would overwrite files from " + earlier + " in " +
-                                     Utf8(out_dir));
-        }
-    }
+    CheckOutputFolder(out_dir, used_folders);
     fs::create_directories(out_dir);
     used_folders.emplace_back(out_dir, name);
 
@@ -722,38 +597,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         failed += ConvertAll<Conversion>(item.selected, folder, options.quiet, converter.samples_folder, convert);
     }
 
-    for (const FoundDse& group : found_dse)
-    {
-        if (group.selected.empty())
-        {
-            continue;
-        }
-
-        const fs::path folder =
-            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
-
-        // The folder's sequences share its samples. Two banks of one id get distinct names for their waves.
-        std::vector<const dse::SequenceInput*> sequences;
-        for (const std::size_t i : group.inputs)
-        {
-            sequences.push_back(&dse_inputs[i]);
-        }
-        const std::vector<std::map<uint16_t, std::string>> sfz_names = dse::SfzBankNames(sequences);
-
-        const auto convert = [&](std::size_t index)
-        {
-            const DseFile& file = group.files.at(index);
-            const dse::SequenceInput& sequence = *sequences.at(file.input);
-            const dse::PerformOptions perform{.loops = options.perform.loops,
-                                              .build = *dse_build,
-                                              .tick_microseconds = group.tick_microseconds,
-                                              .song_start = ntdlib::dse::StartOf(file.state),
-                                              .held_voices = ntdlib::dse::HeldVoicesOf(game_code)};
-            return dse::ConvertSequence(sequence.Files(), sequence.name + file.state.suffix, perform, converter.program,
-                                        sfz_names.at(file.input));
-        };
-        failed += ConvertAll<dse::Conversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
-    }
+    failed += dse_input.Convert(out_dir, options.perform.loops, converter.program, converter.samples_folder);
 
     for (std::size_t g = 0; g < found_ums.size(); g++)
     {

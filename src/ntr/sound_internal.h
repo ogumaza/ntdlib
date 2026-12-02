@@ -55,8 +55,6 @@ constexpr uint32_t kCaptureControl = 0x108;
 constexpr uint32_t kCaptureAddress = 0x110;
 constexpr uint32_t kCaptureLength = 0x114;
 constexpr uint32_t kCaptureBytes = 8;
-constexpr uint32_t kChannelBytes = 0x10;
-constexpr uint32_t kChannels = 16;
 constexpr uint32_t kCaptures = 2;
 constexpr uint32_t kMostGrownChannels = snd::kMostChannels - kChannels;
 
@@ -108,7 +106,7 @@ constexpr Masks MakeMasks()
     Masks masks;
     for (uint32_t channel = 0; channel < kChannels; channel++)
     {
-        const uint32_t base = channel * kChannelBytes;
+        const uint32_t base = channel * kChannelRegisterBytes;
         SetMask(masks.write, base, 0xFF7F837F, 4); // SOUNDxCNT
         SetMask(masks.read, base, 0xFF7F837F, 4);
         SetMask(masks.write, base + 0x4, 0x07FFFFFC, 4); // SOUNDxSAD

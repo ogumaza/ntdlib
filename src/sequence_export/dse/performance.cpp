@@ -29,6 +29,10 @@
 
 #include "ntdlib/sequence_export/dse/performance.h"
 
+#include <string>
+
+#include "xsflib/text.h"
+
 #include "ntdlib/sequence_export/dse/convert.h"
 #include "performance_internal.h"
 
@@ -42,13 +46,31 @@ Performer::Performer(const SequenceFiles& files, const PerformOptions& options, 
                      const std::array<uint8_t, 16>& part_limits, const LoopReplay& replay)
     : files_(files),
       options_(options),
-      player_(std::make_unique<Player>(ntdlib::dse::PlayerOptions{
-          .build = options.build, .tick_microseconds = options.tick_microseconds, .held_voices = options.held_voices})),
+      player_(options.build == ntdlib::dse::Build::kRevolution
+                  ? nullptr
+                  : std::make_unique<Player>(ntdlib::dse::PlayerOptions{.build = options.build,
+                                                                        .tick_microseconds = options.tick_microseconds,
+                                                                        .held_voices = options.held_voices})),
+      driver_(options.build == ntdlib::dse::Build::kRevolution
+                  ? std::make_unique<ntdlib::dse::Driver>(options.build, options.tick_microseconds)
+                  : nullptr),
       nominal_tick_ms_(options.tick_microseconds / 1000.0),
-      s_(replay, 1000.0 * static_cast<double>(player_->TickClocks()) / ntdlib::ntr::kSystemClockHz, level_scale,
-         part_limits)
+      s_(replay,
+         player_ ? 1000.0 * static_cast<double>(player_->TickClocks()) / ntdlib::ntr::kSystemClockHz
+                 : ntdlib::dse::TickMs(options.tick_microseconds),
+         level_scale, part_limits)
 {
     s_.out.tick_microseconds = options.tick_microseconds;
+    if (driver_)
+    {
+        driver_->HoldVoices(options.held_voices);
+        driver_->SetVoiceCount(options.voices);
+    }
+    for (const ntdlib::dse::WaveBank* bank : files.banks)
+    {
+        bank_ids_.insert(bank->Id());
+    }
+
     const std::vector<ntdlib::dse::Track>* tracks = nullptr;
     if (files.song != nullptr)
     {
@@ -67,7 +89,7 @@ Performer::Performer(const SequenceFiles& files, const PerformOptions& options, 
     }
 
     // The game's loads: the banks, then the waves of each bank without samples that the main bank holds.
-    for (const uint16_t id : player_->LoadBanks(files))
+    for (const uint16_t id : LoadBanks())
     {
         s_.out.warnings.push_back("a bank's id " + std::to_string(id) +
                                   " is taken: the driver plays the bank loaded first");
@@ -98,7 +120,30 @@ Performer::Performer(const SequenceFiles& files, const PerformOptions& options, 
     {
         OnLoop(track);
     };
-    player_->Driver().SetHooks(std::move(hooks));
+    Driver().SetHooks(std::move(hooks));
+}
+
+std::vector<uint16_t> Performer::LoadBanks()
+{
+    return player_ ? player_->LoadBanks(files_) : ntdlib::dse::LoadBanks(*driver_, files_);
+}
+
+bool Performer::StartSequence()
+{
+    return player_ ? player_->Start(files_, options_.song_start)
+                   : ntdlib::dse::StartSequence(*driver_, files_, options_.song_start);
+}
+
+void Performer::RunTick()
+{
+    if (player_)
+    {
+        player_->RunTick();
+    }
+    else
+    {
+        driver_->Tick(0);
+    }
 }
 
 // --- The driver's hooks ---
@@ -157,6 +202,44 @@ void Performer::OnEvent(const EventStart& e)
     }
 
     last = {true, e.offset, e.next, e.code};
+
+    // The revolution build: a channel whose track selects a bank (CountSilentNote).
+    if (options_.build == ntdlib::dse::Build::kRevolution && t < track_channels_.size() &&
+        (e.code == ntdlib::dse::kBank || e.code == ntdlib::dse::kBankHigh || e.code == ntdlib::dse::kBankLow))
+    {
+        s_.bank_channels.insert(track_channels_[t]);
+    }
+}
+
+void Performer::CountSilentNote(const NoteEvent& e, const ChannelView& channel)
+{
+    // A channel that has selected a bank of an id that no bank holds finds no program. A channel that has selected none
+    // keeps the bank pointer of its reset, which is null (dse.md, "SSD's sequencer").
+    if (s_.bank_channels.contains(e.channel) && !bank_ids_.contains(channel.bank))
+    {
+        s_.missing_banks[channel.bank].insert(e.offset);
+        return;
+    }
+
+    s_.programless_notes[e.track].insert(e.offset);
+}
+
+void Performer::WarnOfSilentNotes()
+{
+    for (const auto& [id, notes] : s_.missing_banks)
+    {
+        s_.out.warnings.push_back("bank " + xsflib::Hex(id, 4, true) +
+                                  " isn't in the song's wave banks. Note events on a channel that selects it play "
+                                  "nothing: " +
+                                  std::to_string(notes.size()));
+    }
+
+    for (const auto& [track, notes] : s_.programless_notes)
+    {
+        s_.out.warnings.push_back(
+            "track " + std::to_string(track) +
+            ": note events on a channel without a program play nothing: " + std::to_string(notes.size()));
+    }
 }
 
 void Performer::OnLoopStart(int track)
@@ -216,7 +299,7 @@ void Performer::OnNote(const NoteEvent& e)
     if (e.legato)
     {
         std::set<uint32_t> moved;
-        for (int v = 0; v < kVoices; v++)
+        for (int v = 0; v < Driver().VoiceCount(); v++)
         {
             const uint32_t number = s_.voices[static_cast<std::size_t>(v)];
             const VoiceView view = Driver().GetVoice(v);
@@ -240,16 +323,20 @@ void Performer::OnNote(const NoteEvent& e)
     }
 
     const ChannelView channel = Driver().GetChannel(e.channel);
+    if (options_.build == ntdlib::dse::Build::kRevolution && !channel.has_program)
+    {
+        CountSilentNote(e, channel);
+    }
 
     // A voice that another note takes stops at once on the console. A note of a key group that allows one voice takes
     // the voice of the group's last note on the channel. Its exclusive class cuts that note where both share a part
     // and a preset (PresetZone::exclusive_class).
     std::vector<ExclusiveCut> exclusive_cuts;
     std::array<bool, kVoices> groups{};
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
         const auto index = static_cast<std::size_t>(v);
-        if ((e.voices & (1u << v)) == 0)
+        if ((e.voices & (uint64_t{1} << v)) == 0)
         {
             continue;
         }
@@ -275,9 +362,9 @@ void Performer::OnNote(const NoteEvent& e)
     // The exclusive class also cuts the notes that a note of this tick cut on a voice that this note takes, where the
     // driver took that note back (State::unstarted_cuts). LeaveVoice takes back a note of this tick whose voices this
     // note takes, and adds its cuts there.
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
-        if ((e.voices & (1u << v)) == 0)
+        if ((e.voices & (uint64_t{1} << v)) == 0)
         {
             continue;
         }
@@ -314,13 +401,13 @@ void Performer::OnNote(const NoteEvent& e)
     }
 
     int first_voice = 0;
-    while ((e.voices & (1u << first_voice)) == 0)
+    while ((e.voices & (uint64_t{1} << first_voice)) == 0)
     {
         first_voice++;
     }
     // The note's approximations wait for the end of the driver's tick (KeepStarts), and so does the test of its phase.
     std::map<std::string, uint32_t> lines;
-    const uint16_t doubled = DoubledVoices(e.voices);
+    const uint64_t doubled = DoubledVoices(e.voices);
 
     // The note's key is its voices' key: a channel with random keys gives the note another key than the event's. The
     // settings that the tick's events have changed so far come first. The note then goes to another part when a note
@@ -354,7 +441,7 @@ void Performer::OnNote(const NoteEvent& e)
               : taken     ? "note off its timer's pitch on a shared part (no MIDI channel free)"
                           : "note at another pan than the notes on its part (no MIDI channel free)"]++;
     }
-    if (options_.build == ntdlib::dse::Build::kOldest)
+    if (ntdlib::dse::RulesOf(options_.build) == ntdlib::dse::Build::kOldest)
     {
         s_.part_pans[{e.channel, output.part}] = channel_pan;
         SyncChannel(e.channel, 0.0);
@@ -452,9 +539,9 @@ void Performer::OnNote(const NoteEvent& e)
     s_.notes[e.number] = note;
     RecordNote(note.id, e);
 
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
-        if ((e.voices & (1u << v)) != 0)
+        if ((e.voices & (uint64_t{1} << v)) != 0)
         {
             s_.voices[static_cast<std::size_t>(v)] = e.number;
             s_.started[static_cast<std::size_t>(v)] = false;
@@ -525,9 +612,9 @@ void Performer::OnRelease(int voice)
         return;
     }
 
-    for (int v = 0; v < kVoices; v++)
+    for (int v = 0; v < Driver().VoiceCount(); v++)
     {
-        if ((note.voices & (1u << v)) != 0)
+        if ((note.voices & (uint64_t{1} << v)) != 0)
         {
             note.release_volume = std::max(note.release_volume, s_.volumes[static_cast<std::size_t>(v)]);
         }

@@ -33,6 +33,7 @@
 #include "ntdlib/disc/cx.h"
 #include "ntdlib/disc/game.h"
 #include "ntdlib/disc/image.h"
+#include "ntdlib/disc/tmd.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/testing/cx_encoders.h"
 #include "ntdlib/testing/disc_files.h"
@@ -504,11 +505,13 @@ Bytes BuildTmd(const TestTitle& title)
     return tmd;
 }
 
-// The English name in the test title's banner, with a line break, spaces at its ends, a character outside the BMP in
-// UTF-16's surrogates and a surrogate without its pair. Then what LoadGame makes of it.
-constexpr uint16_t kEnglishName[] = {' ', 'N', 'A', 'N', 'D', ' ', 'T',    'e',    's',    't', '\n',
-                                     'T', 'i', 't', 'l', 'e', ' ', 0xD834, 0xDD1E, 0xDC00, ' '};
-constexpr char kTitleName[] = "NAND Test Title \xF0\x9D\x84\x9E\xEF\xBF\xBD";
+// The English name in the test title's banner: a first line of all 21 characters, with no NUL, a line break, spaces at
+// its ends, a character outside the BMP in UTF-16's surrogates and a surrogate without its pair, then a second line
+// with spaces at its ends. Then what LoadGame makes of it: the two lines joined by one space.
+constexpr uint16_t kEnglishName[] = {' ',  'N', 'A', 'N', 'D', ' ', 'T', 'e',    's',    't',
+                                     '\n', 'T', 'i', 't', 'l', 'e', ' ', 0xD834, 0xDD1E, 0xDC00,
+                                     ' ',  ' ', 'L', 'i', 'n', 'e', ' ', '2',    ' '};
+constexpr char kTitleName[] = "NAND Test Title \xF0\x9D\x84\x9E\xEF\xBF\xBD Line 2";
 
 // The test title. Content 0 is the banner. Content 1 holds the main program, compressed with LZ77 of type 0x11. Content
 // 2 is a U8 archive with its files in a "." folder: sound archives stored as they are, compressed with Huffman coding
@@ -794,6 +797,23 @@ void TestLhAndLrc()
 
 // The title read from its folder: with its contents named by index, by ID (with a TMD named title.tmd and padding after
 // a content), with only some contents, and with AppleDouble files beside its files.
+// TmdIos and TmdTitleId read the TMD's header: the IOS's title ID at 0x184 and the title's ID at 0x18C. A TMD that ends
+// before a field has none.
+void TestTmdFields()
+{
+    Bytes tmd = BuildTmd(BuildTitle());
+    xsflib::StoreBe64(&tmd[0x184], 0x0000000100000037); // IOS55
+
+    XSFLIB_CHECK(ntdlib::disc::TmdIos(tmd) == 55u);
+    XSFLIB_CHECK(ntdlib::disc::TmdTitleId(tmd) == kTitleId);
+
+    const std::span<const uint8_t> header(tmd.data(), 0x193);
+
+    XSFLIB_CHECK(ntdlib::disc::TmdIos(header) == 55u);
+    XSFLIB_CHECK(!ntdlib::disc::TmdTitleId(header));
+    XSFLIB_CHECK(!ntdlib::disc::TmdIos(header.first(0x18B)));
+}
+
 void TestTitles(const fs::path& dir)
 {
     const TestTitle title = BuildTitle();
@@ -952,6 +972,7 @@ int main(int argc, char** argv)
         TestHuffman();
         TestBodies();
         TestLhAndLrc();
+        TestTmdFields();
         TestTitles(dir);
         TestNestedArchives(dir);
         TestOtherTitles(dir);

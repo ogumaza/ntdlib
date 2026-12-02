@@ -15,6 +15,7 @@
 // song_earlier.smd, the song of the test of the earlier build.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -518,6 +519,190 @@ void Write(const std::filesystem::path& path, const Bytes& bytes)
     }
 }
 
+// Code 0xCB sets one of a channel's three send levels in the revolution build (0x8014DDA0 in Line Attack Heroes' main
+// program): send 1 to 0x50, then send 2 to 0x7F. A send of 3 changes nothing. The later build skips the two bytes.
+// Both builds read the volume event after them.
+void TestSendLevels()
+{
+    const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x30, 0x98};
+    const Bytes sends = {1,    1,    0,    0,    0xCB, 0x01, 0x50, 0xCB, 0x02,
+                         0x7F, 0xCB, 0x03, 0x40, 0xE0, 0x30, 0x92, 0x30, 0x98};
+    const dse::Song song = dse::Song::Parse(SongFile({conductor, sends}));
+    dse::Driver revolution(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    dse::Driver later;
+
+    for (dse::Driver* driver : {&revolution, &later})
+    {
+        driver->PlaySong(song);
+        driver->Follow(dse::Driver::kSong);
+        for (int tick = 0; tick < 4; tick++)
+        {
+            driver->Tick(0);
+        }
+    }
+
+    XSFLIB_CHECK(revolution.GetChannel(1).sends == (std::array<uint8_t, 3>{0, 0x50, 0x7F}));
+    XSFLIB_CHECK(revolution.GetChannel(1).volume == 0x30);
+    XSFLIB_CHECK(later.GetChannel(1).sends == (std::array<uint8_t, 3>{}));
+    XSFLIB_CHECK(later.GetChannel(1).volume == 0x30);
+}
+
+// Code 0xCB marks each voice of the channel with 0x80 in the revolution build, for the voice's next update (0x8014DDA0
+// in Line Attack Heroes' main program). A note starts a voice on channel 1, and 0xCB runs a quarter note later. Before
+// the next event of the track, the voice has the mark. The later build skips the two bytes and marks nothing.
+void TestSendMarks()
+{
+    const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
+    const Bytes track = Join({{1, 1, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x00, 0xE0, 0x7F},
+                              Note(0x60, 0, 0, 0x60, 1),
+                              {0x92, 0x30, 0xCB, 0x01, 0x50, 0xE0, 0x30, 0x92, 0x30, 0x98}});
+    const dse::Song song = dse::Song::Parse(SongFile({conductor, track}));
+    const dse::WaveBank bank = dse::WaveBank::Parse(BankFile());
+    const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
+    const auto marks_after = [&](dse::Driver& driver)
+    {
+        std::vector<uint16_t> marks;
+        bool sent = false;
+        dse::SequenceHooks hooks;
+        hooks.on_event = [&](const dse::EventStart& event)
+        {
+            if (event.track == 1 && event.code == 0xCB)
+            {
+                sent = true;
+            }
+            else if (sent && event.track == 1 && event.code == 0xE0)
+            {
+                for (int v = 0; v < dse::Driver::kVoices; v++)
+                {
+                    const dse::VoiceView voice = driver.GetVoice(v);
+                    if (voice.allocated && voice.channel == 1)
+                    {
+                        marks.push_back(voice.marks);
+                    }
+                }
+            }
+        };
+        driver.AddBank(bank, 0);
+        driver.PlaceWaves(kBankId, main_bank, kSamples);
+        driver.SetHooks(std::move(hooks));
+        driver.PlaySong(song);
+        driver.Follow(dse::Driver::kSong);
+        for (int tick = 0; tick < 300; tick++)
+        {
+            driver.Tick(0xFFFF);
+        }
+        driver.SetHooks({});
+
+        return marks;
+    };
+    dse::Driver revolution(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    dse::Driver later;
+
+    const std::vector<uint16_t> revolution_marks = marks_after(revolution);
+    const std::vector<uint16_t> later_marks = marks_after(later);
+
+    XSFLIB_CHECK(revolution_marks.size() == 1 && (revolution_marks.at(0) & 0x80) != 0);
+    XSFLIB_CHECK(later_marks.size() == 1 && (later_marks.at(0) & 0x80) == 0);
+}
+
+// SSD's reset of a channel clears its send levels (0x801500CC in Line Attack Heroes' main program). A sound effect sets
+// send 0 of its channel 0 and ends. When it plays again, it takes the same sequence of the pool, and the reset of its
+// channels clears the send level before its first tick.
+void TestSendLevelsReset()
+{
+    const Effect sending{.tracks = {{0, 0, 0, 0, 0xCB, 0x00, 0x50, 0x98}}};
+    dse::Driver driver(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    const std::optional<uint16_t> id =
+        driver.AddEffects(dse::SoundEffects::Parse(dse_song_files::EffectsFile({sending}, kEffectsId)));
+    XSFLIB_CHECK(id && driver.PlayEffect(*id, 0));
+    driver.Follow(0);
+    for (int tick = 0; tick < 4; tick++)
+    {
+        driver.Tick(0);
+    }
+    const std::array<uint8_t, 3> played = driver.GetChannel(0).sends;
+    const int playing = driver.EffectsPlaying();
+
+    const bool again = driver.PlayEffect(*id, 0);
+
+    XSFLIB_CHECK(played == (std::array<uint8_t, 3>{0x50, 0, 0}) && playing == 0);
+    XSFLIB_CHECK(again && driver.GetChannel(0).sends == (std::array<uint8_t, 3>{}));
+}
+
+// What TestVoiceCount's notes leave: the driver's voices, the voices taken, and the refusals of the notes' splits.
+struct Played
+{
+    friend bool operator==(const Played&, const Played&) = default;
+
+    int voices = 0;
+    int taken = 0;
+    int refused_in_group = 0;
+    int refused_by_all = 0;
+};
+
+// SSD takes voices only below the count that a title's settings give it (Driver::SetVoiceCount). Notes start at once on
+// one track. Program 0's key group takes any voice: with SSD's default of 64 voices three notes take three voices, and
+// with a count of 2 the third finds every voice taken (NoteEvent::refused_by_all). Program 2's key group takes voices
+// 8 to 13: the seventh of seven notes finds every voice of the range taken (NoteEvent::refused_in_group). The later
+// build has no such count.
+void TestVoiceCount()
+{
+    const dse::WaveBank bank = dse::WaveBank::Parse(BankFile());
+    const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
+    const auto play = [&](uint8_t program, int notes, std::optional<int> count)
+    {
+        const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
+        Bytes track = {1, 1, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F};
+        for (int n = 0; n < notes; n++)
+        {
+            track = Join({track, Note(0x60, n % 12, n / 12, 0x60, 1)});
+        }
+        track = Join({track, {0x92, 0x30, 0x98}});
+        const dse::Song song = dse::Song::Parse(SongFile({conductor, track}));
+        dse::Driver driver(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+        if (count)
+        {
+            driver.SetVoiceCount(*count);
+        }
+        driver.AddBank(bank, 0);
+        driver.PlaceWaves(kBankId, main_bank, kSamples);
+        Played played;
+        dse::SequenceHooks hooks;
+        hooks.on_note = [&played](const dse::NoteEvent& note)
+        {
+            played.refused_in_group += note.refused_in_group;
+            played.refused_by_all += note.refused_by_all;
+        };
+        driver.SetHooks(std::move(hooks));
+        driver.PlaySong(song);
+        driver.Follow(dse::Driver::kSong);
+        for (int tick = 0; tick < 4; tick++)
+        {
+            driver.Tick(0);
+        }
+        played.voices = driver.VoiceCount();
+        for (int v = 0; v < driver.VoiceCount(); v++)
+        {
+            played.taken += driver.GetVoice(v).allocated ? 1 : 0;
+        }
+
+        return played;
+    };
+
+    const Played all = play(0, 3, std::nullopt);
+    const Played two = play(0, 3, 2);
+    const Played group = play(2, 7, std::nullopt);
+
+    XSFLIB_CHECK(all == (Played{.voices = dse::Driver::kRevolutionVoices, .taken = 3}));
+    XSFLIB_CHECK(two == (Played{.voices = 2, .taken = 2, .refused_by_all = 1}));
+    XSFLIB_CHECK(group == (Played{.voices = dse::Driver::kRevolutionVoices, .taken = 6, .refused_in_group = 1}));
+    dse::Driver revolution(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    dse::Driver later;
+    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { revolution.SetVoiceCount(0); }));
+    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { revolution.SetVoiceCount(65); }));
+    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { later.SetVoiceCount(16); }));
+}
+
 } // namespace
 
 // Track 1's loop holds its end and nothing else. The loop point takes one command, and each pass of the loop one more.
@@ -574,6 +759,10 @@ int main(int argc, char** argv)
     TestEffects(200);
     TestHeldVoices();
     TestDamperOverEndedNote();
+    TestSendLevels();
+    TestSendMarks();
+    TestSendLevelsReset();
+    TestVoiceCount();
     TestHang();
     return xsflib::testing::Summary("dse_driver_test");
 }

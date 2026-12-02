@@ -8,7 +8,8 @@
 // PanGain gives the mixer's level of both sides together, against that law's level. Off the sides, the mixer plays
 // quieter: at the centre, 0.707 times as loud. A note's level takes the gain of its track's pan in CC11, and the gain
 // of its zone's pan against the centre's in the zone. A note at the centre then plays at 0.707. PanController gives
-// CC10's value for the pan's position.
+// CC10's value for the pan's position. SidesPanPosition, SidesPanGain and SidesPanController give the same for any
+// level of each side, such as the levels that a table of a console's pans gives.
 //
 // Files for a mixer that pans linearly by itself keep the pans as they are. CC10 contains the pan. The pan generator of
 // a zone contains the position that a CC10 of the same value gives (LinearPanPosition). Neither contains a level of the
@@ -29,15 +30,42 @@
 namespace ntdlib::sequence_export
 {
 
+// The pan, from -1 for full left to 1 for full right, at which the sin/cos law gives two sides the balance of the
+// levels `left` and `right`.
+inline double SidesPanPosition(double left, double right)
+{
+    return 4.0 / std::numbers::pi * std::atan2(right, left) - 1.0;
+}
+
+// The level of the two sides together at the levels `left` and `right`, against the sin/cos law's level. `full` is the
+// level of one side at full scale.
+inline double SidesPanGain(double left, double right, double full)
+{
+    return std::hypot(left, right) / full;
+}
+
+// CC10's value for the position of the levels `left` and `right` (SidesPanPosition).
+inline uint8_t SidesPanController(double left, double right)
+{
+    return static_cast<uint8_t>(std::clamp<long>(std::lround(64.0 + 64.0 * SidesPanPosition(left, right)), 0, 127));
+}
+
+// The level of the right side at a pan of `pan`, out of 128.
+inline int LinearRightLevel(int pan)
+{
+    return pan >= 127 ? 128 : std::clamp(pan, 0, 127);
+}
+
 inline double PanPosition(int pan)
 {
-    const int right = pan >= 127 ? 128 : std::clamp(pan, 0, 127);
-    return 4.0 / std::numbers::pi * std::atan2(right, 128 - right) - 1.0;
+    const int right = LinearRightLevel(pan);
+    return SidesPanPosition(128 - right, right);
 }
 
 inline uint8_t PanController(int pan)
 {
-    return static_cast<uint8_t>(std::clamp<long>(std::lround(64.0 + 64.0 * PanPosition(pan)), 0, 127));
+    const int right = LinearRightLevel(pan);
+    return SidesPanController(128 - right, right);
 }
 
 // The position, from -1 for full left to 1 for full right, that CC10 gives a value of `pan` by MIDI's RP-036: 0 and 1
@@ -49,8 +77,8 @@ inline double LinearPanPosition(int pan)
 
 inline double PanGain(int pan)
 {
-    const int right = pan >= 127 ? 128 : std::clamp(pan, 0, 127);
-    return std::hypot(right, 128 - right) / 128.0;
+    const int right = LinearRightLevel(pan);
+    return SidesPanGain(128 - right, right, 128.0);
 }
 
 // The attenuation in centibels that every zone of a SoundFont takes: 30.1 cB, the gain of a side against the centre. A

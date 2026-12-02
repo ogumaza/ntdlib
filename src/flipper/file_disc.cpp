@@ -14,6 +14,7 @@
 #include "xsflib/bytes.h"
 
 #include "ntdlib/disc/header.h"
+#include "ntdlib/disc/u8.h"
 #include "ntdlib/rounding.h"
 
 namespace ntdlib::flipper
@@ -22,9 +23,6 @@ namespace
 {
 
 constexpr uint64_t kFstOffset = 0x2440; // where the apploader would be
-
-// The files of a disc: each file's path and data.
-using Files = std::vector<std::pair<std::string, std::span<const uint8_t>>>;
 
 // A directory of the file system, with its subdirectories and files by name.
 struct Directory
@@ -39,7 +37,7 @@ struct Directory
 class FstWriter
 {
 public:
-    FstWriter(const Files& files, const std::vector<uint64_t>& offsets, uint32_t offset_unit)
+    FstWriter(const PathFiles& files, const std::vector<uint64_t>& offsets, uint32_t offset_unit)
         : files_(files), offsets_(offsets), offset_unit_(offset_unit)
     {
     }
@@ -83,7 +81,7 @@ private:
         names_.push_back(0);
     }
 
-    const Files& files_;
+    const PathFiles& files_;
     const std::vector<uint64_t>& offsets_;
     uint32_t offset_unit_;
     std::vector<uint8_t> entries_;
@@ -92,10 +90,10 @@ private:
 
 } // namespace
 
-FileDisc::FileDisc(std::vector<uint8_t> header, const Files& files, uint32_t offset_unit) : header_(std::move(header))
+FileLayout::FileLayout(std::vector<uint8_t> header, uint64_t table_offset, uint64_t first_alignment,
+                       uint32_t offset_unit, const PathFiles& files)
+    : header_(std::move(header)), table_offset_(table_offset)
 {
-    header_.resize(disc::kHeaderSize);
-
     // The tree of the files' paths.
     Directory root;
     for (std::size_t i = 0; i < files.size(); i++)
@@ -111,12 +109,12 @@ FileDisc::FileDisc(std::vector<uint8_t> header, const Files& files, uint32_t off
     }
 
     // The table's size doesn't depend on where the files go. A first pass with no offsets measures it. The first file
-    // then starts at the next 32 KiB boundary after the table. Each other file starts at the next 32-byte boundary
-    // after the file before it.
+    // then starts at the next multiple of `first_alignment` after the table. Each other file starts at the next 32-byte
+    // boundary after the file before it.
     std::vector<uint64_t> offsets(files.size(), 0);
     FstWriter measure(files, offsets, offset_unit);
     measure.Write(root, "", 0);
-    uint64_t at = AlignUp<uint64_t>(kFstOffset + measure.Table().size(), 0x8000);
+    uint64_t at = AlignUp<uint64_t>(table_offset + measure.Table().size(), first_alignment);
     for (std::size_t i = 0; i < files.size(); i++)
     {
         offsets[i] = at;
@@ -126,21 +124,19 @@ FileDisc::FileDisc(std::vector<uint8_t> header, const Files& files, uint32_t off
 
     FstWriter writer(files, offsets, offset_unit);
     writer.Write(root, "", 0);
-    fst_ = writer.Table();
-    const auto fst_size = static_cast<uint32_t>((fst_.size() + offset_unit - 1) / offset_unit);
-    xsflib::StoreBe32(&header_[disc::kHeaderFstOffset], static_cast<uint32_t>(kFstOffset / offset_unit));
-    xsflib::StoreBe32(&header_[disc::kHeaderFstSize], fst_size);
-    xsflib::StoreBe32(&header_[disc::kHeaderFstMaxSize], fst_size);
+    table_ = writer.Table();
 }
 
-bool FileDisc::Read(uint64_t offset, void* out, std::size_t size)
+uint64_t FileLayout::Size() const
 {
-    // The header, the table and the files, with zeros between them. The data ends with the last file's last 32-byte
-    // block. A disc without files ends with the table.
+    return files_.empty() ? table_offset_ + table_.size()
+                          : AlignUp<uint64_t>(files_.back().offset + files_.back().data.size(), 0x20);
+}
+
+bool FileLayout::Read(uint64_t offset, void* out, std::size_t size) const
+{
     auto* bytes = static_cast<uint8_t*>(out);
-    const uint64_t end = files_.empty() ? kFstOffset + fst_.size()
-                                        : AlignUp<uint64_t>(files_.back().offset + files_.back().data.size(), 0x20);
-    if (offset + size > end)
+    if (offset + size > Size())
     {
         return false;
     }
@@ -158,7 +154,7 @@ bool FileDisc::Read(uint64_t offset, void* out, std::size_t size)
     };
 
     copy(0, header_);
-    copy(kFstOffset, fst_);
+    copy(table_offset_, table_);
     for (const Placed& file : files_)
     {
         if (file.offset >= offset + size)
@@ -170,6 +166,40 @@ bool FileDisc::Read(uint64_t offset, void* out, std::size_t size)
     }
 
     return true;
+}
+
+uint64_t FileLayout::TableOffset() const
+{
+    return table_offset_;
+}
+
+uint64_t FileLayout::TableSize() const
+{
+    return table_.size();
+}
+
+FileDisc::FileDisc(std::vector<uint8_t> header, const PathFiles& files, uint32_t offset_unit)
+    : FileLayout(std::move(header), kFstOffset, 0x8000, offset_unit, files)
+{
+    header_.resize(disc::kHeaderSize);
+    const auto fst_size = static_cast<uint32_t>((TableSize() + offset_unit - 1) / offset_unit);
+    xsflib::StoreBe32(&header_[disc::kHeaderFstOffset], static_cast<uint32_t>(TableOffset() / offset_unit));
+    xsflib::StoreBe32(&header_[disc::kHeaderFstSize], fst_size);
+    xsflib::StoreBe32(&header_[disc::kHeaderFstMaxSize], fst_size);
+}
+
+bool FileDisc::Read(uint64_t offset, void* out, std::size_t size)
+{
+    return FileLayout::Read(offset, out, size);
+}
+
+FileArchive::FileArchive(const PathFiles& files)
+    : FileLayout(std::vector<uint8_t>(disc::kU8HeaderSize, 0), disc::kU8HeaderSize, 0x20, 1, files)
+{
+    xsflib::StoreBe32(&header_[0x00], disc::kU8Magic);
+    xsflib::StoreBe32(&header_[0x04], static_cast<uint32_t>(TableOffset()));
+    xsflib::StoreBe32(&header_[0x08], static_cast<uint32_t>(TableSize()));
+    xsflib::StoreBe32(&header_[0x0c], static_cast<uint32_t>(AlignUp<uint64_t>(TableOffset() + TableSize(), 0x20)));
 }
 
 } // namespace ntdlib::flipper

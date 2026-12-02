@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// What game mode does with a set around a GameCube or Wii machine: the disc made of the set's files, main memory loaded
-// from its MEM chunks, the samples of the audio interface's DMA, the status word of the set's driver, and the messages
-// for a CPU that stops a render.
+// What game mode does with a set around a GameCube or Wii machine: the disc made of the set's files, or the U8 archive
+// that a Wii title reads its contents as, main memory loaded from its MEM chunks, the samples of the audio interface's
+// DMA, the status word of the set's driver, and the messages for a CPU that stops a render.
 
 #pragma once
 
@@ -32,6 +32,10 @@ namespace ntdlib::flipper
 std::unique_ptr<FileDisc> DiscFromFiles(const std::vector<xsflib::psf::FileChunk>& files,
                                         const std::string& header_path, uint32_t magic_offset, uint32_t magic,
                                         uint32_t offset_unit);
+
+// A U8 archive made of a set's FILE chunks, every chunk a file of the archive. A chunk replaces an earlier one with the
+// same path. The chunks must outlive the archive.
+std::unique_ptr<FileArchive> ArchiveFromFiles(const std::vector<xsflib::psf::FileChunk>& files);
 
 // Copies a set's MEM chunks into `memory`, at their CPU addresses. Returns false at the first chunk that is outside
 // it.

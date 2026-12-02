@@ -43,15 +43,11 @@ them. The notice is at the end of this file. `src/disc/cp932.h` has the SPDX ide
   The writer hadn't read Dolphin's source for that part. Dolphin's documentation of the WIA and RVZ formats
   (`docs/WiaAndRvz.md`) describes those formats and the generator of the padding data on GameCube and Wii discs
   (`ntdlib::disc`).
-- [yuzu](https://github.com/yuzu-emu/yuzu) (GPL-3.0) and [Ryujinx](https://github.com/Ryujinx/Ryujinx) (MIT) are
-  references for how the Switch's audio renderer behaves (`ntdlib::nx`). No code is taken from them. The model of the
-  renderer was written from a description of their behaviour and from a study of the renderer's build for the CPU that
-  games' `sdk` modules contain. The writer hadn't read their source for that part.
-- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0) and [decaf-emu](https://github.com/decaf-emu/decaf-emu)
-  (GPL-3.0) are references for how the Wii U's AX behaves (`ntdlib::cafe`). No code is taken from them. Where the model
-  follows their behaviour, the code was written from a description of that behaviour. The writer hadn't read their
-  source for that part. The renderer follows the DSP microcode that the system's sound library uploads.
-- [Azahar](https://github.com/azahar-emu/azahar) (GPL-2.0-or-later) is the reference for how the 3DS's DSP interface
+- [Cemu](https://github.com/cemu-project/Cemu) (MPL-2.0) is a reference for how the Wii U's AX behaves
+  (`ntdlib::cafe`). No code is taken from it. Where the model follows Cemu's behaviour, the code was written from a
+  description of that behaviour. The writer hadn't read Cemu's source for that part. The renderer follows the DSP
+  microcode that the system's sound library uploads.
+- [Azahar](https://github.com/azahar-emu/azahar) (GPL-3.0-or-later) is the reference for how the 3DS's DSP interface
   behaves (`ntdlib::ctr`). No code is taken from it. The glue between Teakra and the ARM11's side was written from a
   description of that behaviour, from 3dbrew and from Teakra's source. The writer hadn't read Azahar's source for that
   part. The models of nn::snd and nw::snd follow the sound libraries' code in a game's executable. The model of the

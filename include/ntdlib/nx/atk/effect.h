@@ -97,6 +97,10 @@ public:
     // A copy of the effect's settings, for a snapshot of the model. The copy holds the same renderer's effect.
     virtual std::unique_ptr<EffectBase> Clone() const = 0;
 
+    // The nanoseconds by which the renderer delays the samples that the effect takes: a delay's time held to the
+    // longest delay, a reverb's pre-delay, or a light limiter's look-ahead held to the longest look-ahead.
+    virtual int64_t InputDelay() const = 0;
+
     // The effect's channel count for its mode.
     int ChannelCount() const;
 
@@ -146,6 +150,7 @@ public:
     void SetEnabled(bool enabled) override; // 0xdee6ec
 
     std::unique_ptr<EffectBase> Clone() const override;
+    int64_t InputDelay() const override;
 
 private:
     int64_t max_delay_ = kDefaultMaxDelay;
@@ -198,6 +203,7 @@ public:
     void SetEnabled(bool enabled) override;       // 0x545970
 
     std::unique_ptr<EffectBase> Clone() const override;
+    int64_t InputDelay() const override;
 
 private:
     int early_mode_ = 0;
@@ -249,6 +255,7 @@ public:
     void SetEnabled(bool enabled) override; // 0xdf07e0
 
     std::unique_ptr<EffectBase> Clone() const override;
+    int64_t InputDelay() const override;
 
 private:
     int64_t attack_ = 20000;

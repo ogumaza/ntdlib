@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 // The Switch's part of the length analysis of a sequence sound (ntdlib/nwsnd/length_model.h): the model is an
-// ArchiveModel, and its frames last 5 ms. The output is what the renderer rendered in the frame. The effects ring until
-// the output is silence.
+// ArchiveModel, and its frames last 5 ms. The output is what the renderer rendered in the frame. The effects ring as
+// the engine says (Engine::EffectsRinging). The renderer's delay and reverb can keep the output at -1 for ever. With an
+// effect that the renderer runs, the effects therefore ring until the output has had no sound for a second and the
+// longest delay of a bus. Without one, they ring until the output is silence.
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -33,8 +34,7 @@ struct LengthConsole
 
     static bool Ringing(const Model& model)
     {
-        const std::span<const int16_t> output = Output(model);
-        return std::any_of(output.begin(), output.end(), [](int16_t sample) { return sample != 0; });
+        return model.engine->EffectsRinging();
     }
 
     static std::size_t VoiceCount(const Model& model)

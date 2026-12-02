@@ -31,6 +31,8 @@
 #include "ntdlib/disc/cx.h"
 #include "ntdlib/disc/error.h"
 #include "ntdlib/disc/game.h"
+#include "ntdlib/disc/tmd.h"
+#include "ntdlib/disc/u8.h"
 #include "ntdlib/dol.h"
 
 namespace ntdlib::disc::detail
@@ -40,7 +42,6 @@ namespace
 
 namespace fs = std::filesystem;
 
-constexpr uint32_t kU8Magic = 0x55AA382D;
 constexpr uint32_t kImetMagic = 0x494D4554; // "IMET"
 
 // The message for a WAD.
@@ -143,9 +144,9 @@ std::map<std::string, fs::path> FilesEndingIn(const fs::path& folder, const std:
 }
 
 // Reads a TMD. A TMD starts with its signature: the type (0x10001 for RSA-2048), the signature and padding. Its header
-// follows at 0x140. The header gives the title ID at 0x18C, the number of contents at 0x1DE and the boot content's
-// index at 0x1E0. The contents' records start at 0x1E4. Each takes 36 bytes: the content's ID, index, type, size and
-// SHA-1.
+// follows at 0x140. The header gives the title ID (ntdlib/disc/tmd.h), the number of contents at 0x1DE and the boot
+// content's index at 0x1E0. The contents' records start at 0x1E4. Each takes 36 bytes: the content's ID, index, type,
+// size and SHA-1.
 Tmd ParseTmd(const std::vector<uint8_t>& data, const std::string& name)
 {
     if (data.size() < 0x1E4 || xsflib::LoadBe32(data.data()) != 0x00010001)
@@ -153,7 +154,7 @@ Tmd ParseTmd(const std::vector<uint8_t>& data, const std::string& name)
         throw Error(name + " isn't a TMD");
     }
 
-    Tmd tmd{xsflib::LoadBe64(&data[0x18C]), xsflib::LoadBe16(&data[0x1E0]), {}};
+    Tmd tmd{xsflib::LoadBe64(&data[kTmdTitleIdOffset]), xsflib::LoadBe16(&data[0x1E0]), {}};
     const size_t count = xsflib::LoadBe16(&data[0x1DE]);
     if (data.size() < 0x1E4 + count * 36)
     {
@@ -340,11 +341,13 @@ std::string DecodeUtf16Be(std::span<const uint8_t> text)
 
 // The English name in a title's banner, its content 0, or nothing. The banner's IMET header starts at 0x80 in a title's
 // content 0. The header's names start 0x1C bytes into it: 42 UTF-16BE characters in each of ten languages, English
-// second.
+// second. In every banner read, a name is two lines of 21 characters, each up to its first NUL: the second line starts
+// at character 21. BannerName joins the two lines with one space.
 std::string BannerName(const Contents& contents)
 {
     constexpr size_t kImet = 0x80;
     constexpr size_t kName = 0x54;
+    constexpr size_t kLine = kName / 2;
     constexpr size_t kEnglish = kImet + 0x1C + kName;
     const Content* banner = Held(contents, 0);
     if (!banner || banner->data->size() < kEnglish + kName || xsflib::LoadBe32(&(*banner->data)[kImet]) != kImetMagic)
@@ -352,7 +355,11 @@ std::string BannerName(const Contents& contents)
         return "";
     }
 
-    return DecodeUtf16Be(std::span(*banner->data).subspan(kEnglish, kName));
+    const std::span<const uint8_t> name = std::span(*banner->data).subspan(kEnglish, kName);
+    const std::string first = DecodeUtf16Be(name.first(kLine));
+    const std::string second = DecodeUtf16Be(name.subspan(kLine));
+
+    return first.empty() || second.empty() ? first + second : first + " " + second;
 }
 
 // The files of a U8 archive. The archive starts with the magic 0x55AA382D, the offset of its file system table (0x20),
@@ -361,7 +368,7 @@ std::string BannerName(const Contents& contents)
 std::map<std::string, FileEntry> ReadU8(std::span<const uint8_t> archive, const std::string& name)
 {
     const std::string damaged = name + " holds a damaged U8 archive";
-    if (archive.size() < 0x20)
+    if (archive.size() < kU8HeaderSize)
     {
         throw Error(damaged);
     }

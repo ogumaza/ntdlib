@@ -15,9 +15,11 @@
 #include "xsflib/bytes.h"
 
 #include "ntdlib/arm/branch.h"
+#include "ntdlib/dol.h"
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/rom.h"
+#include "ntdlib/ppc/signatures.h"
 
 namespace ntdlib::dse
 {
@@ -32,6 +34,10 @@ constexpr std::size_t kLastCode = kHandlers - 1;
 constexpr std::size_t kFewestUnsupported = 25;
 constexpr std::size_t kMostUnsupported = 80;
 constexpr std::size_t kFewestHandlers = 30;
+
+// The farthest that a table's PowerPC handlers lie from the lowest one, in bytes. SSD's handlers fill about 5 KiB.
+// Tables of C++'s virtual functions point all over a program.
+constexpr uint32_t kMaxPpcHandlerSpan = 0x10000;
 
 // The limits of a fingerprint's walk.
 constexpr std::size_t kMaxFunctionWords = 4096;
@@ -137,31 +143,24 @@ constexpr KnownBuild kKnownBuilds[] = {
     {Build::kOldest, 0x86B637E1A3E33CC9, 0x020C2FE8 - 0x020C2904, 0x020C5850 - 0x020C2FE8, 0xD38A11D030FD0B3B},
 };
 
-uint32_t WordAt(const CodeBlock& block, uint32_t address)
-{
-    return xsflib::LoadLe32(&block.bytes[address - block.address]);
-}
-
-bool Holds(const CodeBlock& block, uint32_t address)
-{
-    return address % 4 == 0 && address >= block.address && address - block.address < block.bytes.size() / 4 * 4;
-}
+// The revolution build in the main programs of the Wii's titles. Line Attack Heroes (WiiWare, Japan,
+// 00010001-5743384A): the table at 0x802F7AF8, the lowest handler at 0x8014D69C and the core from SSD's interrupt
+// set-up (0x8014CA68) to the end of its LFOs (0x80152DBC). Pokémon Fushigi no Dungeon: Ikuzo! Arashi no Bōkendan
+// (WiiWare, Japan, 00010001-5750414A): the table at 0x803DF3B8, the lowest handler at 0x8031DBD0 and the core from
+// 0x8031CF38 to 0x80323550. Its handlers do what Line Attack Heroes' do, with some instructions in another order and
+// with notices to the game in those of codes 0x98 and 0x99. The fingerprints therefore differ. Mezase! Hikari no
+// Bōkendan (WPFJ) contains the same code at the same addresses, with the table at 0x803DF378. Susume! Honō no Bōkendan
+// (WPHJ) contains it 4 bytes higher, with the table at 0x803DF378 too. Each core contains the sequencer, the handlers,
+// the channels, the voices, the envelopes and the LFOs.
+constexpr KnownBuild kKnownRevolutionBuilds[] = {
+    {Build::kRevolution, 0xAC1760302BDDC521, 0x8014D69C - 0x8014CA68, 0x80152DBC - 0x8014D69C, 0x1EA82B43CC25E405},
+    {Build::kRevolution, 0x933B14E74A20A9EF, 0x8031DBD0 - 0x8031CF38, 0x80323550 - 0x8031DBD0, 0xDAACBB55FFC6BCBD},
+};
 
 // A Thumb function's address has bit 0 set. Its halfwords start at the address without that bit.
 bool HoldsThumb(const CodeBlock& block, uint32_t address)
 {
-    const uint32_t start = address & ~1u;
-    return (address & 1) != 0 && start >= block.address && start - block.address + 2 <= block.bytes.size();
-}
-
-bool HoldsHalf(const CodeBlock& block, uint32_t address)
-{
-    return address % 2 == 0 && address >= block.address && address - block.address + 2 <= block.bytes.size();
-}
-
-uint16_t HalfAt(const CodeBlock& block, uint32_t address)
-{
-    return xsflib::LoadLe16(&block.bytes[address - block.address]);
+    return (address & 1) != 0 && xsflib::Le16At(block.bytes, block.address, address & ~1u).has_value();
 }
 
 // Thumb's BL and BLX: a pair of halfwords. BLX goes to ARM code on a word.
@@ -261,6 +260,14 @@ uint32_t Masked(uint32_t word)
     return MaskedMovingWord(word).value_or(word);
 }
 
+// The word that a load from the literal pool of `block` at `literal` reads, with what moves left out (Masked), or
+// kUnknownFunction when the block doesn't hold the word.
+uint32_t PooledWord(const CodeBlock& block, uint32_t literal)
+{
+    const std::optional<uint32_t> word = ntr::WordAt(block.bytes, block.address, literal);
+    return word ? Masked(*word) : kUnknownFunction;
+}
+
 // The fingerprint of the code that a table of handlers reaches. The functions are numbered in the order that the walk
 // finds them, from the table's codes in order.
 class Fingerprint
@@ -272,20 +279,23 @@ public:
 
     DriverCode Of(std::size_t block, uint32_t table)
     {
+        const CodeBlock& holder = code_[block];
+        std::vector<uint32_t> handlers;
         for (std::size_t i = 0; i < kHandlers; i++)
         {
-            Mix(Id(block, WordAt(code_[block], table + 4 * static_cast<uint32_t>(i))));
+            handlers.push_back(ntr::WordAt(holder.bytes, holder.address, table + 4 * static_cast<uint32_t>(i)).value());
+        }
+
+        for (const uint32_t handler : handlers)
+        {
+            Mix(Id(block, handler));
         }
         for (std::size_t i = 0; i < functions_.size(); i++)
         {
             Walk(functions_[i].first, functions_[i].second);
         }
 
-        uint32_t lowest = 0xFFFFFFFF;
-        for (std::size_t i = 0; i < kHandlers; i++)
-        {
-            lowest = std::min(lowest, WordAt(code_[block], table + 4 * static_cast<uint32_t>(i)));
-        }
+        const uint32_t lowest = std::ranges::min(handlers);
 
         return {.table = table,
                 .block = block,
@@ -307,7 +317,8 @@ private:
     {
         const auto holds = [address](const CodeBlock& code)
         {
-            return (address & 1) != 0 ? HoldsThumb(code, address) : Holds(code, address);
+            return (address & 1) != 0 ? HoldsThumb(code, address)
+                                      : ntr::WordAt(code.bytes, code.address, address).has_value();
         };
         std::size_t block = from;
         if (!holds(code_[block]))
@@ -350,7 +361,7 @@ private:
 
         for (uint32_t address = entry; address < end; address += 4)
         {
-            const uint32_t word = WordAt(block, address);
+            const uint32_t word = ntr::WordAt(block.bytes, block.address, address).value();
             Mix(Masked(word));
             if (arm::IsBranch(word))
             {
@@ -362,7 +373,7 @@ private:
             }
             if (const std::optional<uint32_t> literal = LiteralAddress(address, word))
             {
-                Mix(Holds(block, *literal) ? Masked(WordAt(block, *literal)) : kUnknownFunction);
+                Mix(PooledWord(block, *literal));
             }
         }
     }
@@ -372,11 +383,18 @@ private:
     {
         uint32_t farthest = entry;
         std::size_t halves = 0;
-        for (uint32_t address = entry; halves < 2 * kMaxFunctionWords && HoldsHalf(block, address); address += 2)
+        for (uint32_t address = entry; halves < 2 * kMaxFunctionWords; address += 2)
         {
-            const uint16_t half = HalfAt(block, address);
+            const std::optional<uint16_t> read = xsflib::Le16At(block.bytes, block.address, address);
+            if (!read)
+            {
+                break;
+            }
+
+            const uint16_t half = *read;
             halves++;
-            if (HoldsHalf(block, address + 2) && IsThumbCall(half, HalfAt(block, address + 2)))
+            if (const std::optional<uint16_t> next = xsflib::Le16At(block.bytes, block.address, address + 2);
+                next && IsThumbCall(half, *next))
             {
                 address += 2;
                 halves++;
@@ -409,10 +427,12 @@ private:
 
         for (uint32_t address = entry; address < end; address += 2)
         {
-            const uint16_t half = HalfAt(block, address);
-            if (address + 2 < end && IsThumbCall(half, HalfAt(block, address + 2)))
+            const uint16_t half = xsflib::Le16At(block.bytes, block.address, address).value();
+            const std::optional<uint16_t> next =
+                address + 2 < end ? xsflib::Le16At(block.bytes, block.address, address + 2) : std::nullopt;
+            if (next && IsThumbCall(half, *next))
             {
-                const uint16_t second = HalfAt(block, address + 2);
+                const uint16_t second = *next;
                 Mix((half & 0xF800u) | (second & 0xF800u) << 16);
                 Mix(Id(index, ThumbCallTarget(address, half, second)));
                 address += 2;
@@ -426,7 +446,7 @@ private:
             }
             if (const std::optional<uint32_t> literal = ThumbLiteralAddress(address, half))
             {
-                Mix(Holds(block, *literal) ? Masked(WordAt(block, *literal)) : kUnknownFunction);
+                Mix(PooledWord(block, *literal));
             }
         }
     }
@@ -442,7 +462,8 @@ private:
 // block doesn't hold them all.
 std::optional<uint64_t> CoreHash(const CodeBlock& block, uint32_t start, uint32_t end)
 {
-    if (start >= end || !Holds(block, start) || !Holds(block, end - 4))
+    if (start >= end || !ntr::WordAt(block.bytes, block.address, start) ||
+        !ntr::WordAt(block.bytes, block.address, end - 4))
     {
         return std::nullopt;
     }
@@ -450,7 +471,7 @@ std::optional<uint64_t> CoreHash(const CodeBlock& block, uint32_t start, uint32_
     uint64_t hash = kFnvOffset;
     for (uint32_t address = start; address < end; address += 4)
     {
-        MixInto(hash, Masked(WordAt(block, address)));
+        MixInto(hash, Masked(ntr::WordAt(block.bytes, block.address, address).value()));
     }
 
     return hash;
@@ -460,7 +481,8 @@ std::optional<uint64_t> CoreHash(const CodeBlock& block, uint32_t start, uint32_
 // literal pool reads as the word with what moves left out.
 std::optional<uint64_t> ThumbCoreHash(const CodeBlock& block, uint32_t start, uint32_t end)
 {
-    if (start >= end || !HoldsHalf(block, start) || !HoldsHalf(block, end - 2))
+    if (start >= end || !xsflib::Le16At(block.bytes, block.address, start) ||
+        !xsflib::Le16At(block.bytes, block.address, end - 2))
     {
         return std::nullopt;
     }
@@ -468,7 +490,8 @@ std::optional<uint64_t> ThumbCoreHash(const CodeBlock& block, uint32_t start, ui
     std::vector<bool> literal((end - start) / 2);
     for (uint32_t address = start; address < end; address += 2)
     {
-        const std::optional<uint32_t> pool = ThumbLiteralAddress(address, HalfAt(block, address));
+        const std::optional<uint32_t> pool =
+            ThumbLiteralAddress(address, xsflib::Le16At(block.bytes, block.address, address).value());
         if (pool && *pool >= start && *pool + 4 <= end)
         {
             literal[(*pool - start) / 2] = true;
@@ -478,15 +501,17 @@ std::optional<uint64_t> ThumbCoreHash(const CodeBlock& block, uint32_t start, ui
     uint64_t hash = kFnvOffset;
     for (uint32_t address = start; address < end; address += 2)
     {
-        const uint16_t half = HalfAt(block, address);
+        const uint16_t half = xsflib::Le16At(block.bytes, block.address, address).value();
+        const std::optional<uint16_t> next =
+            address + 2 < end ? xsflib::Le16At(block.bytes, block.address, address + 2) : std::nullopt;
         if (literal[(address - start) / 2])
         {
-            MixInto(hash, Masked(WordAt(block, address)));
+            MixInto(hash, Masked(ntr::WordAt(block.bytes, block.address, address).value()));
             address += 2;
         }
-        else if (address + 2 < end && IsThumbCall(half, HalfAt(block, address + 2)))
+        else if (next && IsThumbCall(half, *next))
         {
-            MixInto(hash, (half & 0xF800u) | (HalfAt(block, address + 2) & 0xF800u) << 16);
+            MixInto(hash, (half & 0xF800u) | (*next & 0xF800u) << 16);
             address += 2;
         }
         else
@@ -498,46 +523,173 @@ std::optional<uint64_t> ThumbCoreHash(const CodeBlock& block, uint32_t start, ui
     return hash;
 }
 
-// Whether the 112 words at `table` have a table's shape. Each handler starts with an instruction that always runs. The
-// handlers are all ARM code or all Thumb code.
-bool IsTable(const CodeBlock& block, uint32_t table)
+// The handler that the codes the build doesn't support share, where the 112 handlers of a table have a table's shape:
+// that handler serves 25 to 80 codes, code 0xFF uses it and code 0x98 doesn't, and at least 30 handlers differ. Nothing
+// otherwise.
+std::optional<uint32_t> UnsupportedHandler(std::span<const uint32_t> handlers)
 {
     std::map<uint32_t, std::size_t> counts;
-    for (std::size_t i = 0; i < kHandlers; i++)
+    for (const uint32_t handler : handlers)
     {
-        counts[WordAt(block, table + 4 * static_cast<uint32_t>(i))]++;
+        counts[handler]++;
     }
     const auto most =
         std::ranges::max_element(counts, [](const auto& a, const auto& b) { return a.second < b.second; });
-    const uint32_t unsupported = most->first;
-    const auto starts_code = [&block, unsupported](const auto& handler)
+    if (most->second < kFewestUnsupported || most->second > kMostUnsupported || counts.size() < kFewestHandlers ||
+        handlers[kTrackEnd] == most->first || handlers[kLastCode] != most->first)
     {
-        if ((handler.first & 1) != (unsupported & 1))
+        return std::nullopt;
+    }
+
+    return most->first;
+}
+
+// Whether the 112 words at `table` have a table's shape (UnsupportedHandler). Each handler starts with an instruction
+// that always runs. The handlers are all ARM code or all Thumb code.
+bool IsTable(const CodeBlock& block, uint32_t table)
+{
+    std::vector<uint32_t> handlers;
+    for (std::size_t i = 0; i < kHandlers; i++)
+    {
+        handlers.push_back(ntr::WordAt(block.bytes, block.address, table + 4 * static_cast<uint32_t>(i)).value());
+    }
+    const std::optional<uint32_t> unsupported = UnsupportedHandler(handlers);
+    if (!unsupported)
+    {
+        return false;
+    }
+
+    const auto starts_code = [&block, thumb = *unsupported & 1](uint32_t handler)
+    {
+        if ((handler & 1) != thumb)
         {
             return false;
         }
-        if ((handler.first & 1) != 0)
+        if ((handler & 1) != 0)
         {
-            const uint16_t half = HalfAt(block, handler.first & ~1u);
+            const uint16_t half = xsflib::Le16At(block.bytes, block.address, handler & ~1u).value();
             return half != 0 && (half & 0xF000) != 0xD000;
         }
-        return WordAt(block, handler.first) >> 28 == 0xE;
+        return ntr::WordAt(block.bytes, block.address, handler).value() >> 28 == 0xE;
     };
 
-    return std::ranges::all_of(counts, starts_code) && most->second >= kFewestUnsupported &&
-           most->second <= kMostUnsupported && counts.size() >= kFewestHandlers &&
-           WordAt(block, table + 4 * kTrackEnd) != unsupported && WordAt(block, table + 4 * kLastCode) == unsupported;
+    return std::ranges::all_of(handlers, starts_code);
+}
+
+// The handlers of a table, each once, in the order of their addresses.
+std::vector<uint32_t> Distinct(std::span<const uint32_t> handlers)
+{
+    std::vector<uint32_t> distinct(handlers.begin(), handlers.end());
+    std::ranges::sort(distinct);
+    const auto [end, last] = std::ranges::unique(distinct);
+    distinct.erase(end, last);
+
+    return distinct;
+}
+
+// The PowerPC function at `address` in `dol`, up to its first exit (ppc::FunctionWords). Empty where no section
+// contains the address.
+std::span<const uint8_t> PpcFunction(const Dol& dol, uint32_t address)
+{
+    const std::span<const uint8_t> from = dol.At(address);
+    return from.first(4 * ppc::FunctionWords(from, kMaxFunctionWords));
+}
+
+// Whether `word` points to a word in a section of `dol`.
+bool PointsIntoDol(const Dol& dol, uint32_t word)
+{
+    return word % 4 == 0 && dol.At(word).size() >= 4;
+}
+
+// The handlers of the 112 words at `table` in `dol`, where they have a table's shape (UnsupportedHandler), each points
+// to code in `dol`, and each starts a function within 64 KiB of the lowest handler and past the end of the one below it
+// (ppc::FunctionWords). Nothing otherwise.
+std::optional<std::vector<uint32_t>> PpcHandlers(const Dol& dol, uint32_t table)
+{
+    std::vector<uint32_t> handlers;
+    for (std::size_t i = 0; i < kHandlers; i++)
+    {
+        const uint32_t handler = dol.Word(table + 4 * static_cast<uint32_t>(i), "the table of handlers");
+        if (!PointsIntoDol(dol, handler))
+        {
+            return std::nullopt;
+        }
+        handlers.push_back(handler);
+    }
+    if (!UnsupportedHandler(handlers))
+    {
+        return std::nullopt;
+    }
+
+    // The jump table of a switch points into one function. No handler of SSD's table starts inside another.
+    const std::vector<uint32_t> distinct = Distinct(handlers);
+    if (distinct.back() - distinct.front() >= kMaxPpcHandlerSpan)
+    {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i + 1 < distinct.size(); i++)
+    {
+        const uint32_t end = distinct[i] + static_cast<uint32_t>(PpcFunction(dol, distinct[i]).size());
+        if (distinct[i + 1] < end)
+        {
+            return std::nullopt;
+        }
+    }
+
+    return handlers;
+}
+
+// The fingerprint of a table of PowerPC handlers: the table's shape (the first code that uses each code's handler),
+// then the masked words (ppc::MaskedHash) of each handler, in the order of the codes that first use them.
+uint64_t PpcFingerprint(const Dol& dol, std::span<const uint32_t> handlers)
+{
+    uint64_t hash = kFnvOffset;
+    std::vector<uint32_t> seen;
+    for (const uint32_t handler : handlers)
+    {
+        const auto first = std::ranges::find(handlers, handler);
+        MixInto(hash, static_cast<uint32_t>(first - handlers.begin()));
+        if (std::ranges::find(seen, handler) == seen.end())
+        {
+            seen.push_back(handler);
+        }
+    }
+    for (const uint32_t handler : seen)
+    {
+        const uint64_t words = ppc::MaskedHash(PpcFunction(dol, handler));
+        MixInto(hash, static_cast<uint32_t>(words));
+        MixInto(hash, static_cast<uint32_t>(words >> 32));
+    }
+
+    return hash;
 }
 
 } // namespace
+
+std::vector<CodeBlock> CodeBlocksOf(std::span<const ntr::LoadedCode> code)
+{
+    std::vector<CodeBlock> blocks;
+    for (const ntr::LoadedCode& part : code)
+    {
+        blocks.push_back({part.address, part.bytes});
+    }
+
+    return blocks;
+}
 
 std::size_t ArmFunctionWords(const CodeBlock& block, uint32_t entry)
 {
     uint32_t farthest = entry;
     std::size_t words = 0;
-    for (uint32_t address = entry; words < kMaxFunctionWords && Holds(block, address); address += 4)
+    for (uint32_t address = entry; words < kMaxFunctionWords; address += 4)
     {
-        const uint32_t word = WordAt(block, address);
+        const std::optional<uint32_t> read = ntr::WordAt(block.bytes, block.address, address);
+        if (!read)
+        {
+            break;
+        }
+
+        const uint32_t word = *read;
         words++;
         if (arm::IsBranch(word) && !arm::IsLink(word))
         {
@@ -563,10 +715,17 @@ std::vector<DriverCode> FindDriverCode(std::span<const CodeBlock> code)
     {
         const CodeBlock& block = code[b];
         std::size_t run = 0;
-        for (uint32_t address = block.address; Holds(block, address); address += 4)
+        for (uint32_t address = block.address;; address += 4)
         {
-            const uint32_t word = WordAt(block, address);
-            run = Holds(block, word) || HoldsThumb(block, word) ? run + 1 : 0;
+            const std::optional<uint32_t> word = ntr::WordAt(block.bytes, block.address, address);
+            if (!word)
+            {
+                break;
+            }
+
+            const bool points_into_block =
+                ntr::WordAt(block.bytes, block.address, *word).has_value() || HoldsThumb(block, *word);
+            run = points_into_block ? run + 1 : 0;
             if (run < kHandlers)
             {
                 continue;
@@ -621,13 +780,70 @@ std::optional<Build> BuildOf(const ntr::Rom& rom)
         return std::nullopt;
     }
 
-    std::vector<CodeBlock> code;
-    for (const ntr::LoadedCode& part : loaded)
+    return BuildOf(CodeBlocksOf(loaded));
+}
+
+std::vector<DriverCode> FindDriverCode(const Dol& dol)
+{
+    std::vector<DriverCode> found;
+    const std::vector<Dol::Section>& sections = dol.Sections();
+    for (std::size_t s = 0; s < sections.size(); s++)
     {
-        code.push_back({part.address, part.bytes});
+        const Dol::Section& section = sections[s];
+        std::size_t run = 0;
+        for (std::size_t at = 0; at + 4 <= section.data.size(); at += 4)
+        {
+            run = PointsIntoDol(dol, xsflib::LoadBe32(&section.data[at])) ? run + 1 : 0;
+            if (run < kHandlers)
+            {
+                continue;
+            }
+
+            const uint32_t table = section.address + static_cast<uint32_t>(at + 4 - 4 * kHandlers);
+            const std::optional<std::vector<uint32_t>> handlers = PpcHandlers(dol, table);
+            if (!handlers)
+            {
+                continue;
+            }
+
+            const std::vector<uint32_t> distinct = Distinct(*handlers);
+            std::size_t words = 0;
+            for (const uint32_t handler : distinct)
+            {
+                words += PpcFunction(dol, handler).size() / 4;
+            }
+            found.push_back({.table = table,
+                             .block = s,
+                             .lowest_handler = distinct.front(),
+                             .fingerprint = PpcFingerprint(dol, *handlers),
+                             .functions = distinct.size(),
+                             .words = words});
+        }
     }
 
-    return BuildOf(code);
+    return found;
+}
+
+std::optional<Build> BuildOf(const Dol& dol)
+{
+    for (const DriverCode& driver : FindDriverCode(dol))
+    {
+        for (const KnownBuild& known : kKnownRevolutionBuilds)
+        {
+            if (driver.fingerprint != known.fingerprint)
+            {
+                continue;
+            }
+            const std::span<const uint8_t> core = dol.At(driver.lowest_handler - known.core_before);
+            const std::size_t size = known.core_before + known.core_after;
+            if (core.size() >= size && ppc::MaskedHash(core.first(size)) == known.core_hash)
+            {
+                return known.build;
+            }
+        }
+    }
+
+    return std::nullopt;
 }
 
 const char* NameOf(Build build)
@@ -642,6 +858,8 @@ const char* NameOf(Build build)
         return "late middle";
     case Build::kOldest:
         return "oldest";
+    case Build::kRevolution:
+        return "revolution";
     case Build::kLater:
         break;
     }

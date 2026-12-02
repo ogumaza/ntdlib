@@ -35,6 +35,16 @@ std::optional<ArchiveSelection> SelectionOf(std::span<const NamedFile> files, co
     return selection;
 }
 
+void LoadSet(std::span<const NamedFile> files, const SequenceSet& set, std::optional<uint16_t> effect,
+             LoadedFiles& loaded)
+{
+    const auto file_of = [files](const std::size_t file)
+    {
+        return &files[file].bytes;
+    };
+    LoadSet(set.file, set.banks, set.main_bank, effect, file_of, loaded);
+}
+
 SequenceFiles LoadedFiles::Files() const
 {
     SequenceFiles files;

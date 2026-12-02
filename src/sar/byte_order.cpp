@@ -15,6 +15,7 @@
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
 
+#include "common/byte_order_copy.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sar/stream_file.h"
@@ -52,44 +53,14 @@ constexpr int kSendsOption = 8;
 constexpr uint32_t kCtrOriginalLoopStartVersion = 0x02010100;
 constexpr uint32_t kOriginalLoopStartVersion = 0x00010200;
 
-// A file's bytes in a byte order: the file's or the other. Each field that the walk reads goes into the copy in that
-// order. The walk marks the bytes of each field. A field that overlaps another field throws, and so does a byte that no
-// field holds and that isn't zero.
-class Swap
+// A file's bytes in a byte order: the file's or the other (ntdlib::detail::ByteOrderCopy), with the walk's references
+// and the structures that it has walked. A byte that no field contains has to be zero.
+class Swap : public ntdlib::detail::ByteOrderCopy
 {
 public:
     Swap(std::span<const uint8_t> file, bool big_endian, bool out_big_endian)
-        : in_(file, big_endian),
-          out_(file.begin(), file.end()),
-          fields_(file.size(), Field::kNone),
-          out_big_endian_(out_big_endian)
+        : ByteOrderCopy(file, big_endian, out_big_endian), out_big_endian_(out_big_endian)
     {
-    }
-
-    uint8_t U8(std::size_t at)
-    {
-        const uint8_t value = in_.U8(at);
-        Mark(at, 1);
-
-        return value;
-    }
-
-    uint16_t U16(std::size_t at)
-    {
-        const uint16_t value = in_.U16(at);
-        Mark(at, 2);
-        out_big_endian_ ? xsflib::StoreBe16(&out_[at], value) : xsflib::StoreLe16(&out_[at], value);
-
-        return value;
-    }
-
-    uint32_t U32(std::size_t at)
-    {
-        const uint32_t value = in_.U32(at);
-        Mark(at, 4);
-        out_big_endian_ ? xsflib::StoreBe32(&out_[at], value) : xsflib::StoreLe32(&out_[at], value);
-
-        return value;
     }
 
     // A reference: its type, 2 bytes of padding and an offset. Returns the type and the offset.
@@ -101,32 +72,24 @@ public:
         return {type, static_cast<int32_t>(U32(at + 4))};
     }
 
-    // Bytes that stay as they are.
-    void Bytes(std::size_t at, std::size_t count)
-    {
-        in_.Sub(at, count);
-        for (std::size_t k = 0; k < count; ++k)
-        {
-            Mark(at + k, 1);
-        }
-    }
-
-    // The copy, with `version` in the header. Throws xsflib::FormatError for a byte that no field holds and that isn't
-    // zero.
+    // The copy, with `version` in the header. Throws xsflib::FormatError for a byte that no field contains and that
+    // isn't zero.
     std::vector<uint8_t> Take(uint32_t version)
     {
-        for (std::size_t k = 0; k < fields_.size(); ++k)
+        std::vector<uint8_t> out = ByteOrderCopy::Take();
+        for (std::size_t k = 0; k < out.size(); ++k)
         {
-            if (fields_[k] == Field::kNone && out_[k] != 0)
+            if (!Marked(k) && out[k] != 0)
             {
                 char message[96];
                 std::snprintf(message, sizeof(message), "a byte at 0x%zX that no known structure holds", k);
                 throw xsflib::FormatError(message);
             }
         }
-        out_big_endian_ ? xsflib::StoreBe32(&out_[8], version) : xsflib::StoreLe32(&out_[8], version);
 
-        return std::move(out_);
+        out_big_endian_ ? xsflib::StoreBe32(&out[8], version) : xsflib::StoreLe32(&out[8], version);
+
+        return out;
     }
 
     // Whether the walk has walked the structure of kind `kind` at `at` already. Marks it walked.
@@ -136,47 +99,6 @@ public:
     }
 
 private:
-    // What a byte of the file holds: no field yet, the first byte of a field of 1, 2 or 4 bytes, or a later byte.
-    enum class Field : uint8_t
-    {
-        kNone,
-        kFirstOf1,
-        kFirstOf2,
-        kFirstOf4,
-        kLater,
-    };
-
-    // Marks the `size` bytes of a field at `at`. The same field can come again, from a structure that two others share.
-    // Throws xsflib::FormatError for a field that overlaps another.
-    void Mark(std::size_t at, std::size_t size)
-    {
-        const Field first = size == 1 ? Field::kFirstOf1 : size == 2 ? Field::kFirstOf2 : Field::kFirstOf4;
-        bool same = fields_[at] == first;
-        bool free = fields_[at] == Field::kNone;
-        for (std::size_t k = 1; k < size; ++k)
-        {
-            same = same && fields_[at + k] == Field::kLater;
-            free = free && fields_[at + k] == Field::kNone;
-        }
-        if (same)
-        {
-            return;
-        }
-        if (!free)
-        {
-            throw xsflib::FormatError("structures that overlap");
-        }
-
-        fields_[at] = first;
-        for (std::size_t k = 1; k < size; ++k)
-        {
-            fields_[at + k] = Field::kLater;
-        }
-    }
-
-    xsflib::Reader in_;
-    std::vector<uint8_t> out_;
-    std::vector<Field> fields_;
     bool out_big_endian_ = false;
     std::set<std::pair<int, std::size_t>> walked_;
 };

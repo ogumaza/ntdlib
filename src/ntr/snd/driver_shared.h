@@ -31,22 +31,9 @@
 namespace ntdlib::ntr::snd
 {
 
-// The sound unit's registers.
-constexpr uint32_t kChannelRegisters = 0x04000400;
-
 constexpr uint32_t kMixRegister = 0x04000501;
 
 constexpr uint32_t kCaptureControl = 0x04000508;
-
-inline uint32_t ChannelRegister(int channel, uint32_t offset)
-{
-    if (channel >= kChannelCount)
-    {
-        return kGrownChannelRegisters + static_cast<uint32_t>(channel - kChannelCount) * kGrownChannelBytes + offset;
-    }
-
-    return kChannelRegisters + static_cast<uint32_t>(channel) * 0x10 + offset;
-}
 
 // The lowest level of a channel, in 0.1 dB. The volume field of SOUNDxCNT holds 0 there.
 constexpr int32_t kSilent = -723;

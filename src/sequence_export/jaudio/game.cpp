@@ -29,6 +29,7 @@
 #include "xsflib/binary.h"
 #include "xsflib/files.h"
 #include "xsflib/sha1.h"
+#include "xsflib/text.h"
 
 #include "ntdlib/disc/error.h"
 #include "ntdlib/disc/game.h"
@@ -60,7 +61,7 @@ namespace
 
 namespace fs = std::filesystem;
 
-using ntdlib::detail::FileNameOf;
+using ntdlib::FileNameOf;
 using ntdlib::detail::FolderOf;
 using xsflib::AsciiLower;
 using xsflib::Utf8;
@@ -837,21 +838,24 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // The game starts LuigiSings through 0x8018c274 in the USA release's main.dol. That function and the game's
         // frame pick the root's children that play and the tempo from the game's state (kSingingStates in
         // jaudio/luigis_mansion_states.h). The game never plays the piece with every child. Each state gets an
-        // arrangement, named after the state's label, except the shrunk states.
+        // arrangement, named after the state's label.
         namespace luigis_mansion = ntdlib::jaudio::luigis_mansion;
         for (const luigis_mansion::SingingState& singing : luigis_mansion::kSingingStates)
         {
-            if (singing.shrunk)
+            // The children that don't play get a volume of 0. While Luigi is shrunk, the tune child takes the pitch
+            // ratio through the sound's handle.
+            SequenceState state{.child_volumes = SilentChildren(static_cast<uint16_t>(~singing.Playing())),
+                                .tempo_ratio = singing.Tempo()};
+            for (uint8_t child = 0; child < 16; child++)
             {
-                continue;
+                if (singing.Pitch(child) != 1.0f)
+                {
+                    state.child_pitches[child] = singing.Pitch(child);
+                }
             }
-
-            // The children that don't play get a volume of 0.
-            rules.arrangements.push_back(
-                {.sound = luigis_mansion::kLuigiSings,
-                 .suffix = SuffixOf(luigis_mansion::LabelOf(singing)),
-                 .state = {.child_volumes = SilentChildren(static_cast<uint16_t>(~singing.Playing())),
-                           .tempo_ratio = singing.Tempo()}});
+            rules.arrangements.push_back({.sound = luigis_mansion::kLuigiSings,
+                                          .suffix = SuffixOf(luigis_mansion::LabelOf(singing)),
+                                          .state = std::move(state)});
         }
 
         rules.only_arranged.push_back(luigis_mansion::kLuigiSings);
@@ -1995,6 +1999,7 @@ void Game::FindSequences()
     // sequence archive starts at the start of its file. A sound of a sequence block starts at the block's start.
     std::vector<bool> played(sequence_files_.size());
     std::map<uint16_t, uint8_t> unnamed; // the volume of the first JAudio1 sound that plays each file
+    std::set<std::string> file_names;    // the files' names that JAudio1 sounds have taken, in lowercase
     const auto effects = std::find_if(sequence_files_.begin(), sequence_files_.end(),
                                       [&](const ArchiveFile& f) { return jaudio1_ && f.id == effects_file_; });
     std::vector<SequenceSound> effect_sounds; // they come last, and the other sequences keep their places
@@ -2106,7 +2111,10 @@ void Game::FindSequences()
 
             // A JAudio1 sequence takes its name from the name file. Without one, it takes its file's name. A later
             // sound without a name that plays the same file at the same volume would give the same conversion. It's
-            // left out. One at another volume keeps the name of its ID.
+            // left out. One at another volume keeps the name of its ID. Two files of an archive can have one name,
+            // such as Luigi's Mansion's Mario for the sounds 0x80000005 and 0x80000009. A sound whose file's name an
+            // earlier sound has taken adds its ID in hex to the name, such as Mario_80000009. A name from the name
+            // file counts as taken too. The name then stays the same whatever the list holds before it.
             if (jaudio1_)
             {
                 const auto named = names_.find(s.Id());
@@ -2114,6 +2122,7 @@ void Game::FindSequences()
                 if (named != names_.end())
                 {
                     seq.name = named->second;
+                    file_names.insert(AsciiLower(seq.name));
                 }
                 else if (!fresh && first->second == s.volume)
                 {
@@ -2122,6 +2131,10 @@ void Game::FindSequences()
                 else if (fresh && !file->name.empty())
                 {
                     seq.name = file->name.substr(0, file->name.rfind('.'));
+                    if (!file_names.insert(AsciiLower(seq.name)).second)
+                    {
+                        seq.name += "_" + xsflib::Hex(s.Id(), 8).substr(2);
+                    }
                 }
             }
             file_rules(seq, *file);

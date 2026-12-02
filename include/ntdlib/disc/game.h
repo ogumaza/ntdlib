@@ -87,7 +87,7 @@ struct GameFiles
     // game's partition header). Title returns the title in UTF-8. The header gives it in Shift-JIS on a Japanese disc,
     // and in Windows-1252 on any other. `region` shows whether the disc is Japanese. Without it, the ID's region letter
     // does: 'J' is Japan. A byte that doesn't decode becomes %XX. A title's four-character ID comes from the end of its
-    // title ID, and its title from its banner.
+    // title ID. Its title is the English name in its banner, both lines joined by a space, or else the game ID.
     std::string GameId() const;
     std::string Title() const;
 

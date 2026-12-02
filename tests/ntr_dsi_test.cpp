@@ -627,8 +627,8 @@ void TestSha1()
     XSFLIB_CHECK(error.find("callback 0x02001000") != std::string::npos);
 
     // A DS has no SHA-1 calls.
-    const Bytes ds_image = HaltingImage(0);
-    const Rom ds_rom = Rom::Parse(ds_image);
+    const Bytes nitro_image = HaltingImage(0);
+    const Rom ds_rom = Rom::Parse(nitro_image);
     Machine ds(ds_rom);
     error.clear();
     try

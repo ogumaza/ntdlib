@@ -41,9 +41,10 @@ std::string Label(const SequenceRef& sequence);
 // Whether a rip tool's --bgm picks `sequence` as music: a song is music, and a sound effect isn't.
 bool IsMusic(const SequenceRef& sequence);
 
-// The songs of `files`, then each sound effect of each of their banks of sound effects, in the order of the files,
-// whose labels match `only`, and with `bgm` only the songs. A slot of a bank of sound effects without a sequence plays
-// nothing, and a bank that can't be read gives no sound effects.
+// The songs of `files` (FindSongSets, then the Wii's big-endian songs), then each sound effect of each of their banks
+// of sound effects, in the order of the files, whose labels match `only`, and with `bgm` only the songs. A slot of a
+// bank of sound effects without a sequence plays nothing, and a bank that can't be read gives no sound effects. The
+// Wii's big-endian banks of sound effects give none yet.
 std::vector<Job> SelectSequences(std::span<const NamedFile> files, const std::regex& only, bool bgm);
 
 // What `sequence` requires that `files` don't hold: its file, the song's wave bank, the banks of the effect's list, and

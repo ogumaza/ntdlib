@@ -70,39 +70,63 @@ std::vector<int16_t> DecodeAfcFrames(std::span<const uint8_t> data, uint32_t sam
 std::vector<int16_t> DecodeDspAdpcm(std::span<const uint8_t> data, uint32_t samples, std::span<const int16_t, 16> coefs,
                                     int16_t hist1, int16_t hist2, DspAdpcmSum sum)
 {
+    // The first frame takes its predictor and scale from its first byte, as each later frame does.
+    const uint8_t pred_scale = data.empty() ? 0 : data[0];
+    return DecodeDspAdpcmFrom(data, 0, samples, coefs, pred_scale, hist1, hist2, sum);
+}
+
+std::vector<int16_t> DecodeDspAdpcmFrom(std::span<const uint8_t> data, uint32_t start, uint32_t end,
+                                        std::span<const int16_t, 16> coefs, uint8_t pred_scale, int16_t hist1,
+                                        int16_t hist2, DspAdpcmSum sum)
+{
     std::vector<int16_t> out;
-    out.reserve(std::min<std::size_t>(
-        samples, (data.size() + kDspAdpcmFrameBytes - 1) / kDspAdpcmFrameBytes * kDspAdpcmFrameSamples));
-    int32_t h1 = hist1, h2 = hist2;
-    for (std::size_t frame = 0; out.size() < samples; frame++)
+    if (end > start)
     {
-        const std::size_t base = frame * kDspAdpcmFrameBytes;
-        if (base >= data.size())
+        out.reserve(std::min<std::size_t>(
+            end - start, (data.size() + kDspAdpcmFrameBytes - 1) / kDspAdpcmFrameBytes * kDspAdpcmFrameSamples));
+    }
+    int32_t h1 = hist1, h2 = hist2;
+    uint8_t ps = pred_scale;
+    for (uint32_t s = start; s < end; s++)
+    {
+        const std::size_t frame = s / kDspAdpcmFrameSamples * kDspAdpcmFrameBytes;
+        const std::size_t within = s % kDspAdpcmFrameSamples;
+        const std::size_t byte = frame + 1 + within / 2;
+        if (byte >= data.size())
         {
             break;
         }
-
-        const uint8_t ps = data[base];
-        const std::size_t predictor = (ps >> 4) & 7;
-        const int32_t shift = ps & 0x0f;
-        const int32_t c1 = coefs[predictor * 2], c2 = coefs[predictor * 2 + 1];
-        for (std::size_t i = 0; i < kDspAdpcmFrameSamples && out.size() < samples; i++)
+        if (within == 0 && s != start)
         {
-            const std::size_t byte = base + 1 + i / 2;
-            if (byte >= data.size())
-            {
-                break;
-            }
-
-            const int32_t nibble = (i & 1) ? (data[byte] & 0x0f) : (data[byte] >> 4); // high nibble first
-            const int16_t s = DspAdpcmSample(SignedNibble(nibble), shift, c1, c2, h1, h2, sum);
-            h2 = h1;
-            h1 = s;
-            out.push_back(s);
+            ps = data[frame];
         }
+
+        const int32_t nibble = (within & 1) != 0 ? (data[byte] & 0x0f) : (data[byte] >> 4);
+        const std::size_t predictor = (ps >> 4) & 7;
+        const int16_t sample = DspAdpcmSample(SignedNibble(nibble), ps & 0x0f, coefs[predictor * 2],
+                                              coefs[predictor * 2 + 1], h1, h2, sum);
+        h2 = h1;
+        h1 = sample;
+        out.push_back(sample);
     }
 
     return out;
+}
+
+uint32_t AddDspAdpcmRepeat(std::vector<int16_t>& pcm, std::span<const uint8_t> data, uint32_t loop_start,
+                           std::span<const int16_t, 16> coefs, const DspAdpcmLoopState& state, DspAdpcmSum sum)
+{
+    const auto loop_end = static_cast<uint32_t>(pcm.size());
+    const std::vector<int16_t> repeat =
+        DecodeDspAdpcmFrom(data, loop_start, loop_end, coefs, state.pred_scale, state.hist1, state.hist2, sum);
+    if (std::equal(repeat.begin(), repeat.end(), pcm.begin() + loop_start))
+    {
+        return loop_start;
+    }
+
+    pcm.insert(pcm.end(), repeat.begin(), repeat.end());
+
+    return loop_end;
 }
 
 std::vector<int16_t> DecodeImaAdpcm(std::span<const uint8_t> data, uint32_t samples, int16_t sample, uint8_t index)

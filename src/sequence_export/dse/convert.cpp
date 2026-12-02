@@ -141,7 +141,7 @@ sf2::Zone RegionZone(const TunedZone& tuned, uint16_t sample, bool loop, double 
     const ZoneTuning& tuning = tuned.tuning;
     const Sf2Envelope e = ConvertEnvelope(z.envelope, tick_microseconds);
     const double headroom = ZoneHeadroomDb(z, target.linear_pans);
-    const double position = target.linear_pans ? LinearPanPosition(z.pan) : PanPosition(z.pan);
+    const double position = target.linear_pans ? LinearPanPosition(z.pan) : PanPositionOf(z.build, z.pan);
     sf2::ZoneValues values;
     values.keys = {z.low_key, z.high_key};
     values.velocities = {z.low_velocity, z.high_velocity};
@@ -242,13 +242,13 @@ private:
 
 double ZoneLevel(const PresetZone& zone)
 {
-    return VolumeLevel(zone) * PanGain(zone.pan) / PanGain(64);
+    return VolumeLevel(zone) * PanGainOf(zone.build, zone.pan) / PanGainOf(zone.build, 64);
 }
 
 double ZoneHeadroomDb(const PresetZone& zone, bool linear_pans)
 {
     const double level = linear_pans ? VolumeLevel(zone) : ZoneLevel(zone);
-    const double cut = linear_pans ? 0.0 : ntdlib::sequence_export::PanCut();
+    const double cut = linear_pans ? 0.0 : PanCutOf(zone.build);
     return level > 0.0 ? (cut - 200.0 * std::log10(level)) / 10.0 : std::numeric_limits<double>::infinity();
 }
 
@@ -347,7 +347,7 @@ ntdlib::sequence_export::BankConversion ConvertBank(const ntdlib::dse::WaveBank&
                                                     const std::string& name, const std::string& program,
                                                     ntdlib::dse::Build build)
 {
-    const auto id = xsflib::LoadLe16(&bank.header[0x0E]);
+    const auto id = bank.Id();
     const auto key_of = [&bank, id, build](uint32_t p)
     {
         const auto number = static_cast<uint16_t>(p);

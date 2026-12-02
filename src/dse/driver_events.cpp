@@ -383,6 +383,21 @@ void Driver::State::RunEvent(Sequence& sequence, TrackState& track, uint8_t code
         channel.optional_volume = next();
         break;
     case kSkipTwo:
+        if (revolution)
+        {
+            // 0x8014DDA0: a send level of the channel, for a send from 0 to 2. Each voice of the channel takes it in
+            // its next update.
+            const uint8_t send = next();
+            const uint8_t level = next();
+            if (send < channel.sends.size())
+            {
+                channel.sends[send] = level;
+                FlagVoices(channel, 0x80);
+            }
+            break;
+        }
+        at += 2;
+        break;
     case kSkipTwoAgain:
         at += 2;
         break;

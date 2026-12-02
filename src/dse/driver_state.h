@@ -56,7 +56,7 @@ struct Voice
     uint16_t note_off = 0;
     uint16_t flags = 0;
     uint16_t index = 0;
-    uint16_t bit = 0;
+    uint64_t bit = 0;
     uint8_t key = 0;
     int8_t wave = 0;
     uint8_t bend_range = 0;
@@ -82,6 +82,25 @@ struct Voice
     int track = -1;           // the track whose note started the voice, for a performer
     int16_t jitter = 0;       // the note's random change of pitch, for a performer
     uint8_t group_voices = 0; // the voices of a channel that the key group allows, or 0 for any, for a performer
+
+    // The revolution build's side of the voice on AX (0x80150B00): the frequency in Hz (voice + 0x13C), the level out
+    // of 32,768 (+ 0x140), the pan (+ 0x142) and the levels of the sends to buses A and B (+ 0x144 and + 0x146).
+    int32_t frequency = 0;
+    uint16_t level = 0;
+    uint8_t pan_index = 0x40;
+    std::array<uint16_t, 2> send_levels = {};
+    // The voice's AX voice: whether SSD holds one for the voice (SSD's record + 0x154, from the voice's start on AX
+    // until SSD stops or frees it), whether it plays, its ratio of the output's rate (16.16), the samples it has passed
+    // (16.16), and its wave's samples and loop flag, from the wave's DSP ADPCM header.
+    bool ax_voice = false;
+    bool ax_playing = false;
+    // Whether the voice's AXVPB shows it running (AXVPB + 0x38), as SSD's check of its voices reads it (0x8015104C).
+    // SSD's starts and stops set it at once. AX's end of a one-shot wave reaches it a frame later (PlayAxFrame).
+    bool ax_running = false;
+    uint32_t ratio = 0;
+    uint64_t position = 0;
+    uint32_t wave_samples = 0;
+    bool wave_loops = false;
 };
 
 // A node of the driver's list of the notes that the channels hold.
@@ -124,6 +143,7 @@ struct Channel
     uint8_t optional_volume = 0;
     uint8_t bend_range = 0;
     std::array<uint8_t, 10> unknown5a = {}; // byte 7 selects the LFO that events 0xF0 to 0xF3 set
+    std::array<uint8_t, 3> sends = {};      // the revolution build's send levels (0xCB)
     EnvelopeParameters envelope;
     std::array<LfoSettings, 4> lfos = {};
     int voice_list = kNone;
@@ -395,7 +415,7 @@ struct Driver::State
     // 0x02073EDC: starts a voice for each split that holds the note. The earlier and middle builds (0x0206496C in
     // Explorers of Time's ARM9 binary) first test the program, then draw the jitter, then the key in the channel's
     // region. Each of their voices takes the note's duration.
-    uint16_t StartNote(Channel& channel, const Note& given);
+    uint64_t StartNote(Channel& channel, const Note& given);
 
     // 0x02074CF4
     static void SetEnvelopeOverride(EnvelopeParameters& parameters, const EnvelopeParameters& override);
@@ -588,13 +608,36 @@ struct Driver::State
     void WriteCommands(ntr::snd::CommandList& list);
 
     // 0x0207457C
-    void CheckEndedChannels(uint16_t channel_status);
+    void CheckEndedChannels(uint64_t channel_status);
+
+    // The revolution build: AX plays a frame with the voices' last settings. A voice of a one-shot wave stops once it
+    // passes its last sample. The AXVPB of a voice that stopped in the frame before shows it stopped from this frame
+    // on.
+    void PlayAxFrame();
+
+    // The revolution build's side of WriteCommands (0x80151C90): starts and stops the AX voices and sets their ratios.
+    // It sends no commands.
+    void SetAxVoices();
+
+    // The revolution build: the voices whose AXVPBs show them running, a bit for each, for CheckEndedChannels
+    // (0x8015104C).
+    uint64_t AxRunning() const;
+
+    // The revolution build: the samples and the loop flag of `voice`'s wave, from the DSP ADPCM header that starts the
+    // wave in `bank`'s samples (0x80151828 reads it). A wave whose header is missing loops.
+    static void ReadWaveHeader(Voice& voice, const Bank& bank);
+
+    // The revolution build's update of the voices' AX side (0x80150B00), in place of the DS's timers, volumes and pans.
+    void UpdateRevolutionVoices();
 
     // After a copy of `from`: points the copy's pointers at the copy's channels, synths, banks and programs where they
     // point at from's.
     void Repoint(const State& from);
 
+    // The build whose rules the driver follows: the later build's for the revolution build, whose sequencer follows
+    // them. `revolution` keeps the rules where the revolution build differs (Build).
     Build build = Build::kLater;
+    bool revolution = false;
 
     // Whether the build follows the rules of the earlier build. The oldest build follows them too, apart from the rules
     // that it changes.
@@ -618,13 +661,14 @@ struct Driver::State
     std::array<uint8_t, 128> defaults = {};
     std::array<Note, 128> notes = {};
     int free_notes = kNone;
-    std::array<Voice, Driver::kVoices> voices = {};
+    std::vector<Voice> voices; // voice_count of them
     int voice_count = Driver::kVoices;
-    uint16_t last_start_mask = 0;
-    uint16_t start_mask = 0;
-    uint16_t stop_mask = 0;
-    uint16_t deallocated_mask = 0;
-    uint16_t held_mask = 0; // the voices that another part of the game holds (Driver::HoldVoices)
+    uint64_t last_start_mask = 0;
+    uint64_t start_mask = 0;
+    uint64_t stop_mask = 0;
+    uint64_t deallocated_mask = 0;
+    uint64_t held_mask = 0;                  // the voices that another part of the game holds (Driver::HoldVoices)
+    std::array<uint16_t, 2> bus_levels = {}; // the revolution build's levels of buses A and B (Driver::SetBusLevel)
     std::list<Bank> banks;
     std::list<EffectBank> effect_banks;
     OwnedSequence song;
@@ -634,6 +678,10 @@ struct Driver::State
     int followed = kSong;
     SequenceHooks hooks;
     uint32_t notes_started = 0;
+    // The splits of the last note that StartNote started that found no voice (NoteEvent::refused_in_group and
+    // refused_by_all).
+    int refused_in_group = 0;
+    int refused_by_all = 0;
 
     Sequence* Followed() const;
 };

@@ -40,9 +40,10 @@ struct SequenceInput
     SequenceFiles Files() const;
 };
 
-// The songs of `files` in the order of FindSongSets, then the sound effects in the order of FindEffectSets and their
-// slots. A file that can't be read gives a line in `warnings`. So does a song without its bank, and a sound effect
-// whose list names a bank that no file contains. The song is left out.
+// The songs of `files` in the order of FindSongSets, then the big-endian songs of the Wii (smdb) in their order, each
+// with every big-endian wave bank of its folder (FindSequenceSet), then the sound effects in the order of
+// FindEffectSets and their slots. A file that can't be read gives a line in `warnings`. So does a song without its
+// bank, and a sound effect whose list names a bank that no file contains. The song is left out.
 std::vector<SequenceInput> ReadSequences(std::span<const ntdlib::dse::NamedFile> files,
                                          std::vector<std::string>& warnings);
 

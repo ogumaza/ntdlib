@@ -26,6 +26,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xsflib/bytes.h"
@@ -77,12 +78,14 @@ public:
 
     // Loads `dol`: a main.dol, or a title's main program. A title may store the program compressed with LZ77. The
     // guest then loads it decompressed. Throws std::runtime_error if the file can't be read or isn't a DOL.
-    explicit Guest(const std::filesystem::path& dol) : cpu_(*this)
+    explicit Guest(const std::filesystem::path& dol) : Guest(ReadProgram(dol), dol.string())
     {
-        if (!xsflib::ReadFile(dol, file_))
-        {
-            throw std::runtime_error("can't read " + xsflib::Utf8(dol));
-        }
+    }
+
+    // Loads the main program `program`, such as disc::GameFiles::dol, as the constructor from a path loads a file's
+    // bytes. `name` names the program in the error. Throws std::runtime_error if the program isn't a DOL.
+    Guest(std::vector<uint8_t> program, const std::string& name) : file_(std::move(program)), cpu_(*this)
+    {
         if (disc::IsCx(file_))
         {
             file_ = disc::DecompressCx(file_, kMaxProgramSize);
@@ -91,7 +94,7 @@ public:
         const std::optional<Dol> parsed = Dol::Parse(file_);
         if (!parsed)
         {
-            throw std::runtime_error(dol.string() + " isn't a DOL");
+            throw std::runtime_error(name + " isn't a DOL");
         }
 
         for (const Dol::Section& section : parsed->Sections())
@@ -189,9 +192,24 @@ public:
         return xsflib::LoadBe32(Bytes(address, 4));
     }
 
+    uint16_t Read16(uint32_t address)
+    {
+        return xsflib::LoadBe16(Bytes(address, 2));
+    }
+
     void Write32(uint32_t address, uint32_t value)
     {
         xsflib::StoreBe32(Bytes(address, 4), value);
+    }
+
+    void Write16(uint32_t address, uint16_t value)
+    {
+        xsflib::StoreBe16(Bytes(address, 2), value);
+    }
+
+    void Write8(uint32_t address, uint8_t value)
+    {
+        Bytes(address, 1)[0] = value;
     }
 
     // The `size` bytes at a cached address. Throws std::runtime_error outside MEM1 and MEM2.
@@ -252,6 +270,18 @@ private:
     static constexpr uint32_t kStackTop = 0x817fe000;
     static constexpr uint32_t kHeapStart = 0x90100000;
     static constexpr uint32_t kHeapEnd = 0x93000000;
+
+    // The bytes of the file at `path`. Throws std::runtime_error if it can't be read.
+    static std::vector<uint8_t> ReadProgram(const std::filesystem::path& path)
+    {
+        std::vector<uint8_t> file;
+        if (!xsflib::ReadFile(path, file))
+        {
+            throw std::runtime_error("can't read " + xsflib::Utf8(path));
+        }
+
+        return file;
+    }
 
     // __init_registers sets r2 and r13 with a lis and an ori (or addi) each. The first such pair in the text sections
     // is that function's.

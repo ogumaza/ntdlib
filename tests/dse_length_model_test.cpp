@@ -20,6 +20,8 @@
 #include "ntdlib/dse/game_starts.h"
 #include "ntdlib/dse/length_model.h"
 #include "ntdlib/dse/player.h"
+#include "ntdlib/dse/sets.h"
+#include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/testing/dse_song_files.h"
 
@@ -243,6 +245,261 @@ void TestHeldVoices()
     XSFLIB_CHECK(held && held->silent);
 }
 
+// The revolution build of the Wii, on its driver alone. A tick lasts one AX frame of 3 ms, and so does a frame of the
+// analysis. At this tempo, a tick of the song lasts about 3.5 ticks of the driver: 10.4 ms. The looping song of
+// TestLoop loops every 500 ms, to within a frame. Its second loop ends at 1 s, after the first tick of the song and to
+// within two frames. The ending song of TestEnd ends, and sounds from a frame within the first tick of the song and a
+// frame. A song without notes is silent. The model runs only on the tick of 3,003 us.
+void TestRevolution()
+{
+    constexpr int kTick = dse::Driver::kRevolutionTickMicroseconds;
+    constexpr double kSongTickMs = 500.0 / 48;
+    const Files looping({Conductor(0x30, true), Join({Start(1), {0x99}, Note(0x60, 0, 0, 24, 1), {0x92, 0x30, 0x98}})});
+    const Files ending = EndingSong();
+    const Files silent({Conductor(0x30, false)});
+
+    const auto measure = [](const Files& files, int tick)
+    {
+        return dse::MeasureSequence(files.Get(), dse::Build::kRevolution, xsflib::rip::Limit::kDefault, {}, tick);
+    };
+    const std::optional<xsflib::rip::Timing> loop = measure(looping, kTick);
+    const std::optional<xsflib::rip::Timing> end = measure(ending, kTick);
+    const std::optional<xsflib::rip::Timing> none = measure(silent, kTick);
+
+    XSFLIB_CHECK(dse::TickMs(kTick) == 3.0 && dse::LengthRules(kTick).frame_ms == 3.0);
+    XSFLIB_CHECK(loop && loop->fade_ms == 7000 && Near(loop->length_ms, 1000.0 + kSongTickMs, 2 * 3.0 + 1));
+    XSFLIB_CHECK(loop && loop->loop && Near(loop->loop->length_ms, 500.0, 3.0));
+    XSFLIB_CHECK(end && !end->silent && end->fade_ms == 0 && !end->loop && end->length_ms > 0);
+    XSFLIB_CHECK(end && end->first_sample_ms && *end->first_sample_ms % 3 == 0 &&
+                 *end->first_sample_ms <= kSongTickMs + 3.0);
+    XSFLIB_CHECK(none && none->silent);
+    XSFLIB_CHECK(
+        xsflib::testing::ErrorOf<std::invalid_argument>([&] { measure(ending, dse::Driver::kTickMicroseconds); })
+            .starts_with("the revolution build's length model runs only on a tick of 3,003 us"));
+}
+
+// The ticks of a run of the revolution build's driver alone on `files`, set up as MeasureSequence sets it up: every
+// bank, then the sequence. `start` is the first tick after which a voice runs its envelope, `silent` the first tick
+// after it where no envelope is above 0, and `stop` the first tick after which AX no longer plays a voice that it
+// played. The test banks contain no samples, and their waves play until the driver stops them. -1 for none.
+struct RevolutionTicks
+{
+    int start = -1;
+    int silent = -1;
+    int stop = -1;
+};
+
+RevolutionTicks RunRevolution(const dse::SequenceFiles& files)
+{
+    RevolutionTicks ticks;
+    dse::Driver driver(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    for (const dse::WaveBank* bank : files.banks)
+    {
+        driver.AddBank(*bank, 0);
+    }
+    XSFLIB_CHECK(dse::StartSequence(driver, files));
+
+    uint64_t playing = 0;
+    for (int tick = 0; tick < 3000; tick++)
+    {
+        driver.Tick(0);
+        uint64_t now = 0;
+        for (int v = 0; v < driver.VoiceCount(); v++)
+        {
+            now |= driver.GetVoice(v).playing ? uint64_t{1} << v : 0;
+        }
+        ticks.stop = ticks.stop < 0 && (playing & ~now) != 0 ? tick : ticks.stop;
+        playing = now;
+
+        bool started = false;
+        bool above = false;
+        for (int v = 0; v < driver.VoiceCount(); v++)
+        {
+            const dse::VoiceView voice = driver.GetVoice(v);
+            started = started || voice.started;
+            above = above || (voice.started && voice.level > 0);
+        }
+        if (ticks.start < 0 && started)
+        {
+            ticks.start = tick;
+        }
+        else if (ticks.start >= 0 && ticks.silent < 0 && !above)
+        {
+            ticks.silent = tick;
+        }
+    }
+
+    return ticks;
+}
+
+// The rules of the revolution build's length model, each against a run of the driver alone (RunRevolution). A frame is
+// a tick of 3 ms. A voice sounds from the frame after the tick that starts it: the first sample is at the start of that
+// frame. It sounds while its envelope is above 0: the note of TestEnd releases to 0 a tick before the driver stops its
+// voice, while the song plays on, and the song ends with the frame after that tick. It sounds until the driver stops
+// it: a note on a looping wave that outlasts its track sounds until the track's end stops it. No voice and no track
+// plays after that tick, and the song ends at its frame.
+void TestRevolutionRules()
+{
+    constexpr int kTick = dse::Driver::kRevolutionTickMicroseconds;
+    const Files ending = EndingSong();
+    const Files outlasting(
+        {Conductor(0x30, false), Join({Start(1), Note(0x60, 0, 0, 0xFFFFFF, 3), {0x92, 0x30, 0x98}})});
+    const auto measure = [](const Files& files)
+    {
+        return dse::MeasureSequence(files.Get(), dse::Build::kRevolution, xsflib::rip::Limit::kDefault, {}, kTick);
+    };
+
+    const RevolutionTicks release = RunRevolution(ending.Get());
+    const RevolutionTicks stop = RunRevolution(outlasting.Get());
+    const std::optional<xsflib::rip::Timing> release_timing = measure(ending);
+    const std::optional<xsflib::rip::Timing> stop_timing = measure(outlasting);
+
+    XSFLIB_CHECK(release.start >= 0 && release_timing && release_timing->first_sample_ms == 3 * (release.start + 1) &&
+                 release_timing->first_sound_ms == 3 * (release.start + 1));
+    XSFLIB_CHECK(release.silent > release.start && release.stop == release.silent + 1);
+    XSFLIB_CHECK(release_timing && release_timing->fade_ms == 0 &&
+                 release_timing->length_ms == 3 * (release.silent + 1));
+    XSFLIB_CHECK(stop.stop > stop.start && stop.silent == stop.stop);
+    XSFLIB_CHECK(stop_timing && stop_timing->fade_ms == 0 && stop_timing->length_ms == 3 * stop.stop);
+}
+
+// The revolution build plays a song with every bank of its files loaded, as SSD does: the song of TestEnd selects its
+// bank among two others, in the middle of the three, and gives the timing that it gives with its bank alone.
+void TestRevolutionBanks()
+{
+    const auto with_id = [](uint16_t id)
+    {
+        dse_song_files::Bytes bytes = dse_song_files::BankFile();
+        bytes[0x0E] = static_cast<uint8_t>(id);
+        bytes[0x0F] = static_cast<uint8_t>(id >> 8);
+        return dse::WaveBank::Parse(bytes);
+    };
+    const Files ending = EndingSong();
+    const dse::WaveBank before = with_id(0x7E00);
+    const dse::WaveBank after = with_id(0x7D00);
+    dse::SequenceFiles three = ending.Get();
+    three.banks = {&before, &ending.bank, &after};
+    const auto measure = [](const dse::SequenceFiles& files)
+    {
+        return dse::MeasureSequence(files, dse::Build::kRevolution, xsflib::rip::Limit::kDefault, {},
+                                    dse::Driver::kRevolutionTickMicroseconds);
+    };
+
+    const std::optional<xsflib::rip::Timing> alone = measure(ending.Get());
+    const std::optional<xsflib::rip::Timing> among = measure(three);
+
+    XSFLIB_CHECK(alone && !alone->silent);
+    XSFLIB_CHECK(among && alone && among->length_ms == alone->length_ms &&
+                 among->first_sample_ms == alone->first_sample_ms);
+}
+
+// The revolution build's model follows each of the driver's 64 voices (Driver::kRevolutionVoices). Track 1 starts 16
+// notes of one tick on voices 0 to 15, and track 2 starts 4 notes of 96 ticks on voices 16 to 19 in the same tick.
+// Track 1 ends 16 ticks later and frees voices 0 to 15, while the long notes still sound. In each frame, the model
+// counts every voice of the song that the driver holds (ActiveChannels). The envelopes move in each frame in which a
+// voice's level changes (ChannelsChanging).
+void TestRevolutionVoices()
+{
+    Bytes low = Start(1);
+    Bytes high = Start(2);
+    for (int i = 0; i < 20; i++)
+    {
+        const int octave = i == 12 ? 1 : 0;
+        const Bytes note = Note(0x60, i % 12, octave, i < 16 ? 1 : 0x60, 1);
+        Bytes& track = i < 16 ? low : high;
+        track.insert(track.end(), note.begin(), note.end());
+    }
+    low.insert(low.end(), {0x92, 0x10, 0x98});
+    high.insert(high.end(), {0x92, 0xC0, 0x98});
+    const Files files({Conductor(0xC0, false), low, high});
+    dse::Driver driver(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+    dse::LoadBanks(driver, files.Get());
+    XSFLIB_CHECK(dse::StartSequence(driver, files.Get()));
+    dse::LengthModel model(driver);
+
+    bool counted = true;
+    bool moved = true;
+    int high_only = 0;
+    std::vector<dse::VoiceView> last(static_cast<std::size_t>(driver.VoiceCount()));
+    for (int frame = 0; frame < 1000; frame++)
+    {
+        model.RunFrame();
+        int active = 0;
+        int held_low = 0;
+        bool changed = false;
+        for (int v = 0; v < driver.VoiceCount(); v++)
+        {
+            const dse::VoiceView view = driver.GetVoice(v);
+            const bool held = view.allocated && view.followed;
+            active += held ? 1 : 0;
+            held_low += held && v < dse::Driver::kVoices ? 1 : 0;
+            changed = changed || view.level != last[static_cast<std::size_t>(v)].level;
+            last[static_cast<std::size_t>(v)] = view;
+        }
+        counted = counted && model.ActiveChannels() == active;
+        moved = moved && (!changed || model.ChannelsChanging());
+        high_only += active > 0 && held_low == 0 ? 1 : 0;
+    }
+
+    XSFLIB_CHECK(driver.VoiceCount() == dse::Driver::kRevolutionVoices && high_only > 10);
+    XSFLIB_CHECK(counted);
+    XSFLIB_CHECK(moved);
+}
+
+// MeasureRevolutionSong reads a set from a title's files and measures it as MeasureSequence does on the revolution
+// build, with the song's start.
+void TestRevolutionSong()
+{
+    const Bytes song = dse_song_files::SongFile(
+        {Conductor(0x30, false), Join({Start(1), Note(0x60, 0, 0, 24, 1), {0x92, 0x30, 0x98}})});
+    const Bytes bank = dse_song_files::BankFile();
+    const std::vector<dse::NamedFile> files = {{"title/song.smd", song}, {"title/bank.swd", bank}};
+    const dse::SequenceSet set{.file = 0, .banks = {1}};
+    const dse::StartParameters start{.volume = 0x40};
+    const dse::Song parsed_song = dse::Song::Parse(song);
+    const dse::WaveBank parsed_bank = dse::WaveBank::Parse(bank);
+
+    const std::optional<xsflib::rip::Timing> measured =
+        dse::MeasureRevolutionSong(files, set, xsflib::rip::Limit::kDefault, start);
+    const std::optional<xsflib::rip::Timing> direct =
+        dse::MeasureSequence({.song = &parsed_song, .banks = {&parsed_bank}}, dse::Build::kRevolution,
+                             xsflib::rip::Limit::kDefault, start, dse::Driver::kRevolutionTickMicroseconds);
+
+    XSFLIB_CHECK(measured && direct && !measured->silent && !measured->loop);
+    XSFLIB_CHECK(measured && direct && measured->length_ms == direct->length_ms &&
+                 measured->first_sample_ms == direct->first_sample_ms && measured->fade_ms == direct->fade_ms);
+}
+
+// MeasureRevolutionSong measures on a driver of the voices that it's given (Driver::SetVoiceCount). Track 1 plays a
+// note of 2 ticks and track 2 a note of 0x60 ticks, both in the first tick. With one voice, the two notes can't both
+// sound, and the song is measured shorter than with 64 voices. Each count agrees with MeasureSequence.
+void TestRevolutionSongVoices()
+{
+    const Bytes song = dse_song_files::SongFile({Conductor(0x70, false),
+                                                 Join({Start(1), Note(0x60, 0, 0, 2, 1), {0x92, 0x70, 0x98}}),
+                                                 Join({Start(2), Note(0x60, 4, 0, 0x60, 1), {0x92, 0x70, 0x98}})});
+    const Bytes bank = dse_song_files::BankFile();
+    const std::vector<dse::NamedFile> files = {{"title/song.smd", song}, {"title/bank.swd", bank}};
+    const dse::SequenceSet set{.file = 0, .banks = {1}};
+    const dse::Song parsed_song = dse::Song::Parse(song);
+    const dse::WaveBank parsed_bank = dse::WaveBank::Parse(bank);
+    const auto direct = [&](int voices)
+    {
+        return dse::MeasureSequence({.song = &parsed_song, .banks = {&parsed_bank}}, dse::Build::kRevolution,
+                                    xsflib::rip::Limit::kDefault, {}, dse::Driver::kRevolutionTickMicroseconds, 0,
+                                    voices);
+    };
+
+    const std::optional<xsflib::rip::Timing> one =
+        dse::MeasureRevolutionSong(files, set, xsflib::rip::Limit::kDefault, {}, 1);
+    const std::optional<xsflib::rip::Timing> all = dse::MeasureRevolutionSong(files, set);
+    const std::optional<xsflib::rip::Timing> direct_one = direct(1);
+
+    XSFLIB_CHECK(one && all && direct_one && !one->silent && !all->silent);
+    XSFLIB_CHECK(one && direct_one && one->length_ms == direct_one->length_ms);
+    XSFLIB_CHECK(one && all && one->length_ms < all->length_ms);
+}
+
 } // namespace
 
 // A track that loops without waiting hangs the driver, and the measure stops with the driver's Hang. A track with a
@@ -266,6 +523,12 @@ int main()
     TestNoteOutlastsSong();
     TestSilent();
     TestHeldVoices();
+    TestRevolution();
+    TestRevolutionRules();
+    TestRevolutionBanks();
+    TestRevolutionVoices();
+    TestRevolutionSong();
+    TestRevolutionSongVoices();
     TestHang();
     return xsflib::testing::Summary("DSE's lengths");
 }

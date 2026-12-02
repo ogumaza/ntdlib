@@ -1072,6 +1072,55 @@ std::vector<uint32_t> NoteTicks(const Performance& perf, const std::string& name
     return ticks;
 }
 
+// A new folder for a test's files, with a Seqs folder in it. Its name is `name` and a random number.
+std::filesystem::path FolderWithSeqs(const std::string& name)
+{
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / (name + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(folder / "Seqs");
+
+    return folder;
+}
+
+// A JAudio1 game's folder for a test (FolderWithSeqs): the start-up archive test.aaf with a sound table of `sounds`
+// and a wave system for test.aw, and the sequence archive Seqs/test.arc of `sequences`.
+std::filesystem::path JAudio1Folder(const std::string& name, const std::vector<files::AafSoundSpec>& sounds,
+                                    const std::vector<files::RarcFileSpec>& sequences)
+{
+    const std::filesystem::path folder = FolderWithSeqs(name);
+    xsflib::WriteFile(folder / "test.aaf", files::AafFile(sounds, {"test.aw"}));
+    xsflib::WriteFile(folder / "Seqs" / "test.arc", files::RarcFile(sequences));
+
+    return folder;
+}
+
+// Writes a JAudio1 name file (.asn) to `path`: after a header of 16 bytes and 18 records, one record of 32 bytes for
+// each name, with the name at its start and the sound's ID in its last 4 bytes.
+void WriteNameFile(const std::filesystem::path& path, const std::vector<std::pair<std::string, uint32_t>>& names)
+{
+    std::vector<uint8_t> asn(16 + (18 + names.size()) * 32);
+    xsflib::StoreBe32(asn.data() + 12, static_cast<uint32_t>(names.size()));
+    for (std::size_t i = 0; i < names.size(); i++)
+    {
+        const std::size_t record = 16 + (18 + i) * 32;
+        std::ranges::copy(names[i].first, asn.begin() + static_cast<std::ptrdiff_t>(record));
+        xsflib::StoreBe32(asn.data() + record + 28, names[i].second);
+    }
+    xsflib::WriteFile(path, asn);
+}
+
+// The semitones of the pitch events on `perf`'s MIDI track named `name`.
+std::vector<float> PitchSemitones(const Performance& perf, const std::string& name)
+{
+    std::vector<float> semitones;
+    for (const TrackEvent& e : NamedTrackEvents(perf, name, EventKind::kPitch))
+    {
+        semitones.push_back(e.semitones);
+    }
+
+    return semitones;
+}
+
 // A game can mute some children of a sound's track 0 before the sound's first tick (SequenceSound::tracks). Track 0
 // opens children 0, 1 and 2. Child 1 opens a child too. Each of the four plays a note at tick 0: child 1 a gate note,
 // the others a note with an ID. With child 1's bit clear, children 0 and 2 play, and child 1 and its child stay silent.
@@ -1512,9 +1561,7 @@ void TestWaveArchiveThatCannotBeRead()
 void TestFolderWithAppleDoubleFiles()
 {
     namespace fs = std::filesystem;
-    const fs::path folder =
-        fs::temp_directory_path() / ("sequence_export_jaudio_test_" + std::to_string(std::random_device{}()));
-    fs::create_directories(folder / "Seqs");
+    const fs::path folder = FolderWithSeqs("sequence_export_jaudio_test_");
     const files::SoundTableBlocks sounds = files::SoundTable({{"BGM", {{"FIELD", {{0x11, 127, 7, "BGM_FIELD"}}}}}});
     const std::vector<uint8_t> music = Sequence(0).Tempo(120).Finish().Data();
     xsflib::WriteFile(folder / "test.baa", files::StartUpArchive(files::BankV0File(0, 60), {}, sounds));
@@ -2047,8 +2094,13 @@ void TestGameRules()
                luigi.arrangements[i].state.tracks == kEveryTrack &&
                std::abs(luigi.arrangements[i].state.tempo_ratio - tempo_ratio) < 1e-6f;
     };
-    Check(luigi.arrangements.size() == 22 && luigi.only_arranged == std::vector<uint32_t>{0x80000007},
-          "Luigi's Mansion plays LuigiSings only in its 16 states, and its boss pieces in 6 more states");
+    // The pitch ratios of state i's children.
+    const auto pitches = [&](std::size_t i)
+    {
+        return i < luigi.arrangements.size() ? luigi.arrangements[i].state.child_pitches : std::map<uint8_t, float>{};
+    };
+    Check(luigi.arrangements.size() == 26 && luigi.only_arranged == std::vector<uint32_t>{0x80000007},
+          "Luigi's Mansion plays LuigiSings only in its 20 states, and its boss pieces in 6 more states");
     Check(state(0, "hallway_100_HP", 0xf81f, 1.0f) && state(1, "hallway_70_HP", 0xf82f, 0.88f) &&
               state(2, "hallway_40_HP", 0xf84f, 0.76f),
           "in the hallways, children 0 to 3 and 11 play with the tune of Luigi's health");
@@ -2056,9 +2108,19 @@ void TestGameRules()
               state(11, "unaccompanied_40_HP", 0xf040, 0.76f),
           "the rooms play children 8 and 10, outdoors child 9, and the others no accompaniment");
     Check(state(12, "lit_room", 0xf080, 0.9f), "a lit room plays child 7 alone at 0.9 of the tempo");
+    // While Luigi is shrunk, the game gives the tune child of his health a pitch of 2.0 (0x80189468, and 0x8018be10 to
+    // 0x8018be78). At 100 HP that's child 4.
+    const std::map<uint8_t, float> octave{{4, 2.0f}};
+    Check(state(13, "hallway_100_HP_shrunk", 0xf81f, 1.0f) && state(14, "room_100_HP_shrunk", 0xf510, 1.0f) &&
+              state(15, "outdoors_100_HP_shrunk", 0xf210, 1.0f) &&
+              state(16, "unaccompanied_100_HP_shrunk", 0xf010, 1.0f),
+          "each place but the lit room has a shrunk state at 100 HP, with its accompaniment and the tune");
+    Check(pitches(13) == octave && pitches(14) == octave && pitches(15) == octave && pitches(16) == octave &&
+              pitches(0).empty() && pitches(12).empty(),
+          "the shrunk states play child 4 an octave higher, and the other states at their pitch");
     // With the byte at 0x804d91b9 held at 1, the game muted children 4 to 7 (a Dolphin run of the USA release).
-    Check(state(13, "hallway_100_HP_no_humming", 0xf80f, 1.0f) && state(14, "room_100_HP_no_humming", 0xf500, 1.0f) &&
-              state(15, "outdoors_100_HP_no_humming", 0xf200, 1.0f),
+    Check(state(17, "hallway_100_HP_no_humming", 0xf80f, 1.0f) && state(18, "room_100_HP_no_humming", 0xf500, 1.0f) &&
+              state(19, "outdoors_100_HP_no_humming", 0xf200, 1.0f) && pitches(17).empty(),
           "the hallways, the rooms and outdoors play their accompaniment without the tune at 100 HP");
 
     // The boss pieces: the children that each state plays and its tempo, as Dolphin runs of the USA release read them
@@ -2850,11 +2912,9 @@ void TestMuteChild15()
     Check(play(0, true, true) == Counts{1, 1, 1}, "in a state that clears the mute, every track plays");
 }
 
-// Pikmin's code can give children of the first track volumes through their external buffers
-// (SequenceSound::child_volumes and SequenceSound::jac). The first track opens children 0 and 1, and child 0 opens a
-// child. Each plays a note. Child 0 plays at 0.5 and child 1 at 0. Child 0's CC11 holds the square root of 0.5, and
-// so does its child's. Child 1 starts no notes.
-void TestJacChildVolumes()
+// A JAudio1 sequence whose root track opens children 0 and 1. Child 0 opens a child. Child 0 plays key 60, child 1
+// key 64 and child 0's child key 67, each for 24 ticks.
+std::vector<uint8_t> RootChildrenAndGrandchild()
 {
     constexpr uint32_t kOne = kChild + 0x20;
     constexpr uint32_t kGrandchild = kOne + 0x20;
@@ -2863,7 +2923,17 @@ void TestJacChildVolumes()
     s.OpenTrack(0, kGrandchild).Bank(0).Program(0).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
     s.PadTo(kOne).Bank(0).Program(0).NoteOn(64, 1, 100).Wait(24).NoteOff(1).Finish();
     s.PadTo(kGrandchild).Bank(0).Program(0).NoteOn(67, 1, 100).Wait(24).NoteOff(1).Finish();
-    TestGame game(files::BankV0File(0, 60), {s.Data()});
+
+    return s.Data();
+}
+
+// Pikmin's code can give children of the first track volumes through their external buffers
+// (SequenceSound::child_volumes and SequenceSound::jac). The first track opens children 0 and 1, and child 0 opens a
+// child. Each plays a note. Child 0 plays at 0.5 and child 1 at 0. Child 0's CC11 holds the square root of 0.5, and
+// so does its child's. Child 1 starts no notes.
+void TestJacChildVolumes()
+{
+    TestGame game(files::BankV0File(0, 60), {RootChildrenAndGrandchild()});
     SequenceSound sound = game.Sound(0);
     sound.jaudio1 = true;
     sound.jac = true;
@@ -3325,22 +3395,40 @@ void TestChildPitches()
     const Performance every = Perform(game.Sound(0), game.banks, {}, kProgram);
     const Performance some = Perform(set, game.banks, {}, kProgram);
 
-    const auto bends = [](const Performance& perf, const std::string& name)
-    {
-        std::vector<float> semitones;
-        for (const TrackEvent& e : NamedTrackEvents(perf, name, EventKind::kPitch))
-        {
-            semitones.push_back(e.semitones);
-        }
-        return semitones;
-    };
     using Ticks = std::vector<uint32_t>;
-    const std::vector<float> raised = bends(some, "Track 0.1");
-    Check(bends(every, "Track 0.1").empty() && !raised.empty() &&
+    const std::vector<float> raised = PitchSemitones(some, "Track 0.1");
+    Check(PitchSemitones(every, "Track 0.1").empty() && !raised.empty() &&
               std::all_of(raised.begin(), raised.end(), [](float b) { return b == 12.0f; }),
           "child 1 plays an octave higher");
     Check(NoteTicks(some, "Track 0.1") == Ticks({0, 48}), "child 1 keeps its notes when track 0 opens it again");
-    Check(bends(some, "Track 0.0") == bends(every, "Track 0.0"), "child 0 plays as it does without the ratios");
+    Check(PitchSemitones(some, "Track 0.0") == PitchSemitones(every, "Track 0.0"),
+          "child 0 plays as it does without the ratios");
+}
+
+// A game can give children of a JAudio1 sound's root track pitch ratios through the sound's handle
+// (SequenceSound::child_pitches), as Luigi's Mansion does while Luigi is shrunk. The root opens children 0 and 1, and
+// child 0 opens a child. Each plays a note. At a ratio of 2, child 0 and its child play an octave higher. Child 1 plays
+// as it does without the ratios.
+void TestJAudio1ChildPitches()
+{
+    TestGame game(files::BankV0File(0, 60), {RootChildrenAndGrandchild()});
+    SequenceSound sound = game.Sound(0);
+    sound.jaudio1 = true;
+    const Performance every = Perform(sound, game.banks, {}, kProgram);
+    sound.child_pitches = {{0, 2.0f}};
+
+    const Performance raised = Perform(sound, game.banks, {}, kProgram);
+
+    const auto octave = [](const std::vector<float>& semitones)
+    {
+        return !semitones.empty() && std::ranges::all_of(semitones, [](float b) { return b == 12.0f; });
+    };
+    Check(PitchSemitones(every, "Track 0").empty() && octave(PitchSemitones(raised, "Track 0")),
+          "child 0 plays an octave higher");
+    Check(octave(PitchSemitones(raised, "Track 0.0")), "child 0's child plays an octave higher too");
+    Check(PitchSemitones(raised, "Track 1") == PitchSemitones(every, "Track 1") &&
+              NoteTicks(raised, "Track 1").size() == 1,
+          "child 1 plays as it does without the ratios");
 }
 
 // Track 0 connects its mix line 0 to 0xffff: the DSP's automatic mixer. The mixer plays the track's notes at half the
@@ -3679,20 +3767,12 @@ void TestJAudio1FadeIn()
 void TestJAudio1Folder()
 {
     namespace fs = std::filesystem;
-    const fs::path folder =
-        fs::temp_directory_path() / ("sequence_export_jaudio1_test_" + std::to_string(std::random_device{}()));
-    fs::create_directories(folder / "Seqs");
     const std::vector<uint8_t> music = Sequence1(0).Tempo(120).Finish().Data();
     const std::vector<uint8_t> effects = Sequence1(0).Tempo(150).Finish().Data();
-    xsflib::WriteFile(
-        folder / "test.aaf",
-        files::AafFile(
-            {{16, 127, 7}, {16, 100, 3}, {16, 90, 9}, {16, 100, 3}, {16, 60, 9}, {0, 80}, {2, 100}, {2, 90, 0, 1.25f}},
-            {"test.aw"}));
-    xsflib::WriteFile(
-        folder / "Seqs" / "test.arc",
-        files::RarcFile(
-            {{7, "effects.bms", effects}, {3, "field.bms", music}, {9, "boss.bms", music}, {11, "unused.bms", music}}));
+    const fs::path folder = JAudio1Folder(
+        "sequence_export_jaudio1_test_",
+        {{16, 127, 7}, {16, 100, 3}, {16, 90, 9}, {16, 100, 3}, {16, 60, 9}, {0, 80}, {2, 100}, {2, 90, 0, 1.25f}},
+        {{7, "effects.bms", effects}, {3, "field.bms", music}, {9, "boss.bms", music}, {11, "unused.bms", music}});
 
     const auto names = [](const Game& game)
     {
@@ -3743,17 +3823,10 @@ void TestJAudio1Folder()
     // A name file beside the archive names the sounds by their IDs. It gives category 2's second effect the ID without
     // bit 11 (kAafToEnd). It gives the sequence 0x80000004 the bits of category 16 too, as Super Mario Sunshine's name
     // file gives its music.
-    const std::vector<std::pair<std::string, uint32_t>> kNames = {
-        {"JA_BGM_FIELD", 0x80000001}, {"JA_BGM_BOSS_2", 0x80010004}, {"JA_SE_STEP", 0x0800}, {"JA_SE_DOOR", 0x2001}};
-    std::vector<uint8_t> asn(16 + (18 + kNames.size()) * 32);
-    xsflib::StoreBe32(asn.data() + 12, static_cast<uint32_t>(kNames.size()));
-    for (std::size_t i = 0; i < kNames.size(); i++)
-    {
-        const std::size_t record = 16 + (18 + i) * 32;
-        std::ranges::copy(kNames[i].first, asn.begin() + static_cast<std::ptrdiff_t>(record));
-        xsflib::StoreBe32(asn.data() + record + 28, kNames[i].second);
-    }
-    xsflib::WriteFile(folder / "test.asn", asn);
+    WriteNameFile(folder / "test.asn", {{"JA_BGM_FIELD", 0x80000001},
+                                        {"JA_BGM_BOSS_2", 0x80010004},
+                                        {"JA_SE_STEP", 0x0800},
+                                        {"JA_SE_DOOR", 0x2001}});
 
     const Game named = Game::FromFolder(folder / "test.aaf", kProgram);
     Check(names(named) == std::vector<std::string>{"JA_BGM_FIELD", "boss", "JA_BGM_BOSS_2", "unused"},
@@ -3762,6 +3835,49 @@ void TestJAudio1Folder()
     Check(names(named_effects) == std::vector<std::string>{"JA_BGM_FIELD", "boss", "JA_BGM_BOSS_2", "unused",
                                                            "JA_SE_STEP", "se2-0000", "JA_SE_DOOR"},
           "the name file names effects by their IDs, with or without bit 11");
+
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+}
+
+// Two files of a JAudio1 game's sequence archive can have one name, as Luigi's Mansion's Mario does. The sound table's
+// first sequence, the effects sequence, plays file 7. Sounds 0x80000001 and 0x80000003 play files 3 and 5, both
+// field.bms, and 0x80000002 plays file 9. The second field.bms takes its sound's ID after the name. A Field.bms that
+// differs only in case does the same.
+void TestJAudio1RepeatedFileNames()
+{
+    namespace fs = std::filesystem;
+    const std::vector<uint8_t> music = Sequence1(0).Tempo(120).Finish().Data();
+    const std::vector<uint8_t> other = Sequence1(0).Tempo(150).Finish().Data();
+    const fs::path folder = JAudio1Folder("sequence_export_jaudio1_names_test_",
+                                          {{16, 127, 7}, {16, 127, 3}, {16, 127, 9}, {16, 127, 5}, {16, 127, 11}},
+                                          {{7, "effects.bms", music},
+                                           {3, "field.bms", music},
+                                           {5, "field.bms", other},
+                                           {9, "boss.bms", music},
+                                           {11, "Field.bms", other}});
+
+    const Game game = Game::FromFolder(folder / "test.aaf", kProgram);
+
+    std::vector<std::string> names;
+    for (const SequenceSound& sound : game.Sequences())
+    {
+        names.push_back(sound.name);
+    }
+    Check(names == std::vector<std::string>{"field", "boss", "field_80000003", "Field_80000004"},
+          "a sound whose file's name an earlier sound has taken adds its ID");
+
+    // A name from the name file counts as taken. 0x80000001 takes "BOSS" from it, so boss.bms adds its ID, and the
+    // first field.bms keeps its name.
+    WriteNameFile(folder / "test.asn", {{"BOSS", 0x80000001}});
+    const Game named = Game::FromFolder(folder / "test.aaf", kProgram);
+    names.clear();
+    for (const SequenceSound& sound : named.Sequences())
+    {
+        names.push_back(sound.name);
+    }
+    Check(names == std::vector<std::string>{"BOSS", "boss_80000002", "field", "Field_80000004"},
+          "a file whose name the name file has given adds its ID");
 
     std::error_code ignored;
     fs::remove_all(folder, ignored);
@@ -3813,9 +3929,7 @@ void TestCompressedStartUpArchives()
         return list;
     };
 
-    const fs::path folder =
-        fs::temp_directory_path() / ("sequence_export_jaudio_szs_test_" + std::to_string(std::random_device{}()));
-    fs::create_directories(folder / "Seqs");
+    const fs::path folder = FolderWithSeqs("sequence_export_jaudio_szs_test_");
     fs::create_directories(folder / "Banks");
     xsflib::WriteFile(folder / "test.szs", szs);
     xsflib::WriteFile(folder / "Seqs" / "test.arc", arc);
@@ -4232,13 +4346,9 @@ void TestArchiveConverterGameOptions()
 {
     namespace fs = std::filesystem;
     namespace frame = ntdlib::sequence_export;
-    const fs::path folder =
-        fs::temp_directory_path() / ("sequence_export_jaudio_options_test_" + std::to_string(std::random_device{}()));
-    fs::create_directories(folder / "Seqs");
     const std::vector<uint8_t> sequence = Sequence1(0).Tempo(120).Finish().Data();
-    xsflib::WriteFile(folder / "test.aaf", files::AafFile({{16, 127, 7}, {16, 100, 3}, {0, 80}}, {"test.aw"}));
-    xsflib::WriteFile(folder / "Seqs" / "test.arc",
-                      files::RarcFile({{7, "effects.bms", sequence}, {3, "field.bms", sequence}}));
+    const fs::path folder = JAudio1Folder("sequence_export_jaudio_options_test_", {{16, 127, 7}, {16, 100, 3}, {0, 80}},
+                                          {{7, "effects.bms", sequence}, {3, "field.bms", sequence}});
 
     // Two command lines of a converter of archives, with separate output folders.
     frame::ArchiveConverter<ntdlib::sar::SoundArchive> archives;
@@ -4295,6 +4405,7 @@ int main()
     TestTempoRatio();
     TestChildVolumes();
     TestChildPitches();
+    TestJAudio1ChildPitches();
     TestConversion();
     TestTrackFilterLayers();
     TestZoneFilters();
@@ -4328,6 +4439,7 @@ int main()
     TestMixLevel();
     TestJAudio1PanRules();
     TestJAudio1Folder();
+    TestJAudio1RepeatedFileNames();
     TestCompressedStartUpArchives();
     TestCompressedSequences();
     TestVolumeTable();

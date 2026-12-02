@@ -98,6 +98,16 @@ std::vector<Job> SelectSequences(std::span<const NamedFile> files, const std::re
     {
         sequences.push_back({files[set.song].path, std::nullopt});
     }
+
+    // The Wii's big-endian songs play every big-endian wave bank of their folder (FindSequenceSet).
+    for (const NamedFile& file : files)
+    {
+        if (IsBigEndianSong(file.bytes))
+        {
+            sequences.push_back({file.path, std::nullopt});
+        }
+    }
+
     if (!bgm)
     {
         for (const EffectSet& set : FindEffectSets(files))

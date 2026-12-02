@@ -48,7 +48,7 @@ uint32_t SoundUnit::Read(uint32_t address, int size) const
         for (int i = 0; i < size; i++)
         {
             const uint32_t at = offset + static_cast<uint32_t>(i);
-            const uint8_t mask = at < kChannelBytes ? kMasks.read[at] : at < kGrownChannelTwin + 4 ? 0xFF : 0;
+            const uint8_t mask = at < kChannelRegisterBytes ? kMasks.read[at] : at < kGrownChannelTwin + 4 ? 0xFF : 0;
             value |= static_cast<uint32_t>(grown_registers_[index][at] & mask) << (8 * i);
         }
         return value;
@@ -105,12 +105,12 @@ void SoundUnit::Write(uint32_t address, int size, uint32_t value)
     }
 
     // A write that reaches the high byte of a channel's SOUNDxCNT starts or stops the channel.
-    if (last >= kChannels * kChannelBytes || last % kChannelBytes != 3)
+    if (last >= kChannels * kChannelRegisterBytes || last % kChannelRegisterBytes != 3)
     {
         return;
     }
 
-    const int index = static_cast<int>(last / kChannelBytes);
+    const int index = static_cast<int>(last / kChannelRegisterBytes);
     const bool busy = (Control(index) & kBusy) != 0;
     if (busy && !channels_[static_cast<std::size_t>(index)].busy)
     {
@@ -136,7 +136,7 @@ void SoundUnit::WriteGrown(uint32_t address, int size, uint32_t value)
     for (int i = 0; i < size; i++)
     {
         const uint32_t at = offset + static_cast<uint32_t>(i);
-        const uint8_t mask = at < kChannelBytes ? kMasks.write[at] : at < kGrownChannelTwin + 4 ? 0xFF : 0;
+        const uint8_t mask = at < kChannelRegisterBytes ? kMasks.write[at] : at < kGrownChannelTwin + 4 ? 0xFF : 0;
         bytes[at] = static_cast<uint8_t>((bytes[at] & ~mask) | ((value >> (8 * i)) & mask));
     }
 
@@ -408,7 +408,7 @@ uint32_t SoundUnit::ChannelWord(int channel, uint32_t offset) const
 {
     if (channel < static_cast<int>(kChannels))
     {
-        return Word(static_cast<uint32_t>(channel) * kChannelBytes + offset);
+        return Word(static_cast<uint32_t>(channel) * kChannelRegisterBytes + offset);
     }
 
     return xsflib::LoadLe32(&grown_registers_[static_cast<std::size_t>(channel) - kChannels][offset]);
@@ -418,7 +418,7 @@ uint8_t* SoundUnit::ChannelBytes(int channel)
 {
     if (channel < static_cast<int>(kChannels))
     {
-        return &registers_[static_cast<std::size_t>(channel) * kChannelBytes];
+        return &registers_[static_cast<std::size_t>(channel) * kChannelRegisterBytes];
     }
 
     return grown_registers_[static_cast<std::size_t>(channel) - kChannels].data();

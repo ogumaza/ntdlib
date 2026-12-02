@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <map>
@@ -27,6 +28,7 @@
 
 #include "seqlib/midi/performance.h"
 #include "seqlib/midi/recorder.h"
+#include "xsflib/bytes.h"
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/player.h"
@@ -82,7 +84,8 @@ void DropEventsFrom(Performance& out, uint32_t end)
 // note. The driver's ticks place the ends of repeating notes up to a tick apart.
 constexpr double kSettledLengthShare = 1.0 / 8.0;
 
-constexpr int kVoices = ntdlib::dse::Driver::kVoices;
+// The most voices of a build: the arrays of the voices have this size, and the driver has VoiceCount of them.
+constexpr int kVoices = ntdlib::dse::Driver::kRevolutionVoices;
 constexpr int kMidiTracks = 16;
 
 // The event that ends a pass of a repeat.
@@ -91,11 +94,14 @@ constexpr uint8_t kRepeatEnd = 0x9D;
 // The volume and the pan from which the editor's changes count (Performance::mix).
 constexpr std::array<int16_t, 2> kStartMix = {127, 0};
 
-// The envelope's full level. A release falls silent at kInaudibleLevel at the latest.
+// The envelope's full level. A release falls silent at InaudibleLevel at the latest.
 constexpr uint8_t kFullLevel = 127;
 
 // The highest hardware volume of a voice.
 constexpr uint8_t kFullVolume = 127;
+
+// The full level of a voice and of a send on AX, for the revolution build.
+constexpr double kAxFullLevel = 32768.0;
 
 // The CC11 that a part would take without its mutes (PartMuted): an event of the performer alone. The pass test
 // compares the passes by these values. A mute starts where a voice's hardware volume falls to 0, and in each pass that
@@ -187,7 +193,7 @@ struct MidiNote
     uint8_t part = 0;
     uint8_t key = 0;       // the MIDI note's key. A legato to another key moves the voices' key, and the part's pitch
     uint32_t id = 0;       // the recorder's id
-    uint16_t voices = 0;   // the voices that play it
+    uint64_t voices = 0;   // the voices that play it
     uint32_t preset = 0;   // the part's preset at its note-on
     bool own_part = false; // the note takes its part to itself (kOwnPartDeparture)
     bool stopped = false;  // CC120 stopped its part while its voices fell silent (StopSilentParts)
@@ -206,7 +212,7 @@ struct MidiNote
     // Until the end of the driver's tick that started it: the approximations of its start, the time of its start, and
     // the other voices of the sequence that play its wave at its pitch (Performer::KeepStarts).
     bool starting = false;
-    uint16_t doubled = 0;
+    uint64_t doubled = 0;
     std::map<std::string, uint32_t> start_lines;
     double start_ms = 0.0;
 };
@@ -272,6 +278,13 @@ struct State : FrameState
     std::array<std::array<int16_t, 2>, kMidiTracks> mixed{};
 
     double last_note_ms = 0.0; // the time of the last note-on
+
+    // The revolution build: the channels whose tracks have run a bank event (0xA8 to 0xAA), the notes on channels
+    // without a program by the track's slot and the note's event, and the bank ids that a channel selected and no bank
+    // of the files holds, with their notes (Performer::CountSilentNote).
+    std::set<int> bank_channels;
+    std::map<int, std::set<uint32_t>> programless_notes;
+    std::map<uint16_t, std::set<uint32_t>> missing_banks;
 };
 
 class Performer
@@ -302,8 +315,25 @@ public:
 private:
     const ntdlib::dse::Driver& Driver() const
     {
-        return player_->Driver();
+        return player_ ? player_->Driver() : *driver_;
     }
+
+    ntdlib::dse::Driver& Driver()
+    {
+        return player_ ? player_->Driver() : *driver_;
+    }
+
+    // The machine that plays the sequence: dse::Player for the DS's builds, and the driver alone for the revolution
+    // build. LoadBanks returns the ids of the banks that the driver refuses. StartSequence returns false where the
+    // driver refuses the sound effect. A revolution build's sequence sounds while AX plays a voice of it.
+    std::vector<uint16_t> LoadBanks();
+    bool StartSequence();
+    void RunTick();
+
+    // The revolution build: counts a note of `e` on channel `channel`, which has no program, for the warnings
+    // (State::programless_notes and State::missing_banks), and adds the warnings at the end of the performance.
+    void CountSilentNote(const NoteEvent& e, const ChannelView& channel);
+    void WarnOfSilentNotes();
 
     // --- The driver's hooks ---
     void OnTick();
@@ -352,7 +382,8 @@ private:
     // Whether a note that takes its part to itself sounds on part `part` of MIDI track `track` (MidiNote::own_part).
     bool PartOwned(int track, uint8_t part) const;
 
-    // The hardware pan of channel `track`'s pan (dse::tables::kPanCurve).
+    // The hardware pan of channel `track`'s pan (dse::tables::kPanCurve, which maps each pan to itself). SSD's table of
+    // mix levels takes the same pan in the revolution build (PanPositionOf).
     int ChannelPan(int track) const;
 
     // The pan that part `part` of channel `track` plays: `channel_pan`, or in the oldest build, the pan that the notes
@@ -389,7 +420,7 @@ private:
     void LiftStops(double after);
 
     // Lists each note on a part that sounds, once its voices fall silent: the part's CC11 can't mute it, and CC120
-    // can't stop it. A held note above kInaudibleLevel plays at its level in the MIDI file. The fit of a note that has
+    // can't stop it. A held note above InaudibleLevel plays at its level in the MIDI file. The fit of a note that has
     // faded out or released rings on. It counts after kEnvelopeDepartureMs in a row in which its volume lies within
     // kTailRatio of the loudest voice of the part's other notes (TailVolume). A note that CC120 has stopped stays
     // stopped.
@@ -423,11 +454,11 @@ private:
     // their sum depends on the phase between them. The driver starts each voice on the ARM7's frame after its tick, and
     // the MIDI file starts each note at its tick's time. MIDI can't hold that phase. KeepStarts lists the note where
     // one of them plays within kMaskingRatio of its volume.
-    uint16_t DoubledVoices(uint16_t voices) const;
+    uint64_t DoubledVoices(uint64_t voices) const;
 
     // The timer's pitch of note `number` (VoiceTimerPitch) for MIDI key `key`, where `voices` play it: nothing where
     // the voices' pitches differ by more than kHalfCent, or where one has none.
-    std::optional<double> TimerPitch(uint16_t voices, uint32_t number, uint8_t key) const;
+    std::optional<double> TimerPitch(uint64_t voices, uint32_t number, uint8_t key) const;
 
     // The pitch that a part sends for note `note` alone, numbered `number`, from its pitch `plain` (NotePitch): the
     // timer's pitch, or `plain` where the note has none. The timers' rates span 117 semitones at most, within MIDI's
@@ -503,7 +534,9 @@ private:
     SequenceFiles files_;
     std::vector<uint8_t> track_channels_; // the channel of each of the sequence's tracks, by the tracks' slots
     PerformOptions options_;
-    std::unique_ptr<Player> player_;
+    std::unique_ptr<Player> player_;              // the DS's builds
+    std::unique_ptr<ntdlib::dse::Driver> driver_; // the revolution build
+    std::set<uint16_t> bank_ids_;                 // the ids of the banks of the files
 
     // The driver's nominal tick in milliseconds, for which a sequence's tempo counts. State::frame_ms holds the
     // driver's tick.

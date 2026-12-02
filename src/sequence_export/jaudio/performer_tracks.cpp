@@ -101,8 +101,9 @@ int Performer::NewTrack(int parent, int number)
     }
 
     // A pitch ratio through the sound's handle multiplies the pitch that the track passes to its notes and its children
-    // (JAISoundChild's parameters reach the track's pitch). It plays as a bend in octaves.
-    const auto pitch = handle_index && *handle_index < 256 && !sound_.jaudio1
+    // (JAISoundChild's parameters reach the track's pitch in JAudio2, and the track's outer parameters in JAudio1). It
+    // plays as a bend in octaves.
+    const auto pitch = handle_index && *handle_index < 256
                            ? sound_.child_pitches.find(static_cast<uint8_t>(*handle_index))
                            : sound_.child_pitches.end();
     if (pitch != sound_.child_pitches.end() && pitch->second > 0.0f)
