@@ -10,10 +10,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <vector>
 
+#include "seqlib/envelope_fall.h"
 #include "seqlib/sf2/units.h"
 #include "seqlib/sfz/opcodes.h"
 
@@ -340,42 +340,19 @@ struct Shape
     double peak_db = 0.0;
 };
 
-// The time after `from` at which `levels` (in dB relative to their first) first fall to `db` or below, interpolated
-// between sub-frames. Nothing if they never do.
-std::optional<double> TimeToFall(const std::vector<float>& levels, std::size_t from, double start_db, double db)
+// A decay that ends further than this under its start falls to silence.
+constexpr double kSilentDecayDb = -40.0;
+
+// A release that ends under this share of its start falls to silence: -80 dB.
+constexpr float kSilentReleaseShare = 1e-4f;
+
+// The dB per second of a fall linear in dB that reaches the level that the fall of `levels` from `start` to `end_db`
+// reaches when it has fallen half its range, or 20 dB if it falls further than 40.
+double FitFall(std::span<const float> levels, double start, double end_db)
 {
-    for (std::size_t i = from + 1; i < levels.size(); i++)
-    {
-        const double now = Db(levels[i]) - start_db;
-        if (now <= db)
-        {
-            const double before = Db(levels[i - 1]) - start_db;
-            const double fraction = before > now ? (before - db) / (before - now) : 1.0;
-            return (static_cast<double>(i - 1 - from) + fraction) * kSubFrameSeconds;
-        }
-    }
+    const double match = std::min((Db(start) - end_db) / 2.0, 20.0);
 
-    return std::nullopt;
-}
-
-// The dB per second of a fall linear in dB that reaches the level the game's curve reaches when it has fallen half its
-// range, or 20 dB if it falls further than 40.
-double FitFall(const std::vector<float>& levels, std::size_t from, double start_db, double end_db)
-{
-    const double fall = end_db - start_db; // <= 0
-    const double match = std::max(fall / 2.0, -20.0);
-    if (match > -0.01)
-    {
-        return 0.0;
-    }
-
-    const std::optional<double> t = TimeToFall(levels, from, start_db, match);
-    if (!t || *t <= 0.0)
-    {
-        return 1e9; // at once
-    }
-
-    return -match / *t;
+    return match < 0.01 ? 0.0 : seqlib::CrossingRate(levels, kSubFrameSeconds, start, match);
 }
 
 Shape FitShape(const EnvelopeCurve& curve)
@@ -416,15 +393,28 @@ Shape FitShape(const EnvelopeCurve& curve)
     }
     s.hold = static_cast<double>(decay_start - at_peak) * kSubFrameSeconds;
 
-    // The decay and sustain: down to the level the curve holds at, or ends at.
+    // The decay and sustain: down to the level the curve holds at, or ends at. seqlib fits a fall to silence by its
+    // shape: some of the game's falls are straight lines in amplitude, and some aren't.
+    const std::span<const float> fall = std::span(a).subspan(decay_start);
     s.sustain_db = Db(a.back()) - s.peak_db;
-    s.decay_db_per_second = FitFall(a, decay_start, s.peak_db, Db(a.back()));
+    if (s.sustain_db < kSilentDecayDb && fall.front() > 1e-10f)
+    {
+        const seqlib::HeldFall fit = seqlib::FitDecayToSilence(fall, kSubFrameSeconds);
+        s.hold += fit.hold;
+        s.decay_db_per_second = fit.rate;
+    }
+    else
+    {
+        s.decay_db_per_second = FitFall(fall, peak, Db(a.back()));
+    }
 
     // The release. A release that starts in silence, or doesn't fall, ends at once.
-    if (curve.release.size() > 1 && curve.release.front() > 1e-10f)
+    const std::vector<float>& r = curve.release;
+    if (r.size() > 1 && r.front() > 1e-10f)
     {
-        const double start = Db(curve.release.front());
-        const double fitted = FitFall(curve.release, 0, start, -200.0);
+        const double fitted = r.back() < kSilentReleaseShare * r.front()
+                                  ? seqlib::FitReleaseToSilence(r, kSubFrameSeconds)
+                                  : FitFall(r, r.front(), -200.0);
         s.release_db_per_second = fitted > 0.0 ? fitted : 1e9;
     }
 

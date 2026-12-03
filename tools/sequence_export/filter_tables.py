@@ -19,8 +19,8 @@ holds Animal Crossing: amiibo Festival's and WarioWare: Get It Together!'s value
 tests/ax_test.cpp keeps them and checks ax::ComputeLpfCoefs against them.
 
 The track low-pass (0xd8) is a one-pole filter. Each console's class below says how the game computes it. The biquad
-presets are Robert Bristow-Johnson cookbook filters in Q14: low/high-pass at about -0.5 dB gain and band-pass at 0 dB
-peak gain. Each coefficient set reduces to a cutoff or centre frequency, Q and gain.
+presets are filters of the Audio EQ Cookbook in Q14: low/high-pass at about -0.5 dB gain and band-pass at 0 dB peak
+gain. Each coefficient set reduces to a cutoff or centre frequency, Q and gain.
 
 SFZ: sfizz's lpf_1p has pole exp(-2 pi f / rate); lpf_2p, hpf_2p and bpf_2p use cookbook filters with Q expressed in
 dB. The SFZ tables match the game's coefficients at the console's rate.

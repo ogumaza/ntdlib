@@ -127,8 +127,10 @@ struct Sf2Envelope
 };
 
 // Fit SoundFont's envelope to a traced curve. Like JAudio's linear segments, the attack rises linearly in amplitude.
-// The decay and release fall linearly in dB. Each is fitted to reach the level the game's curve reaches when it has
-// fallen half its range in dB, or 20 dB if it falls to silence.
+// The decay and release fall linearly in dB. seqlib's envelope_fall.h fits one that falls to silence: the energy of the
+// game's fall when it is a straight line in amplitude, and otherwise a hold and least squares in dB for a decay and the
+// -14 dB crossing for a release. A decay to a sustain is fitted to reach the level the game's curve reaches when it has
+// fallen half its range in dB, up to 20 dB. A release that doesn't fall to silence is fitted at 20 dB down.
 Sf2Envelope ConvertEnvelope(const EnvelopeCurve& curve);
 
 // SFZ amplitude envelope (ampeg_*): times in seconds, sustain as a percentage of full amplitude.

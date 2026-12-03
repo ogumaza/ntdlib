@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 9.2.0 LANGUAGES C CXX)
+project(ntdlib VERSION 9.2.1 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -50,7 +50,7 @@ endif()
 # seqlib, for ntdlib::sequence_export and the steps. The project that uses ntdlib adds seqlib first. A build of ntdlib
 # alone takes the copy that xsflib adds from its submodule, or finds an installed seqlib.
 if (NTDLIB_EXPORT_STEPS AND NOT TARGET seqlib::seqlib)
-    find_package(seqlib 2.0 REQUIRED)
+    find_package(seqlib 2.2 REQUIRED)
 endif()
 
 if (NTDLIB_TESTS)

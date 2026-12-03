@@ -5,10 +5,10 @@
 // A track has a low-pass filter (0xd8) and a biquad filter (0xb4 type, 0xb5 value). The engine updates both on sounding
 // voices every frame, and the renderer runs them on each voice. The low-pass has one pole: 23 cutoffs from 80 to
 // 12800 Hz on the 3DS, the Wii U and the Switch. The Wii's builds of NW4R SND before November 2008 have 58 from 31 to
-// 14993 Hz. Later builds take the Wii U's cutoffs (RevolutionFilters). The biquad selects coefficients
-// from preset tables: one low-pass, one high-pass and three band-passes, all Robert Bristow-Johnson cookbook filters.
-// The Switch has ten: types 1 to 5 are the Wii U's tables for its 32 kHz renderer, and types 6 to 10 are the same
-// filters made for 48 kHz. NW4R SND has the biquad from its builds of June 2008.
+// 14993 Hz. Later builds take the Wii U's cutoffs (RevolutionFilters). The biquad selects coefficients from preset
+// tables: one low-pass, one high-pass and three band-passes, all filters of the Audio EQ Cookbook. The Switch has ten:
+// types 1 to 5 are the Wii U's tables for its 32 kHz renderer, and types 6 to 10 are the same filters made for 48 kHz.
+// NW4R SND has the biquad from its builds of June 2008.
 //
 // SoundFont provides one resonant two-pole low-pass. It matches the biquad low-pass and approximates the one-pole
 // filter with fitted cutoffs. High-pass and band-pass are omitted. When both low-passes are active, the conversion uses

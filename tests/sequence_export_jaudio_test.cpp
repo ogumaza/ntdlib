@@ -447,8 +447,29 @@ void TestEnvelopeFit()
 
     Check(curve.holds, "the curve holds");
     Check(e.attack == -12000 && e.sustain == 0, "an instant attack to full sustain");
-    // A linear fall over a second reaches -20 dB at 0.9 s: 100 dB at 4.5 s.
-    Check(std::abs(e.release - ToTimecents(4500.0, -12000, 8000)) <= 20, "a linear release fits at -20 dB");
+    // A linear fall over a second has the energy of a fall of 30 / ln 10 dB a second (seqlib's envelope_fall.h): 100 dB
+    // in 7.675 s.
+    Check(std::abs(e.release - ToTimecents(7675.3, -12000, 8000)) <= 20, "a linear release has the line's energy");
+}
+
+// A fall to silence over a second on the game's fourth curve table isn't a line. Its level is 0.2121 at 6/16 of the
+// time and 0.1575 at 7/16: it reaches -14 dB (0.1995) after 0.3894 s. It is 0.3998 at 4/16 (-7.96 dB) and 0.1126 at
+// 8/16 (-18.97 dB).
+void TestCurvedFallToSilence()
+{
+    Oscillator osc;
+    osc.attack = {{0, 0, 0x7fff}, {3, 600, 0}, {14, 0, 0}};
+    osc.release = {{3, 600, 0}, {15, 0, 0}};
+
+    const Sf2Envelope e = ConvertEnvelope(TraceEnvelope({&osc}, 0, 0));
+
+    const double hold = std::exp2(e.hold / 1200.0);
+    const double rate = 100.0 / std::exp2(e.decay / 1200.0);
+    Check(std::abs(e.release - ToTimecents(100.0 / 14.0 * 389.4, -12000, 8000)) <= 20,
+          "a curved release reaches -14 dB when the game's does");
+    Check(hold > 0.05, "a curved decay holds first");
+    Check(std::abs((0.25 - hold) * rate - 7.96) < 1.5, "the fit follows the curve's first quarter");
+    Check(std::abs((0.5 - hold) * rate - 18.97) < 1.5, "the fit follows the curve's first half");
 }
 
 void TestReleaseAfterDecayToSilence()
@@ -464,7 +485,7 @@ void TestReleaseAfterDecayToSilence()
     const Sf2Envelope held = ConvertEnvelope(TraceEnvelope({&holds}, 0, 0));
     const Sf2Envelope stopped = ConvertEnvelope(TraceEnvelope({&stops}, 0, 0));
 
-    const int release = ToTimecents(4500.0, -12000, 8000);
+    const int release = ToTimecents(7675.3, -12000, 8000);
     Check(std::abs(held.release - release) <= 20, "a curve that holds in silence keeps its release");
     Check(std::abs(stopped.release - release) <= 20, "a curve that stops keeps its release");
 }
@@ -3823,10 +3844,9 @@ void TestJAudio1Folder()
     // A name file beside the archive names the sounds by their IDs. It gives category 2's second effect the ID without
     // bit 11 (kAafToEnd). It gives the sequence 0x80000004 the bits of category 16 too, as Super Mario Sunshine's name
     // file gives its music.
-    WriteNameFile(folder / "test.asn", {{"JA_BGM_FIELD", 0x80000001},
-                                        {"JA_BGM_BOSS_2", 0x80010004},
-                                        {"JA_SE_STEP", 0x0800},
-                                        {"JA_SE_DOOR", 0x2001}});
+    WriteNameFile(
+        folder / "test.asn",
+        {{"JA_BGM_FIELD", 0x80000001}, {"JA_BGM_BOSS_2", 0x80010004}, {"JA_SE_STEP", 0x0800}, {"JA_SE_DOOR", 0x2001}});
 
     const Game named = Game::FromFolder(folder / "test.aaf", kProgram);
     Check(names(named) == std::vector<std::string>{"JA_BGM_FIELD", "boss", "JA_BGM_BOSS_2", "unused"},
@@ -4327,8 +4347,8 @@ void TestGameConverter()
     const int converted = RunWithGames(args, archives);
     const int entry_point = RunConverterWithGames(1, argv, frame::MakeArchiveConverter(archives));
     const int on_arguments = RunWithGames(frame::Arguments(1, argv), archives);
-    const int fixed = RunWithGames({"xyz2midi", "--quiet", "--fix-driver-bugs", frame::Utf8(folder / "test.baa")},
-                                   archives);
+    const int fixed =
+        RunWithGames({"xyz2midi", "--quiet", "--fix-driver-bugs", frame::Utf8(folder / "test.baa")}, archives);
 
     Check(refused == 1 && converted == 0 && fs::exists(folder / "test_xyz2midi" / "BGM_FIELD.mid"),
           "a converter of archives converts a JAudio game where it takes them");
@@ -4382,6 +4402,7 @@ int main()
     TestOscillatorWithoutReleaseTable();
     TestHoldsSilent();
     TestEnvelopeFit();
+    TestCurvedFallToSilence();
     TestReleaseAfterDecayToSilence();
     TestPerformance();
     TestOscillatorScaleArguments();
