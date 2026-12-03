@@ -268,9 +268,9 @@ std::unique_ptr<Sequence> Driver::State::MakeSequence(uint8_t tracks, uint8_t ch
     auto sequence = std::make_unique<Sequence>();
     Sequence& q = *sequence;
     q.ticks_per_eighth = 6;
-    q.track_count = static_cast<int8_t>(tracks);
-    q.track_slots = static_cast<int8_t>(tracks);
-    q.channel_count = static_cast<int8_t>(channels);
+    q.track_count = tracks;
+    q.track_slots = tracks;
+    q.channel_count = channels;
     q.tracks.resize(tracks);
     q.synth.channel_count = channels;
     q.synth.channels.resize(channels);
@@ -295,14 +295,14 @@ bool Driver::State::LoadSequence(Sequence& sequence, std::size_t info)
         throw std::runtime_error("a sequence's settings lie past the end of its file");
     }
     const std::span<const uint8_t> settings = std::span(bytes).subspan(info, SequenceInfo::kSize);
-    if (settings[6] > static_cast<uint8_t>(sequence.track_count))
+    if (settings[6] > sequence.track_count)
     {
         return false;
     }
     sequence.ticks_per_eighth = static_cast<uint8_t>(xsflib::LoadLe16(&settings[2]) >> 3);
     sequence.unknown11 = settings[4];
-    sequence.track_slots = static_cast<int8_t>(settings[6]);
-    sequence.channel_count = static_cast<int8_t>(settings[7]);
+    sequence.track_slots = settings[6];
+    sequence.channel_count = settings[7];
     sequence.priority = settings[0x1B];
     sequence.global_volume_index = settings[0x19];
     sequence.group = settings[0x1A];

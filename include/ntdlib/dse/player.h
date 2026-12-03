@@ -26,6 +26,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -105,8 +106,10 @@ public:
         }
     }
 
-    // The tracks of the followed sequence that a host can mute and meter.
-    static constexpr int kHostTracks = 32;
+    // The tracks of the followed sequence that a host can mute and meter: every track that a sequence can hold. A
+    // sequence's settings give its count of tracks in a byte (SequenceInfo::TrackCount), and the driver reads it
+    // unsigned (0x0206E564, 0x02071634), so a sequence holds up to 255 tracks.
+    static constexpr int kHostTracks = 255;
 
     explicit Player(const PlayerOptions& options = {});
     Player(const Player&) = delete;
@@ -213,7 +216,7 @@ public:
         uint64_t next_tick_ = 0;
         uint16_t status_ = 0;
         std::vector<ntr::snd::CommandList> pending_;
-        std::array<int8_t, ntr::snd::kChannelCount> channel_tracks_ = {};
+        std::array<int16_t, ntr::snd::kChannelCount> channel_tracks_ = {};
     };
 
     // Takes a snapshot between ticks. DSE's hooks aren't part of it.
@@ -265,8 +268,8 @@ private:
     std::vector<ntr::snd::CommandList> pending_; // the commands that wait for the ARM7's next frame
 
     // The track of the followed sequence that each hardware channel plays for, or -1.
-    std::array<int8_t, ntr::snd::kChannelCount> channel_tracks_ = {};
-    uint32_t muted_ = 0;
+    std::array<int16_t, ntr::snd::kChannelCount> channel_tracks_ = {};
+    std::bitset<kHostTracks> muted_;
     bool metered_ = false;
     std::array<std::array<int32_t, 2>, kHostTracks> peaks_ = {};
 

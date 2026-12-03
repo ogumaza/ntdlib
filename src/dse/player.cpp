@@ -284,7 +284,7 @@ void Player::FollowVoices()
         if (view.allocated)
         {
             const bool host_track = view.followed && view.track >= 0 && view.track < kHostTracks;
-            channel_tracks_[static_cast<std::size_t>(v)] = static_cast<int8_t>(host_track ? view.track : -1);
+            channel_tracks_[static_cast<std::size_t>(v)] = static_cast<int16_t>(host_track ? view.track : -1);
         }
     }
 }
@@ -307,7 +307,7 @@ void Player::Advance(uint64_t clock, std::vector<ntr::SoundOutput>* out, std::ve
         {
             continue;
         }
-        if (muted_ & (1u << track))
+        if (muted_.test(static_cast<std::size_t>(track)))
         {
             muted = static_cast<uint16_t>(muted | 1u << channel);
         }
@@ -418,12 +418,12 @@ void Player::MuteTrack(int track, bool mute)
     {
         throw std::out_of_range("a host mutes tracks 0 to " + std::to_string(kHostTracks - 1));
     }
-    muted_ = mute ? muted_ | 1u << track : muted_ & ~(1u << track);
+    muted_.set(static_cast<std::size_t>(track), mute);
 }
 
 bool Player::IsTrackMuted(int track) const
 {
-    return track >= 0 && track < kHostTracks && (muted_ & (1u << track)) != 0;
+    return track >= 0 && track < kHostTracks && muted_.test(static_cast<std::size_t>(track));
 }
 
 void Player::MeterTracks(bool meter)

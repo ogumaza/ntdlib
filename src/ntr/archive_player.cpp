@@ -540,7 +540,7 @@ ArchivePlayer::ArchivePlayer(const sdat::Archive& archive, const ArchivePlayerOp
     unit_.Run(clock_ / 2, silent);
     if (options.enhanced)
     {
-        driver_.GrowChannels(true);
+        driver_.GrowChannels(!options.console_channels);
         unit_.StartEnhanced();
     }
 }

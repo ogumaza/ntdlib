@@ -329,6 +329,10 @@ struct ArchivePlayerOptions
     // gives each frame's samples. The enhanced mode leaves out the output effect: its channels would play the capture
     // of the console's mixer, at the console's rate and in 16 bits, in place of the enhanced mixer's output.
     bool enhanced = false;
+
+    // In the enhanced mode, keeps the driver to the console's 16 channels: a note takes a channel as on the console,
+    // and the driver grows none. A render that follows the console's notes in the enhanced mode takes it.
+    bool console_channels = false;
 };
 
 class ArchivePlayer

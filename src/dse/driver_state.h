@@ -226,9 +226,11 @@ struct Sequence
     int8_t unknown_b = 0;
     uint8_t fades = 0;
     uint8_t tracks_playing = 0;
-    int8_t track_count = 0;
-    int8_t track_slots = 0;
-    int8_t channel_count = 0;
+    // Bytes 6 and 7 of the sequence's settings (0x0206E590). The driver reads the counts of tracks unsigned
+    // (0x0206E564, 0x02071634).
+    uint8_t track_count = 0;
+    uint8_t track_slots = 0;
+    uint8_t channel_count = 0;
     uint8_t unknown11 = 0;
     uint8_t priority = 0;
     uint8_t global_volume_index = 0;

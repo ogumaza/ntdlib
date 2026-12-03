@@ -180,6 +180,34 @@ bool Sounds(const ntdlib::ntr::SoundOutput& sample)
     return sample.left != 0x200 || sample.right != 0x200;
 }
 
+// The output of the first 20 ticks of `song`, with its tracks metered.
+std::vector<ntdlib::ntr::SoundOutput> MeteredTicks(SongPlayer& song)
+{
+    song.player.MeterTracks(true);
+    std::vector<ntdlib::ntr::SoundOutput> out;
+    for (int i = 0; i < 20; i++)
+    {
+        song.player.RunTick(out);
+    }
+
+    return out;
+}
+
+// Whether the meter of each track from `first` to `last` of `player` shows a peak.
+bool Metered(const dse::Player& player, int first, int last)
+{
+    for (int track = first; track <= last; track++)
+    {
+        const std::array<int32_t, 2> peaks = player.TrackPeaks(track);
+        if (peaks[0] <= 0 && peaks[1] <= 0)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // Runs of any length play the samples that the ticks play, and run the ARM7's frames and DSE's ticks at their clocks.
 // A run of two of the ARM7's frames holds 349,184 system clocks: 341 samples, a sample every 1,024 clocks. The
 // enhanced mode gives kEnhancedFrameSamples samples a frame.
@@ -290,17 +318,8 @@ void TestRelease()
 void TestMutes()
 {
     SongPlayer song({}, SongFile(ShiftedTracks()));
-    song.player.MeterTracks(true);
-    std::vector<ntdlib::ntr::SoundOutput> out;
-    for (int i = 0; i < 20; i++)
-    {
-        song.player.RunTick(out);
-    }
-    for (int track = 1; track <= 4; track++)
-    {
-        const std::array<int32_t, 2> peaks = song.player.TrackPeaks(track);
-        XSFLIB_CHECK(peaks[0] > 0 || peaks[1] > 0);
-    }
+    std::vector<ntdlib::ntr::SoundOutput> out = MeteredTicks(song);
+    XSFLIB_CHECK(Metered(song.player, 1, 4));
     XSFLIB_CHECK(song.player.TrackPeaks(0) == (std::array<int32_t, 2>{}));
 
     for (int track = 1; track <= 3; track++)
@@ -339,7 +358,35 @@ void TestMutes()
     song.player.RunTick(out);
     XSFLIB_CHECK(song.player.TrackPeaks(4) == (std::array<int32_t, 2>{}));
     XSFLIB_CHECK(ErrorOf<std::out_of_range>([&] { song.player.MuteTrack(dse::Player::kHostTracks, true); }) ==
-                 "a host mutes tracks 0 to 31");
+                 "a host mutes tracks 0 to 254");
+}
+
+// A sequence's settings give its count of tracks in a byte, and the driver reads it unsigned (0x0206E564). A song of
+// 200 tracks plays its last four, slots 196 to 199, on channels 5 to 8: SongFile's tracks 1 to 4 behind 195 tracks that
+// end at once. The host mutes and meters each of them.
+void TestManyTracks()
+{
+    const std::vector<dse_song_files::Bytes> shifted = ShiftedTracks();
+    std::vector<dse_song_files::Bytes> tracks = {shifted[0]};
+    for (int track = 1; track < 196; track++)
+    {
+        tracks.push_back({static_cast<uint8_t>(track), 0, 0, 0, 0x98});
+    }
+    tracks.insert(tracks.end(), shifted.begin() + 1, shifted.end());
+    SongPlayer song({}, SongFile(tracks));
+    std::vector<ntdlib::ntr::SoundOutput> out = MeteredTicks(song);
+    XSFLIB_CHECK(Metered(song.player, 196, 199));
+    XSFLIB_CHECK(std::ranges::any_of(out, Sounds));
+
+    for (int track = 196; track <= 199; track++)
+    {
+        song.player.MuteTrack(track, true);
+    }
+    out.clear();
+    song.player.RunTick(out);
+    XSFLIB_CHECK(song.player.IsTrackMuted(199) && !song.player.IsTrackMuted(195));
+    XSFLIB_CHECK(std::ranges::none_of(out, Sounds));
+    XSFLIB_CHECK(song.player.TrackPeaks(199) == (std::array<int32_t, 2>{}));
 }
 
 } // namespace
@@ -353,5 +400,6 @@ int main()
     TestTicks();
     TestRelease();
     TestMutes();
+    TestManyTracks();
     return xsflib::testing::Summary("dse_player_test");
 }

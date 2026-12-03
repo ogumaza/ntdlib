@@ -574,6 +574,58 @@ void TestEnhanced()
                  "the player doesn't mix in the enhanced mode");
 }
 
+// SEQ_A's player may take channels 4 to 11. In poly mode, 9 notes in one tick find 8 of them. On the console, the 9th
+// note takes a channel from a note of the same priority, and 8 channels play. The enhanced mode grows a channel for it,
+// and 9 play. With console_channels, the enhanced mode keeps the console's 16 channels, and 8 play.
+void TestConsoleChannels()
+{
+    Bytes sequence = {0xC7, 0x00};
+    for (uint8_t key = 60; key < 69; key++)
+    {
+        sequence.insert(sequence.end(), {key, 0x7F, 0x30});
+    }
+    sequence.insert(sequence.end(), {0x80, 0x30, 0xFF});
+    const Bytes file = ArchiveFile(sequence);
+    const sdat::Archive archive = sdat::Archive::Parse(file);
+    const auto playing = [&archive](bool enhanced, bool console_channels)
+    {
+        ntr::ArchivePlayerOptions options;
+        options.enhanced = enhanced;
+        options.console_channels = console_channels;
+        ntr::ArchivePlayer player(archive, options);
+        player.Start({0});
+        std::vector<ntr::SoundOutput> out;
+        std::vector<float> enhanced_out;
+        for (int frame = 0; frame < 4; frame++)
+        {
+            if (enhanced)
+            {
+                player.RunFrame(enhanced_out);
+            }
+            else
+            {
+                player.RunFrame(out);
+            }
+        }
+
+        int count = 0;
+        for (int channel = 0; channel < player.Driver().ChannelCount(); channel++)
+        {
+            count += player.Driver().GetChannel(channel).active ? 1 : 0;
+        }
+
+        return std::pair(count, player.Driver().ChannelCount());
+    };
+
+    const auto console = playing(false, false);
+    const auto grown = playing(true, false);
+    const auto kept = playing(true, true);
+
+    XSFLIB_CHECK(console == std::pair(8, 16));
+    XSFLIB_CHECK(grown == std::pair(9, 17));
+    XSFLIB_CHECK(kept == std::pair(8, 16));
+}
+
 } // namespace
 
 int RunTests()
@@ -582,6 +634,7 @@ int RunTests()
     TestBusyWhileReleasing();
     TestSnapshots();
     TestEnhanced();
+    TestConsoleChannels();
     TestNotes();
     TestMutes();
     TestMeters();
