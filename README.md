@@ -64,6 +64,7 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::krawall` | Krawall, the GBA's player of XM and S3M modules: its builds, its modules and their patterns, the decoder and the encoder of their commands in the form of `ntdlib::commands`, the packed music files of its modified build, the instruments and samples, a model of the player, a model of its software mixer up to the sums of each sample (`ntdlib/krawall/mixer.h`), and the walk that finds a piece's loop and measures its length (`ntdlib/krawall/walk.h`). A console's output derives from the mixer |
 | `ntdlib::krawall_ntr` | Krawall on the DS: the known games, their music files and sample files as the games' loaders place them, and the player with the DS's mixer. It links `ntdlib::krawall` and `ntdlib::ntr` |
 | `ntdlib::arm` | An interpreter of the DS's ARM7TDMI and ARM946E-S: the ARM and Thumb instruction sets, the exceptions, and the ARM946E-S's system control coprocessor with its tightly coupled memories |
+| `ntdlib::mos6502` | An interpreter of the NES's CPU, the 6502 without its decimal mode: the documented instructions, the reset and the NMI |
 | `ntdlib::arm_assembler` | An assembler of the few ARM instructions that a stub uses: a short program, written into a game's memory, that calls the game's routines. Constants go in a literal pool, and branches and loads of addresses go to labels |
 | `ntdlib::arm_routine` | A reader of ARM routines as steps: the calls with the values of their arguments, the loads with their bases and offsets, the compares, the branches and the returns. Rules on the steps find a routine by its shape in the many ways that compilers write it |
 | `ntdlib::ntr_sound_routines` | A search of a DS game's ARM9 binary for the routines of the SDK's sound library that play one sequence: the update that the game calls each frame, the start and the load of a sequence, the wait for the vertical blank, and the start-up decompressor, whose body a stub can take |
@@ -87,11 +88,13 @@ reads, the PSF container and playback. ntdlib's modules are static libraries, ap
 | `ntdlib::sequence_export_krawall` | Conversion of Krawall's modules to MIDI and SoundFont 2 files, with the performance for an editor. It plays the module on the model of `ntdlib::krawall` with a console's mixer, which the caller supplies. It links `ntdlib::krawall` and `ntdlib::sequence_export_steps`. Built with `NTDLIB_EXPORT_STEPS` |
 
 `ntdlib::testing` contains builders of small synthetic sound archives, JAudio files, DS cartridge images,
-DOL and NSO executables and other files for unit tests, the length analysis's cases for the tests of rip tools, the
-signals and cases of a test of the 3DS's effects against the games' code, and checks of the files that
-`ntdlib::sequence_export` writes. It also contains a test that plays a sound of a sound archive on
+DOL and NSO executables, titles for the Wii's NAND and other files for unit tests, the length analysis's cases for the
+tests of rip tools, the signals and cases of a test of the 3DS's effects against the games' code, and checks of the
+files that `ntdlib::sequence_export` writes. It also contains a test that plays a sound of a sound archive on
 a model of a console's sound library, and a test of a disc's extracted files against their manifest.
-Its guest calls a Wii game's functions on the Broadway interpreter, for tests that compare a model with the game's code.
+A test that builds a title also links `ntdlib::flipper`.
+The guest of `ntdlib::testing` calls a Wii game's functions on the Broadway interpreter, for tests that compare a model
+with the game's code.
 
 `tools/sequence_export/filter_tables.py` derives the filter tables in `src/sequence_export/filter_tables_<console>.cpp`
 from each console's reference game. For the Wii U and the Switch, it reads the game's tables in
@@ -201,6 +204,8 @@ on. A project that uses `ntdlib::sequence_export` or the steps adds seqlib first
 - [LZ4 Block Format Description](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md), by Yann Collet
 - ARM Architecture Reference Manual, by ARM
 - The PowerPC architecture books and the PowerPC 750CL user's manual, by IBM
+- MCS6500 Microcomputer Family Programming Manual, by MOS Technology
+- [65x02](https://github.com/SingleStepTests/65x02), by Tom Harte and the SingleStepTests contributors
 - [Dolphin](https://github.com/dolphin-emu/dolphin), by the Dolphin Emulator Project (reference only, no code used)
 - [Eden](https://eden-emu.dev/), by the Eden Contributors (reference only, no code used)
 - [Cemu](https://cemu.info/)

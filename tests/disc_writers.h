@@ -29,6 +29,7 @@
 #include "ntdlib/disc/compression.h"
 #include "ntdlib/disc/junk.h"
 #include "ntdlib/rounding.h"
+#include "ntdlib/testing/dol_files.h"
 
 namespace disc_writers
 {
@@ -107,12 +108,8 @@ inline void BuildSystemFiles(Game& game, const GameLayout& layout)
     game.dol.assign(0x2600, 0);
     disc_helpers::Fill(game.dol, 0x100, 0x2500, 3);
     std::fill_n(game.dol.begin(), 0x100, uint8_t{0});
-    xsflib::StoreBe32(game.dol.data() + 0x00, 0x100);
-    xsflib::StoreBe32(game.dol.data() + 0x48, 0x80004000);
-    xsflib::StoreBe32(game.dol.data() + 0x90, 0x2000);
-    xsflib::StoreBe32(game.dol.data() + 0x1C, 0x2100);
-    xsflib::StoreBe32(game.dol.data() + 0x64, 0x80006000);
-    xsflib::StoreBe32(game.dol.data() + 0xAC, 0x500);
+    ntdlib::testing::SetDolSection(game.dol, 0, 0x100, 0x80004000, 0x2000);
+    ntdlib::testing::SetDolSection(game.dol, 7, 0x2100, 0x80006000, 0x500);
     xsflib::StoreBe32(game.dol.data() + 0xE0, 0x80004000);
 }
 

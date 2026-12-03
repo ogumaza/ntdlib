@@ -25,6 +25,7 @@
 #include "ntdlib/sequence_export/dse/sequence_input.h"
 #include "ntdlib/testing/dse_files.h"
 #include "ntdlib/testing/dse_song_files.h"
+#include "ntdlib/testing/lz_literals.h"
 #include "ntdlib/testing/sequence_export_check.h"
 #include "sequence_export_dse_cases.h"
 
@@ -33,6 +34,8 @@ namespace
 
 using namespace sequence_export_dse_cases;
 using ntdlib::dse::ByteOrder;
+using ntdlib::testing::AppendLiterals;
+using ntdlib::testing::Lz77Literals;
 
 // A file whose header contains `magic`, the id at 0x0E, the main bank's id at 0x40 and the kind at 0x4B, in `order`.
 Bytes Header(const char* magic, uint16_t id, uint8_t kind = 0, uint16_t main_bank = 0,
@@ -153,29 +156,6 @@ void TestFindFiles()
     Check(found[2].bytes.data() == named.bytes[2].data() + 0x20 && found[2].bytes.size() == 0x60 &&
               found[3].bytes.size() == 0x50 && found[6].bytes.data() == named.bytes[2].data() + sedl_at,
           "a pack's file points into the pack, with the size of its header");
-}
-
-// Appends `bytes` to `out` as literals of an LZ compression with a flag byte before each 8 items: `flag`, whose bits
-// all mark literals, before each 8 bytes.
-void AppendLiterals(Bytes& out, const Bytes& bytes, uint8_t flag)
-{
-    for (std::size_t at = 0; at < bytes.size(); at += 8)
-    {
-        out.push_back(flag);
-        out.insert(out.end(), bytes.begin() + static_cast<std::ptrdiff_t>(at),
-                   bytes.begin() + static_cast<std::ptrdiff_t>(std::min(at + 8, bytes.size())));
-    }
-}
-
-// `bytes` as the SDK's LZ77 compresses them with no copies: the type 0x10 and the size, then a flag byte of 0 before
-// each 8 bytes.
-Bytes Lz77Literals(const Bytes& bytes)
-{
-    Bytes out = {0x10, static_cast<uint8_t>(bytes.size()), static_cast<uint8_t>(bytes.size() >> 8),
-                 static_cast<uint8_t>(bytes.size() >> 16)};
-    AppendLiterals(out, bytes, 0);
-
-    return out;
 }
 
 // A compressed pack of a song and its bank: Decompressed gives its bytes decompressed under its path, and FindFiles

@@ -23,6 +23,7 @@
 #include "ntdlib/disc/image.h"
 #include "ntdlib/disc/source.h"
 #include "ntdlib/testing/disc_files.h"
+#include "ntdlib/testing/dol_files.h"
 #include "temp_folder.h"
 
 namespace fs = std::filesystem;
@@ -76,10 +77,7 @@ std::vector<uint8_t> GameCubeImage(uint32_t entries = 3, uint32_t baa_size = 16)
 // A small main.dol: a header, then one text section of 0x20 bytes, loaded at 0x80003100. `entry` is the entry point.
 std::vector<uint8_t> SmallDol(uint32_t entry = 0x80003100)
 {
-    std::vector<uint8_t> dol(0x120, 0);
-    StoreBe32(dol, 0x00, 0x100);      // the section's offset in the file
-    StoreBe32(dol, 0x48, 0x80003100); // its load address
-    StoreBe32(dol, 0x90, 0x20);       // its size
+    std::vector<uint8_t> dol = ntdlib::testing::DolWithCode(0x80003100, std::vector<uint8_t>(0x20));
     StoreBe32(dol, 0xE0, entry);
 
     return dol;

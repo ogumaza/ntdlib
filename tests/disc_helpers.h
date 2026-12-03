@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// The helpers that the disc tests share: a pseudorandom fill, big-endian stores into a buffer, text as bytes, an empty
+// The helpers that the disc tests share: a pseudorandom fill, a big-endian store into a buffer, text as bytes, an empty
 // AppleDouble file, and checks of what LoadGame loads and rejects. The tests write files with WriteFile of
 // ntdlib/testing/write_file.h. The header includes no compression library. The tests that link only ntdlib::disc use it
 // too.
@@ -43,12 +43,6 @@ inline void Fill(Bytes& data, size_t offset, size_t size, uint32_t seed)
 inline void StoreBe32(Bytes& data, size_t at, uint32_t value)
 {
     xsflib::StoreBe32(data.data() + at, value);
-}
-
-// Stores `value` big-endian in the 8 bytes at `at` in `data`.
-inline void StoreBe64(Bytes& data, size_t at, uint64_t value)
-{
-    xsflib::StoreBe64(data.data() + at, value);
 }
 
 inline Bytes Text(const std::string& text)

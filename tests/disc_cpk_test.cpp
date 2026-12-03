@@ -10,14 +10,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "xsflib/sha1.h"
 #include "xsflib/testing/check.h"
 
 #include "disc_helpers.h"
@@ -26,6 +24,9 @@
 #include "ntdlib/disc/image.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/testing/disc_files.h"
+#include "ntdlib/testing/dol_files.h"
+#include "ntdlib/testing/title_files.h"
+#include "ntdlib/testing/write_file.h"
 #include "temp_folder.h"
 
 namespace
@@ -36,11 +37,13 @@ namespace disc = ntdlib::disc;
 using Bytes = std::vector<uint8_t>;
 using disc_helpers::Fill;
 using disc_helpers::StoreBe32;
-using disc_helpers::StoreBe64;
 using disc_helpers::Text;
+using ntdlib::testing::DolWithCode;
 using ntdlib::testing::TempFolder;
 using ntdlib::testing::WriteFile;
 using ntdlib::testing::disc_files::WriteSystemFiles;
+using ntdlib::testing::title_files::BuildU8;
+using ntdlib::testing::title_files::WriteTitle;
 using xsflib::testing::Check;
 using xsflib::testing::ErrorOf;
 
@@ -750,65 +753,15 @@ void WriteExtractedDisc(const fs::path& root, const std::vector<std::pair<std::s
     }
 }
 
-// A U8 archive with `files` in its root folder.
-Bytes U8Archive(const std::vector<std::pair<std::string, Bytes>>& files)
+// Writes a title into `folder`: its TMD and three contents, named by index. Content 0 is a stand-in for the banner,
+// content 1 the main program and content 2 `archive`.
+void WriteCpkTitle(const fs::path& folder, const Bytes& archive)
 {
-    std::vector<uint32_t> offsets;
-    const Bytes sizing = FileTable(files, std::vector<uint32_t>(files.size()));
-    uint32_t offset = ntdlib::AlignUp(0x20 + static_cast<uint32_t>(sizing.size()), 0x20);
-    const uint32_t data_offset = offset;
-    for (const auto& [name, data] : files)
-    {
-        offsets.push_back(offset);
-        offset = ntdlib::AlignUp(offset + static_cast<uint32_t>(data.size()), 0x20);
-    }
-
-    const Bytes table = FileTable(files, offsets);
-    Bytes archive(0x20);
-    StoreBe32(archive, 0, 0x55AA382D);
-    StoreBe32(archive, 4, 0x20);
-    StoreBe32(archive, 8, static_cast<uint32_t>(table.size()));
-    StoreBe32(archive, 12, data_offset);
-    Place(archive, 0x20, table);
-    for (size_t i = 0; i < files.size(); ++i)
-    {
-        Place(archive, offsets[i], files[i].second);
-    }
-
-    return archive;
-}
-
-// A title's folder: a TMD and three contents, named by index. Content 0 is a stand-in for the banner, content 1 the
-// main program (a DOL with one section) and content 2 `archive`.
-void WriteTitle(const fs::path& folder, const Bytes& archive)
-{
-    Bytes dol(0x120);
-    StoreBe32(dol, 0x00, 0x100);
-    StoreBe32(dol, 0x48, 0x80003100);
-    StoreBe32(dol, 0x90, 0x20);
-    StoreBe32(dol, 0xE0, 0x80003100);
-    const std::vector<Bytes> contents = {Bytes(0x40), dol, archive};
-
-    Bytes tmd(0x1E4 + 36 * contents.size());
-    StoreBe32(tmd, 0, 0x00010001);
-    StoreBe64(tmd, 0x18C, uint64_t{0x00010001} << 32 | 0x57435043);
-    tmd[0x1DF] = static_cast<uint8_t>(contents.size());
-    fs::create_directories(folder);
-    for (size_t i = 0; i < contents.size(); ++i)
-    {
-        const size_t record = 0x1E4 + 36 * i;
-        StoreBe32(tmd, record, static_cast<uint32_t>(i));
-        tmd[record + 5] = static_cast<uint8_t>(i);
-        StoreBe64(tmd, record + 8, contents[i].size());
-        const xsflib::Sha1::Digest hash = xsflib::Sha1::Of(contents[i]);
-        std::copy(hash.begin(), hash.end(), tmd.begin() + static_cast<std::ptrdiff_t>(record + 16));
-
-        char name[16];
-        std::snprintf(name, sizeof(name), "%08zx.app", i);
-        WriteFile(folder / name, contents[i]);
-    }
-
-    WriteFile(folder / "title.tmd", tmd);
+    WriteTitle(
+        folder,
+        {.id = uint64_t{0x00010001} << 32 | 0x57435043,
+         .boot_index = 0,
+         .contents = {{0, 0, 0, Bytes(0x40)}, {1, 1, 0, DolWithCode(0x80003100, Bytes(0x20))}, {2, 2, 0, archive}}});
 }
 
 // What LoadGame lists and reads with and without the option, for a game whose files include `cpk` at `cpk_path`. Every
@@ -878,7 +831,7 @@ void TestGames()
     const Bytes other = Pattern(0x30, 8);
 
     WriteExtractedDisc(folder.Path() / "disc", {{"Sound/data.CPK", cpk}, {"other.bin", other}});
-    WriteTitle(folder.Path() / "title", U8Archive({{"data.cpk", cpk}, {"other.bin", other}}));
+    WriteCpkTitle(folder.Path() / "title", BuildU8({{"data.cpk", cpk}, {"other.bin", other}}));
     WriteFile(folder.Path() / "game.iso", GameCubeImage({{"data.cpk", cpk}, {"other.bin", other}}));
     disc::GameOptions disc_options{disc::Console::kGameCube, "xyz"};
     disc::GameOptions image_options = disc_options;

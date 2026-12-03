@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 9.1.0 LANGUAGES C CXX)
+project(ntdlib VERSION 9.2.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -398,6 +398,12 @@ xsflib_add_project_test(ntdlib arm_system ntdlib::arm)
 xsflib_add_project_test(ntdlib arm_thumb ntdlib::arm)
 xsflib_add_project_test(ntdlib arm_transfer ntdlib::arm)
 
+# An interpreter of the NES's CPU, the 6502 without its decimal mode: the documented instructions, the reset and the
+# NMI.
+xsflib_add_project_library(ntdlib mos6502 src/mos6502/cpu.cpp)
+target_link_libraries(ntdlib_mos6502 PUBLIC xsflib::common)
+xsflib_add_project_test(ntdlib mos6502 ntdlib::mos6502)
+
 # An assembler of the few ARM instructions that a stub uses: a short program, written into a game's memory, that calls
 # the game's routines.
 xsflib_add_project_library(ntdlib arm_assembler src/arm/assembler.cpp)
@@ -717,10 +723,10 @@ xsflib_add_project_library(ntdlib disc src/disc/cpk.cpp src/disc/cpk_files.cpp s
                            src/disc/file_table.cpp src/disc/fsys.cpp src/disc/game.cpp src/disc/image.cpp
                            src/disc/source.cpp src/disc/title.cpp)
 target_link_libraries(ntdlib_disc PUBLIC ntdlib::common)
-xsflib_add_project_test(ntdlib disc_cpk ntdlib::disc)
+xsflib_add_project_test(ntdlib disc_cpk ntdlib::disc ntdlib::flipper)
 xsflib_add_project_test(ntdlib disc_fsys ntdlib::disc)
 xsflib_add_project_test(ntdlib disc_options ntdlib::disc)
-xsflib_add_project_test(ntdlib disc_title ntdlib::disc)
+xsflib_add_project_test(ntdlib disc_title ntdlib::disc ntdlib::flipper)
 xsflib_add_project_test(ntdlib disc_text ntdlib::disc)
 
 # The files of Square's Red driver on a GameCube disc: their names by number, and the wave bank of a piece.

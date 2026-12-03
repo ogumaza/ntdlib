@@ -144,7 +144,7 @@ void CheckArchive()
         return xsflib::LoadBe32(&table[entry * 12 + at]);
     };
 
-    Check(table[0] == 1 && word(0, 8) == 6, "archive: the root holds every entry");
+    Check(table[0] == 1 && word(0, 4) == 0 && word(0, 8) == 6, "archive: the root is its parent and holds every entry");
     Check(table[24] == 1 && word(2, 4) == 0 && word(2, 8) == 6, "archive: content holds the entries after it");
     Check(table[48] == 1 && word(4, 4) == 2 && word(4, 8) == 6, "archive: sub's parent is content");
     for (const auto& [index, data] : {std::pair<int, const std::vector<uint8_t>*>{1, &kTop}, {3, &kData}, {5, &kPack}})
@@ -159,6 +159,14 @@ void CheckArchive()
 
     const std::string kNames = std::string("\0top.bin\0content\0data.bin\0sub\0pack.bin\0", 39);
     Check(std::equal(kNames.begin(), kNames.end(), table.begin() + 6 * 12), "archive: the names");
+
+    // Each entry gives the offset of its name from the start of the names. The root's name is empty.
+    constexpr uint32_t kNameOffsets[] = {0, 1, 9, 17, 26, 30};
+    for (int i = 0; i < 6; i++)
+    {
+        Check((word(i, 0) & 0xffffff) == kNameOffsets[i],
+              "archive: the offset of entry " + std::to_string(i) + "'s name");
+    }
 
     // The archive ends with the last file's last 32-byte block: top.bin, the last of the files given.
     uint8_t byte = 0;

@@ -24,11 +24,13 @@
 #include "xsflib/testing/temp_folder.h"
 
 #include "ntdlib/testing/dol_files.h"
+#include "ntdlib/testing/lz_literals.h"
 
 namespace
 {
 
 using ntdlib::testing::Guest;
+using ntdlib::testing::Lz77Literals;
 using xsflib::testing::Check;
 using xsflib::testing::ErrorOf;
 
@@ -73,24 +75,6 @@ std::vector<uint8_t> MakeDol(const std::vector<uint32_t>& code)
     }
 
     return dol;
-}
-
-// `data` compressed with the CX library's LZ77 (type 0x10), as literals only: a flag byte of 0 before each 8 bytes.
-std::vector<uint8_t> Lz77Literals(const std::vector<uint8_t>& data)
-{
-    std::vector<uint8_t> out = {0x10, static_cast<uint8_t>(data.size()), static_cast<uint8_t>(data.size() >> 8),
-                                static_cast<uint8_t>(data.size() >> 16)};
-    for (std::size_t i = 0; i < data.size(); i++)
-    {
-        if (i % 8 == 0)
-        {
-            out.push_back(0);
-        }
-
-        out.push_back(data[i]);
-    }
-
-    return out;
 }
 
 std::filesystem::path WriteFile(const std::filesystem::path& path, const std::vector<uint8_t>& data)

@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -26,7 +25,6 @@
 
 #include "seqlib/testing/check.h"
 #include "xsflib/bytes.h"
-#include "xsflib/sha1.h"
 #include "xsflib/testing/check.h"
 
 #include "disc_helpers.h"
@@ -36,7 +34,9 @@
 #include "ntdlib/disc/tmd.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/testing/cx_encoders.h"
-#include "ntdlib/testing/disc_files.h"
+#include "ntdlib/testing/dol_files.h"
+#include "ntdlib/testing/title_files.h"
+#include "ntdlib/testing/write_file.h"
 #include "temp_folder.h"
 
 using xsflib::testing::Check;
@@ -53,10 +53,21 @@ using disc_helpers::CheckFiles;
 using disc_helpers::CheckRefused;
 using disc_helpers::Fill;
 using disc_helpers::Text;
+using ntdlib::testing::DolWithCode;
 using ntdlib::testing::WriteFile;
+using ntdlib::testing::title_files::BuildTmd;
+using ntdlib::testing::title_files::BuildU8;
+using ntdlib::testing::title_files::FileOf;
+using ntdlib::testing::title_files::Naming;
+using ntdlib::testing::title_files::TestContent;
+using ntdlib::testing::title_files::TestTitle;
+using ntdlib::testing::title_files::WriteTitle;
 
 // The made-up title's ID: the high half of a WiiWare game's title ID, and the game ID WWST.
 constexpr uint64_t kTitleId = uint64_t{0x00010001} << 32 | 0x57575354;
+
+// The load address of the made-up programs' code.
+constexpr uint32_t kCodeAddress = 0x80004000;
 
 // Data that compresses: random bytes, copies of them from 1 to 4,096 bytes back, a run of 300 bytes and a run of
 // 70,000. LZ77 of type 0x11 takes each form of copy for them.
@@ -319,115 +330,6 @@ Bytes CompressHuffman(const Bytes& data)
     return out;
 }
 
-std::string Hex8(uint32_t value)
-{
-    char text[9];
-    std::snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(value));
-
-    return text;
-}
-
-// A node of a U8 archive: a folder or a file.
-struct U8Node
-{
-    bool folder;
-    std::string name;
-    uint32_t parent; // a folder's parent
-    uint32_t end;    // the index after a folder's last node
-    const Bytes* data;
-};
-
-// The nodes of a U8 archive that contains `files`, by path, in order: each folder, then what it contains. With `dot`,
-// the files are in a folder named "." in the root, as in some of the SDK's archives.
-std::vector<U8Node> U8Nodes(const std::map<std::string, Bytes>& files, bool dot)
-{
-    std::vector<U8Node> nodes = {{true, "", 0, 0, nullptr}};
-    // The open folders, by path and node. Their paths end in '/'.
-    std::vector<std::pair<std::string, size_t>> open = {{"", 0}};
-    if (dot)
-    {
-        nodes.push_back({true, ".", 0, 0, nullptr});
-        open.push_back({"", 1});
-    }
-
-    const size_t base = open.size();
-    const auto close = [&nodes, &open]
-    {
-        nodes[open.back().second].end = static_cast<uint32_t>(nodes.size());
-        open.pop_back();
-    };
-    for (const auto& [path, data] : files)
-    {
-        while (open.size() > base && !path.starts_with(open.back().first))
-        {
-            close();
-        }
-
-        size_t start = open.back().first.size();
-        for (size_t slash = path.find('/', start); slash != std::string::npos; slash = path.find('/', start))
-        {
-            nodes.push_back(
-                {true, path.substr(start, slash - start), static_cast<uint32_t>(open.back().second), 0, nullptr});
-            open.push_back({path.substr(0, slash + 1), nodes.size() - 1});
-            start = slash + 1;
-        }
-
-        nodes.push_back({false, path.substr(start), 0, 0, &data});
-    }
-    while (!open.empty())
-    {
-        close();
-    }
-
-    return nodes;
-}
-
-// A U8 archive that contains `files`, by path. With `dot`, the files are in a folder named "." in the root, as in some
-// of the SDK's archives. The archive contains the header, the nodes, their names, then the files' data, each at a
-// multiple of 0x20.
-Bytes BuildU8(const std::map<std::string, Bytes>& files, bool dot)
-{
-    const std::vector<U8Node> nodes = U8Nodes(files, dot);
-    std::string names;
-    for (const U8Node& node : nodes)
-    {
-        names += node.name;
-        names += '\0';
-    }
-
-    const size_t table_size = nodes.size() * 12 + names.size();
-    Bytes out(ntdlib::AlignUp(0x20 + table_size, 0x20), 0);
-    xsflib::StoreBe32(&out[0], 0x55AA382D);
-    xsflib::StoreBe32(&out[4], 0x20);
-    xsflib::StoreBe32(&out[8], static_cast<uint32_t>(table_size));
-    xsflib::StoreBe32(&out[12], static_cast<uint32_t>(out.size()));
-    std::copy(names.begin(), names.end(), out.begin() + 0x20 + static_cast<std::ptrdiff_t>(nodes.size() * 12));
-    size_t name = 0;
-    for (size_t i = 0; i < nodes.size(); ++i)
-    {
-        const U8Node& node = nodes[i];
-        uint8_t* entry = &out[0x20 + i * 12];
-        xsflib::StoreBe32(entry, static_cast<uint32_t>(name));
-        entry[0] = node.folder ? 1 : 0;
-        name += node.name.size() + 1;
-        if (node.folder)
-        {
-            xsflib::StoreBe32(entry + 4, node.parent);
-            xsflib::StoreBe32(entry + 8, node.end);
-            continue;
-        }
-
-        const size_t offset = out.size();
-        out.insert(out.end(), node.data->begin(), node.data->end());
-        out.resize(ntdlib::AlignUp(out.size(), 0x20), 0);
-        entry = &out[0x20 + i * 12];
-        xsflib::StoreBe32(entry + 4, static_cast<uint32_t>(offset));
-        xsflib::StoreBe32(entry + 8, static_cast<uint32_t>(node.data->size()));
-    }
-
-    return out;
-}
-
 // A banner, a title's content 0: a build tag, then at 0x80 an IMET header with a Japanese and an English name in
 // UTF-16BE.
 Bytes BuildBanner(std::span<const uint16_t> english)
@@ -451,59 +353,12 @@ Bytes BuildBanner(std::span<const uint16_t> english)
     return banner;
 }
 
-// A DOL with one text section that holds `code`.
-Bytes BuildDol(const Bytes& code)
-{
-    Bytes dol(0x100, 0);
-    xsflib::StoreBe32(&dol[0x00], 0x100);      // the section's offset in the file
-    xsflib::StoreBe32(&dol[0x48], 0x80004000); // its address
-    xsflib::StoreBe32(&dol[0x90], static_cast<uint32_t>(code.size()));
-    xsflib::StoreBe32(&dol[0xE0], 0x80004000); // the entry point
-    dol.insert(dol.end(), code.begin(), code.end());
-
-    return dol;
-}
-
-// A content of a test title: its record in the TMD, and its data as the title stores it.
-struct TestContent
-{
-    uint32_t id;
-    uint16_t index;
-    uint16_t type;
-    Bytes data;
-};
-
 // A test title, and what LoadGame should read from it.
-struct TestTitle
+struct LoadedTitle : TestTitle
 {
-    uint16_t boot_index;
-    std::vector<TestContent> contents;
     Bytes dol;                          // the main program
     std::map<std::string, Bytes> files; // the files of its archives in the form that LoadGame reads
 };
-
-// The title's TMD, without a signature. Each content's record gives its ID, index, type, size and SHA-1.
-Bytes BuildTmd(const TestTitle& title)
-{
-    Bytes tmd(0x1E4 + title.contents.size() * 36, 0);
-    xsflib::StoreBe32(&tmd[0], 0x00010001); // RSA-2048
-    xsflib::StoreBe64(&tmd[0x18C], kTitleId);
-    xsflib::StoreBe16(&tmd[0x1DE], static_cast<uint16_t>(title.contents.size()));
-    xsflib::StoreBe16(&tmd[0x1E0], title.boot_index);
-    for (size_t i = 0; i < title.contents.size(); ++i)
-    {
-        const TestContent& content = title.contents[i];
-        uint8_t* record = &tmd[0x1E4 + i * 36];
-        xsflib::StoreBe32(record, content.id);
-        xsflib::StoreBe16(record + 4, content.index);
-        xsflib::StoreBe16(record + 6, content.type);
-        xsflib::StoreBe64(record + 8, content.data.size());
-        const xsflib::Sha1::Digest hash = xsflib::Sha1::Of(content.data);
-        std::copy(hash.begin(), hash.end(), record + 16);
-    }
-
-    return tmd;
-}
 
 // The English name in the test title's banner: a first line of all 21 characters, with no NUL, a line break, spaces at
 // its ends, a character outside the BMP in UTF-16's surrogates and a surrogate without its pair, then a second line
@@ -517,11 +372,12 @@ constexpr char kTitleName[] = "NAND Test Title \xF0\x9D\x84\x9E\xEF\xBF\xBD Line
 // 2 is a U8 archive with its files in a "." folder: sound archives stored as they are, compressed with Huffman coding
 // and compressed with LZ77, and another compressed file. Content 3 is a U8 archive compressed with LZ77 as a whole.
 // Content 4, the boot content, holds a boot program. Each content's ID differs from its index.
-TestTitle BuildTitle()
+LoadedTitle BuildTitle()
 {
-    TestTitle title;
+    LoadedTitle title;
+    title.id = kTitleId;
     title.boot_index = 4;
-    title.dol = BuildDol(Compressible(1));
+    title.dol = DolWithCode(kCodeAddress, Compressible(1));
     const Bytes plain = FewValues(0x1000, 2);
     const Bytes huffman = FewValues(0x3000, 3);
     const Bytes lz = Compressible(4);
@@ -543,31 +399,10 @@ TestTitle BuildTitle()
         {0x1001, 1, 1, CompressLz(title.dol, true)},
         {0x1002, 2, 1, archive},
         {0x1003, 3, 0x8001, CompressLz(BuildU8({{"music/b.brsar", music}}, false), false)},
-        {0x1004, 4, 1, BuildDol(Bytes(0x400, 0x60))},
+        {0x1004, 4, 1, DolWithCode(kCodeAddress, Bytes(0x400, 0x60))},
     };
 
     return title;
-}
-
-enum class Naming
-{
-    kIndex,
-    kId,
-};
-
-std::string FileOf(const TestContent& content, Naming naming)
-{
-    return Hex8(naming == Naming::kIndex ? content.index : content.id) + ".app";
-}
-
-// Writes the title into `folder`: its TMD as `tmd_name`, and each content in a file named by its index or its ID.
-void WriteTitle(const fs::path& folder, const TestTitle& title, Naming naming, const std::string& tmd_name)
-{
-    WriteFile(folder / tmd_name, BuildTmd(title));
-    for (const TestContent& content : title.contents)
-    {
-        WriteFile(folder / FileOf(content, naming), content.data);
-    }
 }
 
 // The options of a program that loads titles.
@@ -580,7 +415,7 @@ ntdlib::disc::GameOptions TitleOptions()
 }
 
 // Checks that LoadGame reads `title` from `folder` with the files in `files` and the title `name`.
-void CheckTitle(const std::string& what, const fs::path& folder, const TestTitle& title,
+void CheckTitle(const std::string& what, const fs::path& folder, const LoadedTitle& title,
                 const std::map<std::string, Bytes>& files, const std::string& name)
 {
     ntdlib::disc::GameFiles game;
@@ -816,7 +651,7 @@ void TestTmdFields()
 
 void TestTitles(const fs::path& dir)
 {
-    const TestTitle title = BuildTitle();
+    const LoadedTitle title = BuildTitle();
     WriteTitle(dir / "by_index", title, Naming::kIndex, "game.tmd");
     CheckTitle("contents by index", dir / "by_index", title, title.files, kTitleName);
 
@@ -848,20 +683,25 @@ void TestTitles(const fs::path& dir)
 }
 
 // A title whose content 1 isn't a DOL boots its main program itself: the boot content is the main program. Two archives
-// with a file at the same path each get a folder named after their contents.
+// with a file at the same path each get a folder named after their contents. Content 3's archive ends with the last
+// byte of its file, as some archives of WiiWare titles do: no padding follows the last file.
 void TestOtherTitles(const fs::path& dir)
 {
-    TestTitle title;
+    LoadedTitle title;
+    title.id = kTitleId;
     title.boot_index = 2;
-    title.dol = BuildDol(Bytes(0x200, 0x48));
+    title.dol = DolWithCode(kCodeAddress, Bytes(0x200, 0x48));
     const Bytes first = FewValues(0x100, 10);
     const Bytes second = FewValues(0x100, 11);
     title.files = {{"content1/sound/a.brsar", first}, {"content3/sound/a.brsar", second}};
+    Bytes unpadded = BuildU8({{"sound/a.brsar", second}}, false);
+    unpadded.resize(unpadded.size() - (ntdlib::AlignUp(second.size(), 0x20) - second.size()));
+    XSFLIB_CHECK(second.size() % 0x20 != 0 && std::equal(second.rbegin(), second.rend(), unpadded.rbegin()));
     title.contents = {
         {0x2000, 0, 1, BuildBanner(kEnglishName)},
         {0x2001, 1, 1, BuildU8({{"sound/a.brsar", first}}, true)},
         {0x2002, 2, 1, title.dol},
-        {0x2003, 3, 1, BuildU8({{"sound/a.brsar", second}}, false)},
+        {0x2003, 3, 1, unpadded},
     };
     WriteTitle(dir / "boot", title, Naming::kIndex, "boot.tmd");
 
@@ -874,7 +714,7 @@ void TestOtherTitles(const fs::path& dir)
 // archives that hold them. The fourth archive's is left out. The archives stay among the files.
 void TestNestedArchives(const fs::path& dir)
 {
-    TestTitle title = BuildTitle();
+    LoadedTitle title = BuildTitle();
     const Bytes first = FewValues(0x400, 20);
     const Bytes second = FewValues(0x500, 21);
     const Bytes third = FewValues(0x600, 22);
@@ -911,7 +751,7 @@ void TestNestedArchives(const fs::path& dir)
 void TestRefusals(const fs::path& dir)
 {
     const ntdlib::disc::GameOptions options = TitleOptions();
-    const TestTitle title = BuildTitle();
+    const LoadedTitle title = BuildTitle();
     WriteTitle(dir / "encrypted", title, Naming::kIndex, "title.tmd");
     Bytes scrambled = title.contents[2].data;
     for (uint8_t& byte : scrambled)

@@ -4,11 +4,11 @@
 
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include "ntdlib/testing/byte_writer.h"
+#include "ntdlib/testing/lz_literals.h"
 
 namespace ntdlib::testing::yaz0_files
 {
@@ -26,14 +26,7 @@ inline std::vector<uint8_t> Yaz0Block(uint32_t size, const std::vector<uint8_t>&
 inline std::vector<uint8_t> LiteralYaz0(const std::vector<uint8_t>& data)
 {
     std::vector<uint8_t> body;
-    for (std::size_t i = 0; i < data.size(); i++)
-    {
-        if (i % 8 == 0)
-        {
-            body.push_back(0xff);
-        }
-        body.push_back(data[i]);
-    }
+    AppendLiterals(body, data, 0xff);
 
     return Yaz0Block(static_cast<uint32_t>(data.size()), body);
 }
