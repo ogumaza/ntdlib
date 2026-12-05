@@ -409,7 +409,7 @@ uint8_t* Machine::Page(uint32_t page)
         // DSi mode mirrors main memory here (GBATEK's "DSi Memory Map").
         return dsi_io_ != nullptr ? MainMemory().data() + (page & (MainMemory().size() - 1)) : nullptr;
     case 0xFF:
-        return page >= kBiosBase && page < kBiosBase + kBiosSize ? bios_.data() + (page - kBiosBase) : nullptr;
+        return xsflib::Holds(kBiosSize, kBiosBase, page, 1) ? bios_.data() + (page - kBiosBase) : nullptr;
     default:
         return nullptr;
     }

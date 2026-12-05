@@ -313,6 +313,106 @@ std::string NameOf(uint32_t id)
     return (id & kWaveData) != 0 ? "the wave data of " + file : file;
 }
 
+// The pieces of ReplaceFile, with `container` and `encodings`.
+std::vector<sar::Piece> ReplaceIn(const sar::core::Container& container, const sar::core::Encodings& encodings,
+                                  std::span<const sar::Piece> pieces, std::span<const sar::Field> fields, uint32_t file,
+                                  std::span<const uint8_t> bytes, std::optional<std::span<const uint8_t>> wave_data)
+{
+    const std::vector<uint8_t> joined = sar::core::JoinBy(container, encodings, pieces, fields);
+    const Structure before = ReadStructure(joined);
+    const std::vector<std::size_t> starts = sar::core::StartsBy(container, joined, pieces);
+    std::map<uint32_t, std::vector<uint8_t>> news{{file, Padded(bytes)}};
+    if (wave_data)
+    {
+        news[file | kWaveData] = Padded(*wave_data);
+    }
+
+    // Each copy in the groups is a run of its own. The run takes the new bytes. Several pieces can start where the copy
+    // starts: padding of no bytes, then the run.
+    std::vector<sar::Piece> replaced(pieces.begin(), pieces.end());
+    std::vector<Location> copies;
+    for (const Location& location : before.files)
+    {
+        const auto found = news.find(location.file);
+        if (found == news.end())
+        {
+            continue;
+        }
+
+        auto piece = static_cast<std::size_t>(std::ranges::lower_bound(starts, location.start) - starts.begin());
+        const auto holds_copy = [&](std::size_t i)
+        {
+            const auto* run = std::get_if<std::vector<uint8_t>>(&pieces[i]);
+            return run != nullptr && run->size() == location.size;
+        };
+        while (piece < pieces.size() && starts[piece] == location.start && !holds_copy(piece))
+        {
+            ++piece;
+        }
+        if (piece == pieces.size() || starts[piece] != location.start)
+        {
+            throw sar::RefusedFile(sar::FileRefusal::kNotAPiece,
+                                   "a copy of " + NameOf(location.file) + " isn't a piece of its own");
+        }
+
+        replaced[piece] = found->second;
+        copies.push_back(location);
+    }
+    for (const auto& [id, new_bytes] : news)
+    {
+        if (std::ranges::none_of(copies, [id](const Location& copy) { return copy.file == id; }))
+        {
+            throw sar::RefusedFile(
+                (id & kWaveData) != 0 ? sar::FileRefusal::kNoGroupForWaves : sar::FileRefusal::kNoGroup,
+                "no group of the archive holds " + NameOf(id));
+        }
+    }
+
+    // Another location that names the same bytes would take them too.
+    for (const Location& location : before.files)
+    {
+        const auto same = [&](const Location& copy)
+        {
+            return copy.start == location.start && copy.size == location.size;
+        };
+        if (!news.contains(location.file) && std::ranges::any_of(copies, same))
+        {
+            throw sar::RefusedFile(sar::FileRefusal::kSharedBytes,
+                                   NameOf(file) + " shares its bytes with " + NameOf(location.file));
+        }
+    }
+
+    // The tables follow when each copy holds the new bytes, and every other location keeps its bytes.
+    const std::vector<uint8_t> after = sar::core::JoinBy(container, encodings, replaced, fields);
+    if (!Follows(joined, before, after, ReadStructure(after), news))
+    {
+        throw std::invalid_argument("the archive's tables don't follow the new bytes of " + NameOf(file));
+    }
+
+    return replaced;
+}
+
+// The copies of FileCopies, with `container` and `encodings`.
+std::vector<sar::FileCopy> CopiesOf(const sar::core::Container& container, const sar::core::Encodings& encodings,
+                                    std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
+                                    uint32_t file, bool wave_data)
+{
+    const std::vector<uint8_t> joined = sar::core::JoinBy(container, encodings, pieces, fields);
+    const uint32_t id = wave_data ? file | kWaveData : file;
+    std::vector<sar::FileCopy> copies;
+    for (const Location& location : ReadStructure(joined).files)
+    {
+        if (location.file == id)
+        {
+            const std::span<const uint8_t> bytes = BytesOf(joined, location);
+            copies.push_back(sar::FileCopy{.start = location.start, .bytes = {bytes.begin(), bytes.end()}});
+        }
+    }
+    std::ranges::sort(copies, {}, &sar::FileCopy::start);
+
+    return copies;
+}
+
 } // namespace
 
 Layout Cut(std::span<const uint8_t> archive, const SndBuild& build, const sar::KnownSequences& known)
@@ -348,6 +448,17 @@ std::vector<uint8_t> Join(const SndBuild& build, std::span<const commands::Seque
     return sar::core::JoinBy(ContainerOf(build), sequences, pieces, fields);
 }
 
+sar::EncodedSequence EncodeSequence(const SndBuild& build, const commands::Sequence& sequence)
+{
+    return sar::core::EncodeSequenceBy(nwsnd::GrammarOf<nwsnd::RevolutionPolicy>(build), sequence);
+}
+
+std::vector<uint8_t> Join(const SndBuild& build, sar::EncodedSequences sequences, std::span<const sar::Piece> pieces,
+                          std::span<const sar::Field> fields)
+{
+    return sar::core::JoinBy(ContainerOf(build), sequences, pieces, fields);
+}
+
 std::vector<std::size_t> Starts(std::span<const uint8_t> archive, std::span<const sar::Piece> pieces)
 {
     return sar::core::StartsBy(ContainerOf(SndBuild{}), archive, pieces);
@@ -359,94 +470,36 @@ std::vector<sar::Piece> ReplaceFile(const SndBuild& build, std::span<const comma
                                     std::optional<std::span<const uint8_t>> wave_data)
 {
     const sar::core::Container container = ContainerOf(build);
-    const std::vector<uint8_t> joined = sar::core::JoinBy(container, sequences, pieces, fields);
-    const Structure before = ReadStructure(joined);
-    const std::vector<std::size_t> starts = sar::core::StartsBy(container, joined, pieces);
-    std::map<uint32_t, std::vector<uint8_t>> news{{file, Padded(bytes)}};
-    if (wave_data)
-    {
-        news[file | kWaveData] = Padded(*wave_data);
-    }
 
-    // Each copy in the groups is a run of its own. The run takes the new bytes. Several pieces can start where the copy
-    // starts: padding of no bytes, then the run.
-    std::vector<sar::Piece> replaced(pieces.begin(), pieces.end());
-    std::vector<Location> copies;
-    for (const Location& location : before.files)
-    {
-        const auto found = news.find(location.file);
-        if (found == news.end())
-        {
-            continue;
-        }
+    return ReplaceIn(container, sar::core::Encodings(container, sequences), pieces, fields, file, bytes, wave_data);
+}
 
-        auto piece = static_cast<std::size_t>(std::ranges::lower_bound(starts, location.start) - starts.begin());
-        const auto holds_copy = [&](std::size_t i)
-        {
-            const auto* run = std::get_if<std::vector<uint8_t>>(&pieces[i]);
-            return run != nullptr && run->size() == location.size;
-        };
-        while (piece < pieces.size() && starts[piece] == location.start && !holds_copy(piece))
-        {
-            ++piece;
-        }
-        if (piece == pieces.size() || starts[piece] != location.start)
-        {
-            throw std::invalid_argument("a copy of " + NameOf(location.file) + " isn't a piece of its own");
-        }
+std::vector<sar::Piece> ReplaceFile(const SndBuild& build, sar::EncodedSequences sequences,
+                                    std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
+                                    uint32_t file, std::span<const uint8_t> bytes,
+                                    std::optional<std::span<const uint8_t>> wave_data)
+{
+    const sar::core::Container container = ContainerOf(build);
 
-        replaced[piece] = found->second;
-        copies.push_back(location);
-    }
-    for (const auto& [id, new_bytes] : news)
-    {
-        if (std::ranges::none_of(copies, [id](const Location& copy) { return copy.file == id; }))
-        {
-            throw std::invalid_argument("no group of the archive holds " + NameOf(id));
-        }
-    }
-
-    // Another location that names the same bytes would take them too.
-    for (const Location& location : before.files)
-    {
-        const auto same = [&](const Location& copy)
-        {
-            return copy.start == location.start && copy.size == location.size;
-        };
-        if (!news.contains(location.file) && std::ranges::any_of(copies, same))
-        {
-            throw std::invalid_argument(NameOf(file) + " shares its bytes with " + NameOf(location.file));
-        }
-    }
-
-    // The tables follow when each copy holds the new bytes, and every other location keeps its bytes.
-    const std::vector<uint8_t> after = sar::core::JoinBy(container, sequences, replaced, fields);
-    if (!Follows(joined, before, after, ReadStructure(after), news))
-    {
-        throw std::invalid_argument("the archive's tables don't follow the new bytes of " + NameOf(file));
-    }
-
-    return replaced;
+    return ReplaceIn(container, sar::core::Encodings(container, sequences), pieces, fields, file, bytes, wave_data);
 }
 
 std::vector<sar::FileCopy> FileCopies(const SndBuild& build, std::span<const commands::Sequence> sequences,
                                       std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
                                       uint32_t file, bool wave_data)
 {
-    const std::vector<uint8_t> joined = Join(build, sequences, pieces, fields);
-    const uint32_t id = wave_data ? file | kWaveData : file;
-    std::vector<sar::FileCopy> copies;
-    for (const Location& location : ReadStructure(joined).files)
-    {
-        if (location.file == id)
-        {
-            const std::span<const uint8_t> bytes = BytesOf(joined, location);
-            copies.push_back(sar::FileCopy{.start = location.start, .bytes = {bytes.begin(), bytes.end()}});
-        }
-    }
-    std::ranges::sort(copies, {}, &sar::FileCopy::start);
+    const sar::core::Container container = ContainerOf(build);
 
-    return copies;
+    return CopiesOf(container, sar::core::Encodings(container, sequences), pieces, fields, file, wave_data);
+}
+
+std::vector<sar::FileCopy> FileCopies(const SndBuild& build, sar::EncodedSequences sequences,
+                                      std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
+                                      uint32_t file, bool wave_data)
+{
+    const sar::core::Container container = ContainerOf(build);
+
+    return CopiesOf(container, sar::core::Encodings(container, sequences), pieces, fields, file, wave_data);
 }
 
 std::vector<std::optional<std::size_t>> StartFields(std::span<const uint8_t> archive)

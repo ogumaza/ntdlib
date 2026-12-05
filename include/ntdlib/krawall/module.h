@@ -11,8 +11,9 @@
 #include <cstdint>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/build.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -172,25 +173,25 @@ struct PlayerInfo
 // Reads the fields of a module's header up to its table of patterns (kModulePatterns bytes), without checking them and
 // without the table. Returns false where the bytes don't contain them. An editor that keeps the table as fields reads
 // the header this way.
-bool ReadModuleHeader(MappedBytes image, uint32_t address, ModuleInfo& module);
+bool ReadModuleHeader(xsflib::MappedBytes image, uint32_t address, ModuleInfo& module);
 
 // Reads a module's header (ReadModuleHeader) and its table of patterns. Returns false if it isn't one that the build's
 // player can play.
-bool ReadModule(MappedBytes image, Build build, uint32_t address, ModuleInfo& module);
+bool ReadModule(xsflib::MappedBytes image, Build build, uint32_t address, ModuleInfo& module);
 
 // Returns the address of the first point after a sample's last, from its header at `sample`.
-uint32_t SampleEnd(MappedBytes image, Build build, uint32_t sample);
+uint32_t SampleEnd(xsflib::MappedBytes image, Build build, uint32_t sample);
 
 // Returns the offset of a module's table of patterns in the build's header.
 uint32_t ModulePatterns(Build build);
 
 // Return the row count of the pattern at `pattern` and the address of its first row's data as the build lays them out.
-uint32_t PatternRows(MappedBytes image, Build build, uint32_t pattern);
+uint32_t PatternRows(xsflib::MappedBytes image, Build build, uint32_t pattern);
 uint32_t PatternData(Build build, uint32_t pattern);
 
 // Reads the fields that `flags` names from `at`, as the build lays them out, and moves `at` past them. `flags` is the
 // first byte of a channel's data in a row.
-RowEntry ReadEntry(MappedBytes image, Build build, uint8_t flags, uint32_t& at);
+RowEntry ReadEntry(xsflib::MappedBytes image, Build build, uint8_t flags, uint32_t& at);
 
 // Returns the number of songs that a module's orders separate with +++, or 0 if they have no marker. A song is a run of
 // orders between markers.

@@ -189,6 +189,52 @@ void TestSoundTestGlyphs()
           "the Japanese font draws kana and joins the marks to them");
 }
 
+// The header's words 6 and 7 give the offset and the size of the table of aux effects, in entries of 0x28 bytes. Entry
+// 0 is a high-quality reverb, entry 1 a standard reverb and entry 2 a delay. Each reverb's settings follow from +8 in
+// floats: the coloration, the mix, the time, the damping, the pre-delay and the crosstalk. The settings' byte 0xE
+// picks aux A's entry.
+void TestAuxAReverb()
+{
+    constexpr std::size_t kSettings = 0x60, kTable = 0xa0;
+
+    BigEndianBytes b;
+    b.PadTo(0x60);
+    b.Put32(0x10, kSettings);
+    b.Put32(0x18, kTable);
+    b.Put32(0x1c, 3 * 0x28);
+    b.PadTo(kTable);
+    b.U8(0).PadTo(kTable + 8).F32(0.5f).F32(0.8f).F32(1.5f).F32(0.5f).F32(0.01f).F32(0.25f).PadTo(kTable + 0x28);
+    b.U8(1).PadTo(kTable + 0x30).F32(0.3f).F32(0.6f).F32(2.0f).F32(0.4f).F32(0.02f).F32(0.75f).PadTo(kTable + 0x50);
+    b.U8(3).PadTo(kTable + 0x78);
+    std::vector<uint8_t> file = b.Data();
+    const auto aux_a = [&file](uint8_t preset)
+    {
+        file[kSettings + 0xe] = preset;
+
+        return musyx::MsmFile(file, "sound/test.msm").AuxAReverb();
+    };
+
+    const std::optional<musyx::ReverbSettings> high = aux_a(0);
+    Check(high == musyx::ReverbSettings{.coloration = 0.5f,
+                                        .mix = 0.8f,
+                                        .time = 1.5f,
+                                        .damping = 0.5f,
+                                        .pre_delay = 0.01f,
+                                        .crosstalk = 0.25f},
+          "preset 0: the high-quality reverb, with its crosstalk");
+    const std::optional<musyx::ReverbSettings> standard = aux_a(1);
+    Check(standard == musyx::ReverbSettings{.coloration = 0.3f,
+                                            .mix = 0.6f,
+                                            .time = 2.0f,
+                                            .damping = 0.4f,
+                                            .pre_delay = 0.02f,
+                                            .standard = true},
+          "preset 1: the standard reverb, without a crosstalk");
+    Check(!aux_a(2).has_value(), "preset 2, a delay, is no reverb");
+    Check(!aux_a(0xff).has_value(), "a preset below 0 names none");
+    Check(ErrorOf([&] { aux_a(3); }) == "sound/test.msm has no aux effect 3", "a preset past the table fails");
+}
+
 } // namespace
 
 int main()
@@ -196,6 +242,7 @@ int main()
     TestSoundManagerFile();
     TestSoundTest();
     TestSoundTestGlyphs();
+    TestAuxAReverb();
 
     return xsflib::testing::Summary("musyx_msm");
 }

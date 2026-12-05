@@ -13,12 +13,12 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/effects.h"
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::testing::krawall_files
 {
@@ -61,9 +61,9 @@ public:
         return bytes_;
     }
 
-    ntdlib::MappedBytes View() const
+    xsflib::MappedBytes View() const
     {
-        return ntdlib::MappedBytes(bytes_, base_);
+        return xsflib::MappedBytes(bytes_, base_);
     }
 
 private:

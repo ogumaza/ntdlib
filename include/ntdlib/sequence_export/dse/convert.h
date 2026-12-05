@@ -23,7 +23,6 @@
 
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <span>
@@ -34,6 +33,7 @@
 #include "seqlib/sfz/track_file.h"
 
 #include "ntdlib/dse/formats.h"
+#include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/convert.h"
 #include "ntdlib/sequence_export/dse/instruments.h"
 #include "ntdlib/sequence_export/dse/performance.h"
@@ -42,15 +42,8 @@ namespace ntdlib::sequence_export::dse
 {
 
 // The files of a converted sequence, its performance, and its statistics for the conversion's report.
-struct Conversion
+struct Conversion : ntdlib::sequence_export::ConversionOf<Performance>
 {
-    Performance performance;
-    std::vector<uint8_t> midi;
-    std::vector<uint8_t> sf2;
-    seqlib::sfz::Instruments sfz;
-    std::size_t samples = 0; // SoundFont samples
-    int channels = 0;        // MIDI channels used
-    std::vector<std::string> warnings;
 };
 
 // Plays the song or the sound effect of `files` and builds its files. `name` is the sequence's name, and `program` the

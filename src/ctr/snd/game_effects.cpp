@@ -452,6 +452,11 @@ bool AuxEffect::InFirmware() const
     return kind == Kind::kFirmwareDelay || kind == Kind::kFirmwareReverb;
 }
 
+bool HasReverbOnBusA(const AuxEffectLists& buses)
+{
+    return std::ranges::any_of(buses[0], &AuxEffect::IsReverb);
+}
+
 const GameEffects* FindGameEffects(uint64_t program_id)
 {
     for (const GameEffects& entry : GameEntries())

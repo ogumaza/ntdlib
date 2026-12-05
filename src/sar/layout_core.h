@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "ntdlib/commands/sequence.h"
@@ -123,9 +124,57 @@ struct Cutting
 // xsflib::FormatError for a field that the pieces can't place.
 Cutting CutBy(std::span<const Source> sources, const Container& container, const KnownSequences& known = {});
 
+// What ntdlib reads of an EncodedSequence, and the encoding that keeps a label past the end for a join's message.
+struct EncodedSequenceAccess
+{
+    // `sequence` encoded by `grammar`. A label past the end stays out of the labels, and the encoding keeps its name.
+    // Throws std::invalid_argument as nwsnd::EncodeSequence does.
+    static EncodedSequence Encode(const commands::Sequence& sequence, const nwsnd::Grammar& grammar);
+
+    static const std::vector<uint8_t>& Bytecode(const EncodedSequence& encoded);
+    static const std::vector<uint32_t>& Offsets(const EncodedSequence& encoded);
+    static const std::vector<nwsnd::LabelOffset>& Labels(const EncodedSequence& encoded);
+    static const std::optional<std::string>& LabelPastEnd(const EncodedSequence& encoded);
+    static const nwsnd::Grammar& GrammarOf(const EncodedSequence& encoded);
+};
+
+// `sequence` encoded by `grammar`, as EncodeSequence (sar/layout.h) gives it. Throws std::invalid_argument as
+// nwsnd::EncodeSequence does, and for a label past the end.
+EncodedSequence EncodeSequenceBy(const nwsnd::Grammar& grammar, const commands::Sequence& sequence);
+
+// The encodings of a layout's sequences for its joins: those given, or else the sequences', each encoded when a piece
+// or a field first names it. A sequence that nothing names is never encoded.
+class Encodings
+{
+public:
+    Encodings(const Container& container, std::span<const commands::Sequence> sequences);
+
+    // Throws std::invalid_argument for a missing encoding and for one of another grammar than `container`'s.
+    Encodings(const Container& container, EncodedSequences encoded);
+
+    std::size_t Count() const;
+
+    // The encoding of sequence `sequence`, below Count(). Throws std::invalid_argument as nwsnd::EncodeSequence does.
+    const EncodedSequence& At(std::size_t sequence) const;
+
+private:
+    const nwsnd::Grammar& grammar_;
+    std::span<const commands::Sequence> sequences_;
+    EncodedSequences given_;
+    mutable std::vector<std::optional<EncodedSequence>> made_; // the sequences' encodings, as they're made
+};
+
 // The archive's bytes from its pieces by the rules of `container`. Throws the exceptions of Join (sar/layout.h).
 std::vector<uint8_t> JoinBy(const Container& container, std::span<const commands::Sequence> sequences,
                             std::span<const Piece> pieces, std::span<const Field> fields);
+
+// The same, with the encodings of the sequences. Throws the exceptions of Join with encodings (sar/layout.h).
+std::vector<uint8_t> JoinBy(const Container& container, EncodedSequences sequences, std::span<const Piece> pieces,
+                            std::span<const Field> fields);
+
+// The same, with `encodings`. The joins above make one.
+std::vector<uint8_t> JoinBy(const Container& container, const Encodings& encodings, std::span<const Piece> pieces,
+                            std::span<const Field> fields);
 
 // Where each of `pieces` starts in `archive`, by the rules of `container`. Throws the exceptions of Starts
 // (sar/layout.h).

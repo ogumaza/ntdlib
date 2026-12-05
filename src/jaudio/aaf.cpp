@@ -20,6 +20,7 @@
 #include "jaudio/barc_parse.h"
 #include "ntdlib/jaudio/archive.h"
 #include "ntdlib/jaudio/bank.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/rarc.h"
 #include "ntdlib/jaudio/wave_system.h"
 
@@ -36,6 +37,7 @@ constexpr uint32_t kBankList = 2;
 constexpr uint32_t kWaveSystemList = 3;
 constexpr uint32_t kSequenceIndex = 4;
 constexpr uint32_t kSceneTable = 6;
+constexpr uint32_t kFxScenes = 7;
 constexpr uint32_t kLastBlockType = 8;
 
 // The sizes of a list's entry and of a block, and where an entry holds its value. A little-endian archive widens the
@@ -109,6 +111,8 @@ struct Blocks
     std::optional<std::size_t> sequence_index;
     std::optional<std::size_t> scene_table;
     std::size_t scene_table_size = 0;
+    std::optional<std::size_t> fx_scenes;
+    std::size_t fx_scenes_size = 0;
     std::vector<ListedBlock> banks;
     std::vector<ListedBlock> wave_systems;
 };
@@ -154,6 +158,11 @@ Blocks FindBlocks(const xsflib::Reader& r)
             {
                 blocks.scene_table = r.U32(at);
                 blocks.scene_table_size = r.U32(at + 4);
+            }
+            else if (type == kFxScenes)
+            {
+                blocks.fx_scenes = r.U32(at);
+                blocks.fx_scenes_size = r.U32(at + 4);
             }
 
             at += wide && type == kWideBlockType ? kWideEntryBytes : kEntryBytes;
@@ -419,6 +428,35 @@ std::optional<std::vector<uint8_t>> AafEffectSlotCounts(std::span<const uint8_t>
     }
 
     return counts;
+}
+
+std::optional<FxLines> ReadAafFxLines(std::span<const uint8_t> aaf)
+{
+    const xsflib::Reader r = AafReader(aaf);
+    const Blocks blocks = FindBlocks(r);
+    if (!blocks.fx_scenes)
+    {
+        return std::nullopt;
+    }
+
+    const xsflib::Reader scenes(r.Sub(*blocks.fx_scenes, blocks.fx_scenes_size), r.BigEndian(), kAafReaderOptions);
+    if (scenes.Size() == 0 || scenes.U32(0) == 0)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t first = scenes.U32(4 + 4 * kFxLines);
+    FxLines lines;
+    for (std::size_t line = 0; line < lines.size(); line++)
+    {
+        const uint32_t buffer = scenes.U32(4 + 4 * line);
+        if (buffer != 0)
+        {
+            lines[line] = ReadFxLine(scenes, first + line * kFxLineBytes, buffer);
+        }
+    }
+
+    return lines;
 }
 
 std::optional<std::vector<ArchiveFile>> ReadAafSequenceFiles(std::span<const uint8_t> aaf,

@@ -12,11 +12,11 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -61,7 +61,7 @@ std::vector<uint8_t> MixRecordOf(const MixChannel& m, const MixRecordLayout& lay
     return r;
 }
 
-MixerPlayer::MixerPlayer(MappedBytes image, const PlayerInfo& info, int mix_channels)
+MixerPlayer::MixerPlayer(xsflib::MappedBytes image, const PlayerInfo& info, int mix_channels)
     : Player(image, info), mix_channels_(std::clamp(mix_channels, 0, kMixChannels))
 {
     SetUpMixer();

@@ -10,6 +10,8 @@
 #include <span>
 #include <vector>
 
+#include "xsflib/bytes.h"
+
 namespace ntdlib::cafe::ax
 {
 
@@ -59,7 +61,7 @@ private:
 
     static bool Contains(const Region& region, uint32_t address)
     {
-        return address - region.address < region.bytes.size();
+        return xsflib::Holds(region.bytes.size(), region.address, address, 1);
     }
 
     std::vector<Region> regions_;

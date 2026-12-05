@@ -104,12 +104,14 @@ void Performer::StartVoice(const CompanionSound& start)
     }
     else
     {
-        // The voice's first track starts afresh. It keeps its MIDI track and its children's.
+        // The voice's first track starts afresh. It keeps its MIDI track and its children's. The channel managers get
+        // no set-up here: no game has both them and a companion (GameRules::root_channels).
         Track& old = TrackAt(v.root);
         Track fresh;
         fresh.parent = -1;
         fresh.children = old.children;
         fresh.slots.fill(-1);
+        fresh.list_slots.fill(-1);
         fresh.move[0].value = 1.0f;
         fresh.move[3].value = 0.5f;
         for (MoveParam& m : fresh.move)
@@ -176,6 +178,15 @@ void Performer::AdvanceCompanion()
         {
             v.accumulator += TicksPerSubFrame();
             UpdateSeq(v.root, false, 1.0f);
+        }
+
+        // The settings go out in the sub-frame, with the notes that the ticks started.
+        for (std::size_t t = 0; t < tracks_.size(); t++)
+        {
+            if (tracks_[t].voice == static_cast<int>(i))
+            {
+                RecordOutputs(static_cast<int>(t));
+            }
         }
         InVoice(-1);
     }

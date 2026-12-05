@@ -9,8 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/krawall/convert.h"
 
 namespace ntdlib::sequence_export::krawall
@@ -67,7 +68,7 @@ struct ConvertedModule
 
 // Plays `piece` as ConvertPiece() does with `options`. Each note of the MIDI file becomes a note of the result. A
 // module that can't be read gives a result that isn't valid, with a warning.
-ConvertedModule ConvertedNotes(const MakePlayer& make_player, ntdlib::MappedBytes image,
+ConvertedModule ConvertedNotes(const MakePlayer& make_player, xsflib::MappedBytes image,
                                const ntdlib::krawall::PlayerInfo& info, const ntdlib::krawall::ModuleSong& piece,
                                const ConvertOptions& options);
 

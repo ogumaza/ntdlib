@@ -78,6 +78,9 @@ struct LoopReplay
     bool check_last = false;
 };
 
+// Whether the note of key `key` that track `track` strikes at `tick` never started in the game.
+using UnstartedTest = std::function<bool(int track, uint32_t tick, uint8_t key)>;
+
 // The rules in which the performers differ.
 struct LoopRules
 {
@@ -101,10 +104,10 @@ struct LoopRules
     // at `game_tick`, in what the settings at the two strikes don't show. Without it, the settings decide.
     std::function<bool(int track, uint32_t repeat_tick, uint32_t game_tick)> plays_alike = {};
 
-    // Whether the note of key `key` that track `track` strikes at `tick` got no channel. RepeatsAsTheGame leaves out a
-    // strike whose twin in the other pass got none: the driver drops other notes in each pass, and a loop can repeat
-    // only one pass's. Without it, every strike counts.
-    std::function<bool(int track, uint32_t tick, uint8_t key)> unstarted = {};
+    // The notes that got no channel, or that were released in the tick of DSE's driver that started them.
+    // RepeatsAsTheGame leaves out a strike whose twin in the other pass is such a note. The driver drops other notes in
+    // each pass, and a loop can repeat the notes of one pass only. Without it, every strike counts.
+    UnstartedTest unstarted = {};
 
     // Whether RestoreAtLoopStart sends the start value of `kind` again on `part` of `track`, where the loop ends with
     // another value. No answer leaves the setting to the rule for the others: the part that takes the track's new
@@ -125,18 +128,20 @@ bool SameSetting(const TrackEvent& a, const TrackEvent& b);
 // True if a MIDI player that loops on the pass from `start` to `end` plays each repeat's notes as the game plays the
 // notes of the next pass. `perf` holds both passes. Each repeat must have the same notes at the same ticks, with the
 // same settings and tempo. Pitches may differ where `rules.same_pitch` takes them as the same. Each pair of notes must
-// also play alike where `rules.plays_alike` is set. A strike whose twin got no channel (`rules.unstarted`) counts as
-// no strike. The MIDI player keeps the loop end's values, except for those that the pass sends before a note and
-// those that RestoreAtLoopStart sends again at the loop's start. The notes of a pass and of the next may go to
-// different parts of a track, each with the track's settings.
+// also play alike where `rules.plays_alike` is set. A strike whose twin never started (`rules.unstarted`) counts as no
+// strike. The MIDI player keeps the loop end's values, except for those that the pass sends before a note and those
+// that RestoreAtLoopStart sends again at the loop's start. The notes of a pass and of the next may go to different
+// parts of a track, each with the track's settings.
 bool RepeatsAsTheGame(const seqlib::midi::Performance& perf, const std::vector<PartSwitch>& part_switches,
                       uint32_t start, uint32_t end, const LoopRules& rules);
 
 // True if each note that the pass of `perf` from `start` to `end` strikes lasts as long as its twin in the next pass,
 // within `tolerance` ticks. A note's twin is the note of the next pass that its track strikes at the same offset, with
 // the same key and velocity, in the same order. A note that has no end in `perf`, or whose twin has none, counts as
-// alike. A track that strikes other notes in the two passes doesn't repeat.
-bool LengthsRepeat(const seqlib::midi::Performance& perf, uint32_t start, uint32_t end, double tolerance);
+// alike. A strike whose twin never started (`unstarted`) counts as no strike, as in RepeatsAsTheGame. A track that
+// strikes other notes in the two passes doesn't repeat.
+bool LengthsRepeat(const seqlib::midi::Performance& perf, uint32_t start, uint32_t end, double tolerance,
+                   const UnstartedTest& unstarted = {});
 
 // Sends at the main loop's start each setting, and the tempo, that moves during the loop and that the game gives back
 // its value at the loop's start in `next_pass`. A MIDI player that loops on the markers otherwise keeps the loop end's
@@ -226,12 +231,16 @@ std::size_t WholeSpan(uint32_t pass, const std::vector<uint32_t>& lengths);
 // loops otherwise.
 void ListWholePeriod(PerformanceBase& out, std::size_t whole_span);
 
-// The tests that a probe of SearchSteadyPass runs on a pass, from the strictest.
+// The tests that a probe of SearchSteadyPass runs on a pass, from the strictest. Each test of DSE's performer leaves
+// out the strikes whose twins were released in the driver's tick that started them (LoopRules::unstarted).
 enum class PassTest
 {
     kSettled, // kStrict, and each note lasts as long as its twin in the next pass, within the performer's tolerance
-    kStrict,  // RepeatsAsTheGame with every strike
-    kExcused, // RepeatsAsTheGame without the strikes whose twins got no channel (LoopRules::unstarted)
+    kStrict,  // RepeatsAsTheGame with every strike that the performer doesn't leave out
+
+    // RepeatsAsTheGame without the strikes whose twins got no channel too. In DSE, that includes the twins whose voices
+    // other notes took, or the driver freed, in the driver's tick that started them (LoopRules::unstarted).
+    kExcused,
 };
 
 // The owner's passes in `owner_passes`, the ones played, then those that `probe` counted after them (CountedPass). A
@@ -276,8 +285,10 @@ std::vector<CountedPass> ProbedPasses(const std::vector<std::pair<uint32_t, uint
 // The search runs in three tiers, each only where the one before finds nothing. The first looks for a settled pass: one
 // that repeats with its notes' lengths (PassTest::kSettled), and whose next pass does too. A pass whose notes end
 // otherwise than in the game's later passes then gives way to a later one. The second runs the whole search with the
-// strict test, and the third with the strikes whose twins got no channel left out. A pass that repeats exactly plays
-// the game's notes in every repeat. Where nothing repeats, the choice keeps the first pass, as ChooseSteadyPass's does.
+// strict test, and the third with the strikes whose twins got no channel left out too. DSE's performer leaves out the
+// strikes whose twins were released in the driver's tick that started them in every tier. A pass that repeats exactly
+// plays the game's notes in every repeat. Where nothing repeats, the choice keeps the first pass, as ChooseSteadyPass's
+// does.
 //
 // Where nothing repeats, a last tier tests the whole period: the block of the probe's `whole_span` passes, over which
 // the loops of every track line up. Tracks that loop at other lengths repeat together only there. The tier runs the

@@ -7,15 +7,15 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/unpack.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
 
-bool ReadMusicFile(MappedBytes image, uint32_t file, MusicFile& music)
+bool ReadMusicFile(xsflib::MappedBytes image, uint32_t file, MusicFile& music)
 {
     const uint32_t samples = image.U8(file);
     const uint32_t packed = (file + 1 + samples + 3) & ~3u;

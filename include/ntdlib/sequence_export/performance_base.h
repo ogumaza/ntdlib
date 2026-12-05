@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "seqlib/midi/performance.h"
@@ -23,6 +24,10 @@ inline constexpr const char* kLinearInterpolation =
     "linear sample interpolation (SoundFont uses the synth's interpolation)";
 inline constexpr const char* kNoInterpolation =
     "uninterpolated sample playback (SoundFont uses the synth's interpolation)";
+
+// The end of the warning of a track that the performer stops after it runs without waits: "track N" and then these
+// words. A caller finds the warning by them, never by a copy of them.
+inline constexpr std::string_view kRunawayTrackWarning = " stopped after running without waits";
 
 // A recorded sequence: seqlib's Performance, with what the performer found while playing it.
 struct PerformanceBase : seqlib::midi::Performance

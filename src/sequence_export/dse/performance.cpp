@@ -205,7 +205,7 @@ void Performer::OnEvent(const EventStart& e)
 
     // The revolution build: a channel whose track selects a bank (CountSilentNote).
     if (options_.build == ntdlib::dse::Build::kRevolution && t < track_channels_.size() &&
-        (e.code == ntdlib::dse::kBank || e.code == ntdlib::dse::kBankHigh || e.code == ntdlib::dse::kBankLow))
+        ntdlib::dse::SelectsBank(e.code))
     {
         s_.bank_channels.insert(track_channels_[t]);
     }
@@ -396,7 +396,7 @@ void Performer::OnNote(const NoteEvent& e)
                               .offset = e.offset};
     if (e.voices == 0)
     {
-        ListUnstarted(event, e.channel, e.key);
+        ListUnstarted(event, e.channel, e.key, s_.unstarted_strikes.voiceless);
         return;
     }
 
@@ -608,7 +608,7 @@ void Performer::OnRelease(int voice)
     MidiNote& note = found->second;
     if (note.frame == s_.frame)
     {
-        Unstart(number);
+        Unstart(number, s_.unstarted_strikes.released);
         return;
     }
 

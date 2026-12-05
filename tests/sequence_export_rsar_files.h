@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// The builders of the synthetic RSAR archives and their files that sequence_export's tests on the Wii run on: PCM16
-// waves, RWAR wave archives, banks of regions with every setting, sequences, and archives of sequence sounds with
-// their names and groups. They build on the RSAR helpers of ntdlib::testing::rsar_files. The shared tests of
-// sequence_export_test.h build these files when they run on the Wii.
+// The builders of the synthetic RSAR archives and their files that sequence_export's tests on the Wii run on: RWAR
+// wave archives, banks of regions with every setting, sequences, and archives of sequence sounds with their names and
+// groups. They build on the RSAR helpers of ntdlib::testing::rsar_files. Those helpers also write the PCM16 waves, with
+// the wave infos of real files. The shared tests of sequence_export_test.h build these files when they run on the Wii.
 
 #pragma once
 
@@ -29,8 +29,13 @@ using ntdlib::testing::rsar_files::EndBlock;
 using ntdlib::testing::rsar_files::Grow;
 using ntdlib::testing::rsar_files::Header;
 using ntdlib::testing::rsar_files::InfoTable;
+using ntdlib::testing::rsar_files::MakePcm16Rwav;
 using ntdlib::testing::rsar_files::MakeSequence;
+using ntdlib::testing::rsar_files::Pcm16WaveInfoSize;
+using ntdlib::testing::rsar_files::PutPcm16Samples;
+using ntdlib::testing::rsar_files::PutPcm16WaveInfo;
 using ntdlib::testing::rsar_files::PutRef;
+using ntdlib::testing::rsar_files::PutWaveInfo;
 
 // Appends `data` and returns its offset.
 inline std::size_t Append(std::vector<uint8_t>& file, std::span<const uint8_t> data)
@@ -39,62 +44,6 @@ inline std::size_t Append(std::vector<uint8_t>& file, std::span<const uint8_t> d
     std::ranges::copy(data, file.begin() + static_cast<std::ptrdiff_t>(at));
 
     return at;
-}
-
-// Writes a PCM16 wave info at `info` for `length` samples at `sample_rate`, looping from 0 if `loops`, with `channels`
-// channels whose samples start at `samples_at` from the wave data's start.
-inline void WaveInfo(std::vector<uint8_t>& file, std::size_t info, uint32_t length, uint32_t channels, bool loops,
-                     uint32_t sample_rate, uint32_t data_offset, uint32_t samples_at)
-{
-    file[info] = 1; // PCM16
-    file[info + 1] = loops ? 1 : 0;
-    file[info + 2] = static_cast<uint8_t>(channels);
-    file[info + 3] = static_cast<uint8_t>(sample_rate >> 16);
-    xsflib::StoreBe16(&file[info + 4], static_cast<uint16_t>(sample_rate));
-    xsflib::StoreBe32(&file[info + 0xC], length - 1); // the last sample's address
-    xsflib::StoreBe32(&file[info + 0x10], 0x1C);
-    xsflib::StoreBe32(&file[info + 0x14], data_offset);
-    for (uint32_t c = 0; c < channels; c++)
-    {
-        xsflib::StoreBe32(&file[info + 0x1C + c * 4], 0x1C + channels * 4 + c * 0x18);
-        xsflib::StoreBe32(&file[info + 0x1C + channels * 4 + c * 0x18], samples_at);
-    }
-}
-
-// The size of a wave info with `channels` channels.
-inline std::size_t WaveInfoSize(uint32_t channels)
-{
-    return 0x1C + channels * (4 + 0x18);
-}
-
-// Appends `samples` as big-endian PCM16 and returns their offset.
-inline std::size_t AddSamples(std::vector<uint8_t>& file, const std::vector<int16_t>& samples)
-{
-    const std::size_t at = Grow(file, samples.size() * 2);
-    for (std::size_t i = 0; i < samples.size(); i++)
-    {
-        xsflib::StoreBe16(&file[at + i * 2], static_cast<uint16_t>(samples[i]));
-    }
-
-    return at;
-}
-
-// Builds a PCM16 RWAV declaring `length` samples at `sample_rate`. Each of `channels` channels uses `samples`. If
-// `loops` is set, the entire wave loops.
-inline std::vector<uint8_t> Rwav(uint32_t length, const std::vector<int16_t>& samples, uint32_t channels = 1,
-                                 bool loops = false, uint32_t sample_rate = 32000)
-{
-    std::vector<uint8_t> file = Header("RWAV", 0x0102, 2);
-    const std::size_t info = Block(file, "INFO", 0);
-    Grow(file, WaveInfoSize(channels));
-    WaveInfo(file, info + 8, length, channels, loops, sample_rate, 0, 0);
-    EndBlock(file, info, 0);
-
-    const std::size_t data = Block(file, "DATA", 1);
-    AddSamples(file, samples);
-    EndBlock(file, data, 1);
-
-    return file;
 }
 
 // Builds an RWAR holding RWAV files `waves`.
@@ -193,8 +142,8 @@ inline std::vector<uint8_t> Rbnk(const std::vector<TestInstrument>& instruments,
         xsflib::StoreBe32(&file[refs], waves);
         for (uint32_t i = 0; i < waves; i++)
         {
-            const std::size_t info = Grow(file, WaveInfoSize(1));
-            WaveInfo(file, info, length, 1, false, 32000, i * length * 2, 0);
+            const std::size_t info = Grow(file, Pcm16WaveInfoSize(1));
+            PutPcm16WaveInfo(file, info, length, 1, false, 32000, i * length * 2, 0);
             PutRef(file, refs + 4 + i * 8, 0, static_cast<uint32_t>(info - wave_base));
         }
         EndBlock(file, wave, 1);
@@ -459,8 +408,8 @@ inline std::vector<uint8_t> BankTestRsar(uint8_t volume)
     std::vector<ArchiveFile> files(2);
     files[0].data = MakeSequence({0x81, 0x00, 0x3c, 0x64, 0x30, 0x81, 0x02, 0x40, 0x64, 0x30, 0xff}, {});
     files[1].data = Rbnk({TestInstrument{}, TestInstrument{{{.wave_index = -1}}}, TestInstrument{{second}}});
-    files[1].wave_data =
-        Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 1, true), Rwav(32, std::vector<int16_t>(32, -2000), 2, true)});
+    files[1].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true),
+                               MakePcm16Rwav(32, std::vector<int16_t>(32, -2000), 2, true)});
 
     return Rsar(files, {.sequences = {{.pan_mode = 1}, {.pan_mode = 0}}, .banks = {1}});
 }

@@ -6,11 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
+#include <optional>
 #include <tuple>
 #include <vector>
 
 #include "ntdlib/krawall/player.h"
+#include "ntdlib/sequence_export/steps/module_loop.h"
 
 namespace ntdlib::krawall
 {
@@ -18,8 +19,10 @@ namespace ntdlib::krawall
 PieceWalk WalkPiece(Player& player, const WalkOptions& options,
                     const std::function<void(uint64_t time, size_t tick)>& on_tick)
 {
+    using ntdlib::sequence_export::steps::LoopStart;
     PieceWalk walk;
-    std::map<std::tuple<int, int, uint32_t, int, int>, size_t> rows;
+    ntdlib::sequence_export::steps::LoopSearch<std::tuple<int, int, uint32_t, int, int>> search(
+        options.loops, options.second_pass ? LoopStart::kSecondPass : LoopStart::kFirstPass);
     size_t end = SIZE_MAX;
     const auto tick = [&](uint64_t time)
     {
@@ -33,15 +36,9 @@ PieceWalk WalkPiece(Player& player, const WalkOptions& options,
         {
             const auto key = std::make_tuple(player.RowOrder(), player.RowNumber(), player.LoopState(), player.Speed(),
                                              player.Tempo());
-            const auto [it, added] = rows.emplace(key, walk.ticks);
-            if (!added)
+            if (const std::optional<size_t> last = search.Visit(key, walk.ticks, walk.plan))
             {
-                const size_t length = walk.ticks - it->second;
-                const size_t skip = options.second_pass ? length : 0;
-                walk.plan.loops = true;
-                walk.plan.loop_start = it->second + skip;
-                walk.plan.loop_end = walk.ticks + skip;
-                end = walk.plan.loop_start + size_t(std::max(options.loops, 1)) * length;
+                end = *last;
             }
         }
 

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "ntdlib/cafe/ax/system.h"
+#include "ntdlib/cafe/axfx/axfx.h"
 #include "ntdlib/cafe/axfx/chorus.h"
 #include "ntdlib/cafe/axfx/delay.h"
 #include "ntdlib/cafe/axfx/reverb_hi.h"
@@ -41,6 +42,31 @@ axfx::ReverbHiExp::Params ReverbHiParams(std::span<const uint32_t> words);   // 
 axfx::ReverbStdExp::Params ReverbStdParams(std::span<const uint32_t> words); // FxReverbStd, 0x022B151C
 axfx::ChorusExp::Params ChorusParams(std::span<const uint32_t> words);       // FxChorus, 0x022B0FB0
 axfx::DelayExp::Params DelayParams(std::span<const uint32_t> words);         // FxDelay, 0x022B09B0
+
+// The effects on one aux bus, in the order that the game appended them, and the bus's callback (AuxCallbackFunc).
+class BusEffects
+{
+public:
+    // The class's Initialize: the library's Init at `rate` with the parameters that SetParam converts. AppendEffect
+    // appends the effect only if Init succeeds. Returns whether the effect of `setup` was appended. An effect with
+    // fewer than EffectParamWords(setup.type) parameters isn't.
+    bool Append(const EffectSetup& setup, uint32_t rate);
+
+    bool Empty() const
+    {
+        return models_.empty();
+    }
+
+    // Each effect's UpdateBuffer in turn, on the bus's first three channels. nw::snd's effects skip the frame where
+    // `skip_dpl2` is set: their device mixes for Dolby Pro Logic II.
+    void Process(const axfx::Buffers& frame, uint32_t samples, bool skip_dpl2);
+
+private:
+    using Model = std::variant<axfx::ReverbHiExp, axfx::ReverbStdExp, axfx::ChorusExp, axfx::DelayExp,
+                               nintendo_land::Reverb, nintendo_land::Delay>;
+
+    std::vector<Model> models_;
+};
 
 // The effects of one sound, on the aux buses of `system`. The effects are set up and appended when the object is made,
 // and taken off the buses when it's destroyed.
@@ -71,20 +97,17 @@ public:
     void Restore(const Snapshot& snapshot);
 
 private:
-    using Model = std::variant<axfx::ReverbHiExp, axfx::ReverbStdExp, axfx::ChorusExp, axfx::DelayExp,
-                               nintendo_land::Reverb, nintendo_land::Delay>;
-
-    // A bus with effects: the device, the bus, whether nw::snd's effects skip their frames, and the effects in order.
+    // A bus with effects: the device, the bus, whether nw::snd's effects skip their frames, and the effects.
     struct Bus
     {
         ax::System::Device device = ax::System::Device::kTv;
         int bus = 0;
         bool skip = false;
-        std::vector<Model> models;
+        BusEffects effects;
     };
 
-    // The callback of `bus` (AuxCallbackFunc): each effect's UpdateBuffer in turn.
-    void Run(Bus& bus, std::span<int32_t* const> channels, uint32_t samples);
+    // The callback of `bus` (AuxCallbackFunc).
+    static void Run(Bus& bus, std::span<int32_t* const> channels, uint32_t samples);
 
     ax::System* system_;
     std::vector<Bus> buses_;
@@ -92,7 +115,7 @@ private:
 
 struct Effects::Snapshot
 {
-    std::vector<std::vector<Model>> models; // a list for each of the Effects' buses, in order
+    std::vector<BusEffects> buses; // in the order of the Effects' buses
 };
 
 } // namespace ntdlib::cafe::snd

@@ -258,7 +258,12 @@ void Performer::StopSilentParts(double after)
         {
             return !on_part(entry) || entry.second.stopped;
         };
-        if (PartHolds(track, part) || PartAudible(track, part) || std::ranges::all_of(s_.notes, stopped))
+        const auto sounds = [&](uint8_t stopping)
+        {
+            return PartHolds(track, stopping) || PartAudible(track, stopping);
+        };
+        if (std::ranges::all_of(s_.notes, stopped) ||
+            !s_.recorder.StopPart(s_.out, s_.outputs[static_cast<std::size_t>(track)], s_.tick, part, sounds, after))
         {
             continue;
         }
@@ -271,8 +276,6 @@ void Performer::StopSilentParts(double after)
             }
         }
 
-        s_.recorder.Emit(s_.out, s_.outputs[static_cast<std::size_t>(track)], s_.tick,
-                         {.kind = EventKind::kSoundOff, .after = after}, part);
         s_.stops[{track, part}] = {s_.tick, after};
     }
 }
@@ -622,7 +625,7 @@ std::optional<MidiNote> Performer::LeaveVoice(int voice, bool cut, double after)
     // A note whose last voice goes in the driver's tick that started it never played.
     if (note.frame == s_.frame)
     {
-        Unstart(found->first);
+        Unstart(found->first, s_.unstarted_strikes.voiceless);
         return std::nullopt;
     }
 
@@ -651,20 +654,22 @@ std::optional<MidiNote> Performer::LeaveVoice(int voice, bool cut, double after)
     // The note's voices no longer sound. CC120 stops its part where no other note that can be heard sounds there and
     // no note is held there, and stops those below hearing with it. A held note below hearing can sound again, and
     // CC120 would end it. CC120 ends a cut note's release too, until LiftStops lifts the stop.
-    if (!PartAudible(ended.track, ended.part) && !PartHolds(ended.track, ended.part))
+    const auto sounds = [&](uint8_t part)
     {
-        const std::pair<int, uint8_t> part = {ended.track, ended.part};
-        if (ended.stopped)
+        return PartAudible(ended.track, part) || PartHolds(ended.track, part);
+    };
+    const std::pair<int, uint8_t> part = {ended.track, ended.part};
+    if (ended.stopped && !sounds(ended.part))
+    {
+        if (const auto stop = s_.stops.find(part); stop != s_.stops.end() && rings)
         {
-            if (const auto stop = s_.stops.find(part); stop != s_.stops.end() && rings)
-            {
-                stop->second.cuts++;
-            }
-            return std::nullopt;
+            stop->second.cuts++;
         }
-        s_.recorder.Emit(s_.out, s_.outputs[static_cast<std::size_t>(ended.track)], s_.tick,
-                         {.kind = EventKind::kSoundOff, .after = after}, ended.part);
-
+        return std::nullopt;
+    }
+    if (s_.recorder.StopPart(s_.out, s_.outputs[static_cast<std::size_t>(ended.track)], s_.tick, ended.part, sounds,
+                             after))
+    {
         // The part's other notes are released and silent, and a voice of theirs can sound again (LiftStops).
         bool others = false;
         for (auto& [other_number, other] : s_.notes)
@@ -690,7 +695,7 @@ std::optional<MidiNote> Performer::LeaveVoice(int voice, bool cut, double after)
     return std::nullopt;
 }
 
-void Performer::Unstart(uint32_t number)
+void Performer::Unstart(uint32_t number, StrikePlaces& strikes)
 {
     const auto found = s_.notes.find(number);
     const MidiNote& note = found->second;
@@ -704,7 +709,7 @@ void Performer::Unstart(uint32_t number)
     {
         events.erase(std::next(note_on).base());
     }
-    ListUnstarted(note.event, note.track, note.key);
+    ListUnstarted(note.event, note.track, note.key, strikes);
     s_.unstarted_cuts.insert(s_.unstarted_cuts.end(), note.exclusive_cuts.begin(), note.exclusive_cuts.end());
 
     for (uint32_t& voice : s_.voices)
@@ -754,10 +759,13 @@ void Performer::KeepStarts()
     }
 }
 
-void Performer::ListUnstarted(const UnstartedNote& event, int track, uint8_t key)
+void Performer::ListUnstarted(const UnstartedNote& event, int track, uint8_t key, StrikePlaces& strikes)
 {
     s_.out.unstarted.push_back(event);
-    s_.unstarted_strikes.insert({track, event.tick, key});
+    const std::tuple place(track, event.tick, key);
+    s_.unstarted_strikes.released.erase(place);
+    s_.unstarted_strikes.voiceless.erase(place);
+    strikes.insert(place);
 }
 
 void Performer::CompareEnvelope(int voice, const VoiceView& view)

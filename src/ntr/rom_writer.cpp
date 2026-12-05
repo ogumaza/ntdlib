@@ -344,7 +344,8 @@ std::size_t AppendSignature(std::vector<uint8_t>& out, std::span<const uint8_t> 
         old_tail += kSignatureBytes;
         if (!Same(std::span(out).first(kWhitelistBytes), image.first(kWhitelistBytes)))
         {
-            result.stale.push_back({"the signature for download play", static_cast<uint32_t>(out.size()), 1});
+            result.stale.push_back(
+                {"the signature for download play", static_cast<uint32_t>(out.size()), 1, HashKind::kDownloadPlay});
         }
         out.insert(out.end(), image.begin() + used, image.begin() + static_cast<std::ptrdiff_t>(old_tail));
     }
@@ -369,8 +370,8 @@ std::size_t AppendDsiPart(std::vector<uint8_t>& out, std::span<const uint8_t> im
     const std::span<const uint8_t> old_blocks = image.subspan(old.blocks_at, old.blocks_bytes);
 
     // A hash stays where its bytes stay the same. Otherwise it's written again with the key, or left at zeros.
-    StaleHash stale_sectors{"the digest's sector hashes", 0, 0};
-    StaleHash stale_blocks{"the digest's block hashes", 0, 0};
+    StaleHash stale_sectors{"the digest's sector hashes", 0, 0, HashKind::kDigest};
+    StaleHash stale_blocks{"the digest's block hashes", 0, 0, HashKind::kDigest};
     const auto rehash = [&keys](std::span<uint8_t> hash, std::span<const uint8_t> bytes, StaleHash& stale, uint32_t at)
     {
         if (keys)
@@ -427,7 +428,7 @@ std::size_t AppendDsiPart(std::vector<uint8_t>& out, std::span<const uint8_t> im
         else
         {
             std::fill_n(out.begin() + kMasterHash, kHashBytes, 0);
-            result.stale.push_back({"the digest's master hash", kMasterHash, 1});
+            result.stale.push_back({"the digest's master hash", kMasterHash, 1, HashKind::kDigest});
         }
     }
     for (const StaleHash& stale : {stale_sectors, stale_blocks})
@@ -502,17 +503,19 @@ void AddStaleSignatures(std::span<const uint8_t> out, std::span<const uint8_t> i
     if (!AllZero(image.subspan(kRsaSignature, kRsaBytes)) &&
         !Same(header.first(kSignedBytes), image.first(kSignedBytes)))
     {
-        result.stale.push_back({"the header's RSA signature", kRsaSignature, 1});
+        result.stale.push_back({"the header's RSA signature", kRsaSignature, 1, HashKind::kHeaderSignature});
     }
     if (!AllZero(image.subspan(kWhitelistHeaderHash, kHashBytes)) &&
         !Same(header.first(kWhitelistBytes), image.first(kWhitelistBytes)))
     {
-        result.stale.push_back({"the whitelist's hash of the header and the binaries", kWhitelistHeaderHash, 1});
+        result.stale.push_back(
+            {"the whitelist's hash of the header and the binaries", kWhitelistHeaderHash, 1, HashKind::kWhitelist});
     }
     if (!AllZero(image.subspan(kWhitelistOverlaysHash, kHashBytes)) &&
         !Same(out.subspan(fat, h.fat_size), image.subspan(h.fat_offset, h.fat_size)))
     {
-        result.stale.push_back({"the whitelist's hash of the ARM9 overlays and the FAT", kWhitelistOverlaysHash, 1});
+        result.stale.push_back(
+            {"the whitelist's hash of the ARM9 overlays and the FAT", kWhitelistOverlaysHash, 1, HashKind::kWhitelist});
     }
 }
 

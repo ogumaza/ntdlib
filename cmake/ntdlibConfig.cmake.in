@@ -12,9 +12,9 @@ set(NTDLIB_DISC @NTDLIB_DISC@)
 set(NTDLIB_SEQUENCE_EXPORT @NTDLIB_SEQUENCE_EXPORT@)
 set(NTDLIB_EXPORT_STEPS @NTDLIB_EXPORT_STEPS@)
 
-find_dependency(xsflib 1.14)
+find_dependency(xsflib 1.15)
 if (NTDLIB_EXPORT_STEPS)
-    find_dependency(seqlib 2.2)
+    find_dependency(seqlib 2.3)
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/ntdlibTargets.cmake)

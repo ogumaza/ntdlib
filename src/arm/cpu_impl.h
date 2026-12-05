@@ -240,7 +240,7 @@ public:
     bool halted_ = false;
     bool stop_requested_ = false;
     bool undefined_stop_ = false;
-    uint32_t stop_address_ = 0xFFFFFFFF;
+    uint32_t stop_address_ = kNoStopAddress;
     bool vectors_handled_ = true;
     std::function<bool(Cpu&, uint32_t)> swi_handler_;
 

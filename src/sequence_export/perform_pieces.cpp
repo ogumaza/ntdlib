@@ -61,7 +61,7 @@ std::vector<std::size_t> TimeSequences(const std::vector<PieceSequence>& sequenc
         }
 
         end = std::max(end, timed ? perf.end_tick : LeadTick(perf, lead, perf.end_tick));
-        if (PlaysNotes(perf) && MarksLoop(perf))
+        if (PlaysNotes(perf) && seqlib::midi::MarksLoop(perf.loop))
         {
             looping.push_back(timing.timed.size() - 1);
         }
@@ -103,7 +103,7 @@ uint32_t StartAfterOthers(const std::vector<PieceSequence>& sequences, const Pie
     for (std::size_t k = 0; k < sequences.size(); k++)
     {
         const Performance& perf = sequences[k].played.performance;
-        if (!PlaysNotes(perf) || MarksLoop(perf))
+        if (!PlaysNotes(perf) || seqlib::midi::MarksLoop(perf.loop))
         {
             continue;
         }
@@ -175,6 +175,7 @@ Performance MergePiece(const std::vector<PieceSequence>& sequences, const PieceT
     Performance piece;
     piece.timebase = lead.timebase;
     piece.tempo = lead.tempo;
+    piece.reverb_times = lead.reverb_times;
     piece.frame_ticks = timing.frame_ticks;
     piece.since_march_2008 = lead.since_march_2008;
     piece.balance = lead.balance;
@@ -282,7 +283,7 @@ std::vector<PieceRun> PieceRuns(const std::vector<PieceSequence>& sequences, con
     {
         const Performance& perf = sequences[k].played.performance;
         PieceRun& run = runs[k];
-        if (timing.loop && MarksLoop(perf) && PlaysNotes(perf))
+        if (timing.loop && seqlib::midi::MarksLoop(perf.loop) && PlaysNotes(perf))
         {
             const uint32_t length = perf.loop->end - perf.loop->start;
             const auto passes = static_cast<int>((timing.end_tick - perf.loop->start) / length);

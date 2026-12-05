@@ -625,7 +625,7 @@ std::vector<sar::Piece> ReplaceFile(std::span<const commands::Sequence> sequence
     const Archive before = Archive::Parse(joined);
     if (file >= before.files.size())
     {
-        throw std::invalid_argument("the archive holds no file " + std::to_string(file));
+        throw sar::RefusedFile(sar::FileRefusal::kNoFile, "the archive holds no file " + std::to_string(file));
     }
 
     // The run that holds the file, and nothing else.

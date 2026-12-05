@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/nwsnd/console.h"
@@ -27,6 +28,7 @@
 #include "ntdlib/sequence_export/filter.h"
 #include "ntdlib/sequence_export/instruments.h"
 #include "ntdlib/sequence_export/performance.h"
+#include "ntdlib/sequence_export/performer.h"
 #include "ntdlib/sequence_export/recording_engine.h"
 #include "ntdlib/sequence_export/settings.h"
 #include "ntdlib/sequence_export/sfz.h"
@@ -496,6 +498,44 @@ void TestStartBanksReplaceTheArchives()
     XSFLIB_CHECK(started.sf2 != archives.sf2);
 }
 
+// A sequence file that runs past the end of the archive throws SequenceOutsideArchive. Truncated() says whether the
+// archive's header gives more bytes than the archive has.
+void TestSequenceOutsideArchive()
+{
+    std::vector<ArchiveFile> files(3);
+    files[0].data = Fseq({0x3c, 0x64, 0x30, 0xff});
+    files[1].data = OneRegionFbnk({{0x05000000, 0}});
+    files[2].data = Fwar({Pcm16Fwav(64, std::vector<int16_t>(64, 1000), 1, true)});
+    std::vector<uint8_t> bytes =
+        Fsar(files, {.sequences = {{.banks = {0x03000000}}}, .banks = {1}, .wave_archives = {2}});
+    const auto sequence = std::ranges::search(bytes, std::string_view("CSEQ"));
+    SEQLIB_REQUIRE(!sequence.empty());
+    bytes.resize(static_cast<std::size_t>(sequence.begin() - bytes.begin()) + 8);
+    std::vector<uint8_t> declared = bytes;
+    xsflib::StoreLe32(&declared[0x0C], static_cast<uint32_t>(declared.size()));
+    const auto truncation = [](const std::vector<uint8_t>& archive_bytes) -> std::optional<bool>
+    {
+        const SoundArchive archive = SoundArchive::Load(archive_bytes, console->settings.archive);
+        BankSet banks(archive, archive.Sounds()[0], console->settings);
+        try
+        {
+            static_cast<void>(Perform(archive, 0, banks, {}));
+        }
+        catch (const SequenceOutsideArchive& error)
+        {
+            return error.Truncated();
+        }
+
+        return std::nullopt;
+    };
+
+    const std::optional<bool> cut = truncation(bytes);
+    const std::optional<bool> whole = truncation(declared);
+
+    XSFLIB_CHECK(cut == true);
+    XSFLIB_CHECK(whole == false);
+}
+
 // The tests that hold on the 3DS and the Wii.
 const Test kCtrAndWiiTests[] = {
     TestLegatoLeavesOutTheRegionsVolume,
@@ -517,6 +557,7 @@ const Test kTests[] = {
     TestSoundLowPassPlaysAsTheTracks,
     TestTrackLowPassAddsToTheSounds,
     TestStartBanksReplaceTheArchives,
+    TestSequenceOutsideArchive,
 };
 
 } // namespace

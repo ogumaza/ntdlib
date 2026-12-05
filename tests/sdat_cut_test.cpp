@@ -16,10 +16,12 @@
 
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/kind_of.h"
 
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/ntr/snd/commands.h"
 #include "ntdlib/sar/layout.h"
+#include "ntdlib/sar/refused_file.h"
 #include "ntdlib/sdat/cut.h"
 #include "ntdlib/sdat/formats.h"
 #include "ntdlib/testing/sdat_files.h"
@@ -31,11 +33,13 @@ namespace files = ntdlib::testing::sdat_files;
 using Bytes = std::vector<uint8_t>;
 using ntdlib::sar::Padding;
 using ntdlib::sar::Piece;
+using ntdlib::sar::RefusedFile;
 using ntdlib::sar::SequencePiece;
 using ntdlib::sdat::Cut;
 using ntdlib::sdat::Join;
 using ntdlib::sdat::Layout;
 using xsflib::testing::ErrorOf;
+using xsflib::testing::KindOf;
 
 // A sequence of one track that plays a note and ends: 7 bytes. The file pads them with 1 zero.
 const Bytes kNote = {
@@ -315,6 +319,11 @@ void TestReplaceFile()
             [&] { ntdlib::sdat::ReplaceFile(of.sequences, of.pieces, of.fields, file, Bytes(4, 0)); });
     };
     XSFLIB_CHECK(refusal(layout, 3) == "the archive holds no file 3");
+    const auto replace_missing = [&]
+    {
+        ntdlib::sdat::ReplaceFile(layout.sequences, layout.pieces, layout.fields, 3, Bytes(4, 0));
+    };
+    XSFLIB_CHECK(KindOf<RefusedFile>(replace_missing) == ntdlib::sar::FileRefusal::kNoFile);
     XSFLIB_CHECK(refusal(layout, 0) == "file 0 isn't a run of its own");
     Bytes overlapped = archive;
     const uint32_t fat = xsflib::LoadLe32(&overlapped[0x20]);

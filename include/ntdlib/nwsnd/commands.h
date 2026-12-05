@@ -23,6 +23,8 @@ namespace ntdlib::nwsnd
 // The rules by which a console's sequence player reads its bytecode.
 struct Grammar
 {
+    friend bool operator==(const Grammar&, const Grammar&) = default;
+
     bool little_endian = true;      // the byte order of 16- and 24-bit arguments
     bool time_prefixes = true;      // 0xA3 to 0xA5 are time prefixes, not commands
     bool prefixes_chain = false;    // a variable prefix (0xA1) after a random one (0xA0) is a prefix too

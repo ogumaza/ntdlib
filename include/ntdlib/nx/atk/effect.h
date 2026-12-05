@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -267,5 +268,69 @@ private:
     float output_gain_ = 1.0f;
     bool enabled_ = false;
 };
+
+// The effects that the renderer runs, as a list of parameters gives them (MakeEffect).
+enum class EffectType : uint8_t
+{
+    kDelay,
+    kLightLimiter,
+    kReverb,
+};
+
+// A delay's parameters by their index: the longest delay and the delay in whole microseconds, the in, feedback and dry
+// gains, the low-pass amount, the channel spread, and the channel mode (0 to 3 for 1, 2, 4 or 6 channels).
+enum DelayParameter : std::size_t
+{
+    kDelayTimeMax,
+    kDelayTime,
+    kDelayInGain,
+    kDelayFeedbackGain,
+    kDelayDryGain,
+    kDelayLowPassAmount,
+    kDelayChannelSpread,
+    kDelayChannelMode,
+};
+
+// A light limiter's parameters by their index: the longest look-ahead, the attack, the release and the look-ahead in
+// whole microseconds, the threshold, the input and output gains, and the channel mode.
+enum LightLimiterParameter : std::size_t
+{
+    kLimiterLookAheadTimeMax,
+    kLimiterAttackTime,
+    kLimiterReleaseTime,
+    kLimiterLookAheadTime,
+    kLimiterThreshold,
+    kLimiterInputGain,
+    kLimiterOutputGain,
+    kLimiterChannelMode,
+};
+
+// A reverb's parameters by their index: the early mode and gain, the pre-delay in whole microseconds, the late mode and
+// gain, the decay time in whole microseconds, the high-frequency decay ratio, the coloration, the reverb, out and dry
+// gains, and the channel mode.
+enum ReverbParameter : std::size_t
+{
+    kReverbEarlyMode,
+    kReverbEarlyGain,
+    kReverbPredelay,
+    kReverbLateMode,
+    kReverbLateGain,
+    kReverbDecay,
+    kReverbHighFrequencyDecayRatio,
+    kReverbColoration,
+    kReverbGain,
+    kReverbOutGain,
+    kReverbDryGain,
+    kReverbChannelMode,
+};
+
+// The parameters of an effect of `type`: 12 for a reverb, 8 for the others.
+std::size_t ParameterCount(EffectType type);
+
+// The effect of `type` with `parameters`, by the indices above, not yet added. Each setter takes its parameter as
+// nn::atk's does: a time as nanoseconds, a mode as an integer. The longest delay, the longest look-ahead and the
+// channel mode go in before the other parameters. Throws std::invalid_argument for a list of another length than
+// ParameterCount(type), and for a type that isn't one of EffectType's.
+std::unique_ptr<EffectBase> MakeEffect(EffectType type, std::span<const float> parameters);
 
 } // namespace ntdlib::nx::atk

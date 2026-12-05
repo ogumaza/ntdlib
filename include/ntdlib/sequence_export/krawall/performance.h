@@ -11,8 +11,9 @@
 #include <cstdint>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/krawall/convert.h"
 #include "ntdlib/sequence_export/performance.h"
 #include "ntdlib/sequence_export/performance_base.h"
@@ -58,7 +59,7 @@ struct Performance : ntdlib::sequence_export::PerformanceBase
 // is a note of the performance. A module that can't be read gives a performance without tracks, with a warning. A
 // piece that plays no note gives a performance with no notes, and its stretches and its mix stay. The notes of the
 // channels past the 16th are left out, with a warning.
-Performance PerformPiece(const MakePlayer& make_player, ntdlib::MappedBytes image,
+Performance PerformPiece(const MakePlayer& make_player, xsflib::MappedBytes image,
                          const ntdlib::krawall::PlayerInfo& info, const ntdlib::krawall::ModuleSong& piece,
                          int sequence, const ConvertOptions& options);
 

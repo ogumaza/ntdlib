@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio1/channel.h"
 #include "ntdlib/jaudio1/conductor.h"
 #include "ntdlib/jaudio1/instruments.h"
@@ -82,20 +83,8 @@ struct PieceSettings
     bool operator==(const PieceSettings&) const = default;
 };
 
-// An FX line as the start-up archive's first FX scene sets it up (JAInter::Fx::init): the line's buffer in sub-frames
-// (0 for a line that's off), its flags, the delay's length in sub-frames, its two sends by their buses' addresses in
-// the DSP's memory, their levels, and the filter.
-struct FxLine
-{
-    uint32_t buffer_subframes = 0;
-    uint16_t flags = 0;
-    uint16_t subframes = 0;
-    std::array<uint16_t, 2> buses{};
-    std::array<int16_t, 2> levels{};
-    std::array<int16_t, 8> filter{};
-
-    bool operator==(const FxLine&) const = default;
-};
+// An FX line as the start-up archive's first FX scene sets it up (ReadAafFxLines).
+using FxLine = jaudio::FxLine;
 
 // A sound of the sound table (JAInter::SoundInfo). A sound's ID gives its section in the top 2 bits (0 for an effect,
 // 2 for a sequence, 3 for a stream), an effect's category in bits 12 to 19, and the sound's index in its category in
@@ -167,7 +156,7 @@ public:
     }
 
     // The FX lines of the start-up archive's first FX scene.
-    const std::array<FxLine, 4>& FxLines() const
+    const jaudio::FxLines& FxLines() const
     {
         return fx_lines_;
     }
@@ -217,7 +206,7 @@ public:
 private:
     void LoadWaves(const WaveArchives& waves);
     void LoadBanks();
-    void LoadFxLines(std::span<const uint8_t> scenes);
+    void LoadFxLines();
     void LoadEffectScenes(std::span<const uint8_t> scenes);
 
     std::vector<uint8_t> aaf_;
@@ -227,7 +216,7 @@ private:
     std::map<uint32_t, WaveBank> wave_banks_; // by wave system
     std::vector<std::unique_ptr<InstrumentBank>> banks_;
     RandomFast inst_random_;
-    std::array<FxLine, 4> fx_lines_{};
+    jaudio::FxLines fx_lines_{};
     uint8_t sequence_format_ = 0;
     std::vector<uint8_t> sound_table_;
     std::vector<std::vector<uint8_t>> effect_scenes_;

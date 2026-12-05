@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// The random generators and the table of pan rules that JAudio1's and JAudio2's code share. They are inline. Code that
-// reads them requires no link to ntdlib::jaudio.
+// The random generators, the table of pan rules and the DSP's rates of JAudio1's and JAudio2's code. They are inline.
+// Code that reads them requires no link to ntdlib::jaudio.
 
 #pragma once
 
@@ -74,5 +74,14 @@ inline constexpr std::array<std::array<uint8_t, 3>, 27> kCalcRules{{
     {1, 0, 0}, {1, 0, 1}, {1, 0, 2}, {1, 1, 0}, {1, 1, 1}, {1, 1, 2}, {1, 2, 0}, {1, 2, 1}, {1, 2, 2},
     {1, 0, 0}, {2, 0, 1}, {2, 0, 2}, {2, 1, 0}, {2, 1, 1}, {2, 1, 2}, {2, 2, 0}, {2, 2, 1}, {2, 2, 2},
 }};
+
+// The DSP's output rate in JAudio2's code: the float 32028.5 at 0x8053b090 in Four Swords Adventures' main.dol, which
+// JASChannel::updateDSPChannel reads. The models time the game's sub-frames by it. The hardware's rate is 108 MHz /
+// 3,372 (flipper::kDspOutputRate), 0.95 parts in a million lower.
+inline constexpr double kGameDspRate = 32028.5;
+
+// The output rate as JAudio2 calculates it (JASDriver::setOutputRate): 32000 Hz times 1.0008897, in single precision
+// (Four Swords Adventures' main.dol keeps both at 0x8053b080 and 0x8053b088). Tempo, oscillators and LFOs scale by it.
+inline constexpr float kDacRate = 32000.0f * 1.0008897f;
 
 } // namespace ntdlib::jaudio

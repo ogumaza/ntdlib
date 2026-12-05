@@ -339,13 +339,13 @@ SoundInfo ReadSound(const InfoTables& tables, uint32_t i, std::size_t p, const R
              : type == 2 ? SoundType::kStream
              : type == 3 ? SoundType::kWaveSound
                          : SoundType::kUnknown;
+    s.player_id = r.U32(p + 8);
+    s.user_params[0] = r.U32(p + 0x20);
+    s.user_params[1] = r.U32(p + 0x24);
     if (options.playback_fields)
     {
-        s.player_id = r.U32(p + 8);
         s.player_priority = r.U8(p + 0x15);
         s.remote_filter = r.U8(p + 0x17);
-        s.user_params[0] = r.U32(p + 0x20);
-        s.user_params[1] = r.U32(p + 0x24);
     }
     if (tables.version >= 0x0102)
     {
@@ -1138,12 +1138,13 @@ void SoundArchive::ReadTables(const xsflib::Reader& r)
     };
     tables.ForEachEntry(tables.base + 8, "bank", read_bank);
 
-    if (options_.playback_fields)
+    // Without playback_fields, an archive without a player table reads as one without players.
+    const auto read_player = [&](uint32_t i, std::size_t p, const Reference&)
     {
-        const auto read_player = [&](uint32_t i, std::size_t p, const Reference&)
-        {
-            players_.push_back(ReadPlayer(tables, i, p));
-        };
+        players_.push_back(ReadPlayer(tables, i, p));
+    };
+    if (options_.playback_fields || ReadRef(r, tables.base + 0x10).IsOffset())
+    {
         tables.ForEachEntry(tables.base + 0x10, "player", read_player);
     }
 

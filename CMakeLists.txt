@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 9.2.1 LANGUAGES C CXX)
+project(ntdlib VERSION 10.0.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -34,7 +34,7 @@ if (NOT TARGET xsflib::common)
         set(XSFLIB_INSTALL ${NTDLIB_INSTALL})
         add_subdirectory(externals/xsflib)
     else()
-        find_package(xsflib 1.14 REQUIRED)
+        find_package(xsflib 1.15 REQUIRED)
     endif()
 endif()
 if (NTDLIB_DISC AND NOT TARGET xsflib::lzma)
@@ -50,7 +50,7 @@ endif()
 # seqlib, for ntdlib::sequence_export and the steps. The project that uses ntdlib adds seqlib first. A build of ntdlib
 # alone takes the copy that xsflib adds from its submodule, or finds an installed seqlib.
 if (NTDLIB_EXPORT_STEPS AND NOT TARGET seqlib::seqlib)
-    find_package(seqlib 2.2 REQUIRED)
+    find_package(seqlib 2.3 REQUIRED)
 endif()
 
 if (NTDLIB_TESTS)
@@ -87,6 +87,7 @@ set_property(GLOBAL APPEND PROPERTY NTDLIB_INSTALLED_TARGETS ntdlib_testing)
 # The roundings that several modules share (rounding.h): a value up to a multiple, and a float to a 32-bit integer.
 # The solution of a small system of linear equations, such as a fit's normal equations (linear_system.h).
 # A number with leading zeros, as a game's sprintf writes it in a file name (zero_padded.h).
+# The pieces of music that play the hour in Doubutsu no Mori and its ports, and their weathers (hour_music.h).
 xsflib_add_project_library(ntdlib common src/common/dol.cpp src/common/inflate.cpp src/common/linear_system.cpp
                            src/common/rel_module.cpp src/common/sound_build.cpp src/common/yay0.cpp src/common/yaz0.cpp)
 target_link_libraries(ntdlib_common PUBLIC xsflib::common)
@@ -99,6 +100,7 @@ xsflib_add_project_test(ntdlib shortest_decimal ntdlib::common)
 xsflib_add_project_test(ntdlib rounding ntdlib::common)
 xsflib_add_project_test(ntdlib linear_system ntdlib::common)
 xsflib_add_project_test(ntdlib zero_padded ntdlib::common)
+xsflib_add_project_test(ntdlib hour_music ntdlib::common)
 xsflib_add_project_test(ntdlib first_sample ntdlib::common)
 xsflib_add_project_test(ntdlib dol ntdlib::common)
 xsflib_add_project_test(ntdlib sound_pieces ntdlib::common)
@@ -139,6 +141,11 @@ xsflib_add_project_test(ntdlib ctr_game_effects ntdlib::ctr_game_effects)
 xsflib_add_project_library(ntdlib cafe_sequence_starts src/cafe/snd/sequence_starts.cpp)
 xsflib_add_project_test(ntdlib cafe_sequence_starts ntdlib::cafe_sequence_starts)
 
+# The effects that known Wii U games put on the aux buses, by the sound archive's SHA-1. A tool that plays or converts
+# a game's sounds without the game's code takes them from here.
+xsflib_add_project_library(ntdlib cafe_game_effects src/cafe/snd/game_effects.cpp)
+xsflib_add_project_test(ntdlib cafe_game_effects ntdlib::cafe_game_effects)
+
 # The readers of JAudio2's sound data: the start-up archive (BAA) with its sound table, sequence collection, wave
 # systems and banks, and RARC archives. The readers of JAudio1's start-up archive (AAF), of the bank file of Pikmin's
 # JAudio (.bx), of the sequence index (BARC) and of JMap tables (BCSV). The length analysis of a sound in game mode
@@ -146,10 +153,10 @@ xsflib_add_project_test(ntdlib cafe_sequence_starts ntdlib::cafe_sequence_starts
 # notes can play (sequence_walk.h).
 xsflib_add_project_library(ntdlib jaudio src/jaudio/aaf.cpp src/jaudio/archive.cpp src/jaudio/bank.cpp
                            src/jaudio/barc.cpp src/jaudio/bx.cpp src/jaudio/chord_files.cpp src/jaudio/chord_keys.cpp
-                           src/jaudio/chord_layer.cpp src/jaudio/chord_player.cpp src/jaudio/game_lengths.cpp
-                           src/jaudio/jac_effects.cpp src/jaudio/jmap.cpp src/jaudio/loop_finder.cpp
-                           src/jaudio/pikmin2_pieces.cpp src/jaudio/rarc.cpp src/jaudio/sequence_walk.cpp
-                           src/jaudio/wave_system.cpp src/jaudio/wind_waker_ports.cpp)
+                           src/jaudio/chord_layer.cpp src/jaudio/chord_player.cpp src/jaudio/fx_lines.cpp
+                           src/jaudio/game_lengths.cpp src/jaudio/jac_effects.cpp src/jaudio/jmap.cpp
+                           src/jaudio/loop_finder.cpp src/jaudio/pikmin2_pieces.cpp src/jaudio/rarc.cpp
+                           src/jaudio/sequence_walk.cpp src/jaudio/wave_system.cpp src/jaudio/wind_waker_ports.cpp)
 target_link_libraries(ntdlib_jaudio PUBLIC xsflib::common ntdlib::common)
 xsflib_add_project_test(ntdlib jaudio ntdlib::jaudio)
 xsflib_add_project_test(ntdlib aaf ntdlib::jaudio)
@@ -190,18 +197,22 @@ set_source_files_properties(src/jaudio1/track.cpp src/jaudio1/track_levels.cpp s
 xsflib_add_project_test(ntdlib jaudio1 ntdlib::jaudio1)
 xsflib_add_project_test(ntdlib sequence_walk ntdlib::jaudio1)
 
+# The channel managers of the C JAudio (the Jac), with the rules that give its notes their channels.
+xsflib_add_project_library(ntdlib jac_lists src/jac/channel_lists.cpp)
+xsflib_add_project_test(ntdlib jac_lists ntdlib::jac_lists)
+
 # The model of the C JAudio (the Jac) of Pikmin's Switch port, on the same DSP program: its arithmetic, oscillators,
 # banks with their wave scenes in ARAM, channels and sequences, and the game's code that plays its sounds.
 xsflib_add_project_library(ntdlib jac src/jac/bank.cpp src/jac/calc.cpp src/jac/channel.cpp src/jac/channel_dsp.cpp
-                           src/jac/channel_lists.cpp src/jac/channel_levels.cpp src/jac/channel_oneshot.cpp
-                           src/jac/engine.cpp src/jac/engine_game.cpp src/jac/oscillator.cpp src/jac/track.cpp
-                           src/jac/track_registers.cpp src/jac/track_notes.cpp src/jac/track_parser.cpp)
-target_link_libraries(ntdlib_jac PUBLIC ntdlib::jaudio1 ntdlib::jaudio2)
+                           src/jac/channel_levels.cpp src/jac/channel_oneshot.cpp src/jac/engine.cpp
+                           src/jac/engine_game.cpp src/jac/oscillator.cpp src/jac/track.cpp src/jac/track_registers.cpp
+                           src/jac/track_notes.cpp src/jac/track_parser.cpp)
+target_link_libraries(ntdlib_jac PUBLIC ntdlib::jac_lists ntdlib::jaudio1 ntdlib::jaudio2)
 # The parts of the channels, of the engine and of the tracks build as one translation unit each. The compiler can then
 # inline their small helpers across them.
 set_target_properties(ntdlib_jac PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
-set_source_files_properties(src/jac/channel.cpp src/jac/channel_dsp.cpp src/jac/channel_lists.cpp
-                            src/jac/channel_levels.cpp src/jac/channel_oneshot.cpp PROPERTIES UNITY_GROUP jac_channel)
+set_source_files_properties(src/jac/channel.cpp src/jac/channel_dsp.cpp src/jac/channel_levels.cpp
+                            src/jac/channel_oneshot.cpp PROPERTIES UNITY_GROUP jac_channel)
 set_source_files_properties(src/jac/engine.cpp src/jac/engine_game.cpp PROPERTIES UNITY_GROUP jac_engine)
 set_source_files_properties(src/jac/track.cpp src/jac/track_registers.cpp src/jac/track_notes.cpp
                             src/jac/track_parser.cpp PROPERTIES UNITY_GROUP jac_track)
@@ -359,9 +370,7 @@ set_source_files_properties(src/spd/player.cpp src/spd/player_tracks.cpp src/spd
                             PROPERTIES UNITY_GROUP spd_player)
 xsflib_add_project_test(ntdlib spd ntdlib::spd)
 
-# Two more common files of ntdlib::common: bytes mapped at a base address, which a driver's code reads by address
-# (mapped_bytes.h), and the list of warnings that a driver's model keeps (warnings.h).
-xsflib_add_project_test(ntdlib mapped_bytes ntdlib::common)
+# One more common file of ntdlib::common: the list of warnings that a driver's model keeps (warnings.h).
 
 # Krawall, the GBA's player of XM and S3M modules: its builds, its modules and their patterns, the decoder and the
 # encoder of their commands in the form of ntdlib::commands, the packed music files of its modified build, the
@@ -497,10 +506,12 @@ xsflib_add_project_test(ntdlib musyx ntdlib::musyx)
 xsflib_add_project_test(ntdlib musyx_msm ntdlib::musyx)
 
 # The conversion of Nintendo's sound data to seqlib's MIDI, SoundFont 2 and SFZ files: NintendoWare's sound archives
-# (sequence_export), JAudio's sound data (sequence_export_jaudio, in src/sequence_export/jaudio), the DS's sound
-# archives (sequence_export_ntr, in src/sequence_export/ntr), DSE's songs and sound effects (sequence_export_dse, in
-# src/sequence_export/dse), Universomo's songs (sequence_export_universomo, in src/sequence_export/universomo),
-# Nintendo SPD's sounds (sequence_export_spd, in src/sequence_export/spd) and the music of Krawall on the DS
+# (sequence_export), the effects of the Wii games' archives behind CC91 (sequence_export_rvl, in
+# src/sequence_export/rvl) and of the Wii U games' archives (sequence_export_cafe, in src/sequence_export/cafe),
+# JAudio's sound data (sequence_export_jaudio, in src/sequence_export/jaudio), the DS's sound archives
+# (sequence_export_ntr, in src/sequence_export/ntr), DSE's songs and sound effects (sequence_export_dse, in
+# src/sequence_export/dse), Universomo's songs (sequence_export_universomo, in src/sequence_export/universomo), Nintendo
+# SPD's sounds (sequence_export_spd, in src/sequence_export/spd) and the music of Krawall on the DS
 # (sequence_export_krawall_ntr, in src/sequence_export/krawall). A program that converts only NintendoWare's archives
 # links none of JAudio's readers, the disc images and the DS's driver. A program that converts the DS's archives also
 # converts the songs and sound effects of DSE, Universomo's songs, Nintendo SPD's sounds and Krawall's music in
@@ -542,7 +553,8 @@ if (NTDLIB_SEQUENCE_EXPORT)
         src/sequence_export/sfz_track.cpp
         src/sequence_export/zone_low_pass.cpp)
     target_link_libraries(ntdlib_sequence_export PUBLIC seqlib::seqlib ntdlib::ax ntdlib::common ntdlib::nwsnd
-                                                        ntdlib::sar ntdlib::rsar ntdlib::wave xsflib::console)
+                                                        ntdlib::sar ntdlib::rsar ntdlib::sequence_export_steps
+                                                        ntdlib::wave xsflib::console)
     # The parts of the performer, of the MIDI recorder and of the performance of a piece each build as one translation
     # unit, in this order (sequence_export/performer_internal.h, midi_recorder_internal.h and
     # perform_pieces_internal.h).
@@ -558,6 +570,7 @@ if (NTDLIB_SEQUENCE_EXPORT)
         src/sequence_export/jaudio/chord_companion.cpp
         src/sequence_export/jaudio/conductor.cpp
         src/sequence_export/jaudio/convert.cpp
+        src/sequence_export/jaudio/echo.cpp
         src/sequence_export/jaudio/envelope.cpp
         src/sequence_export/jaudio/game.cpp
         src/sequence_export/jaudio/game_input.cpp
@@ -568,12 +581,21 @@ if (NTDLIB_SEQUENCE_EXPORT)
         src/sequence_export/jaudio/performer_companion.cpp
         src/sequence_export/jaudio/performer_conductor.cpp
         src/sequence_export/jaudio/performer_jaudio1.cpp
+        src/sequence_export/jaudio/performer_lists.cpp
         src/sequence_export/jaudio/performer_recording.cpp
         src/sequence_export/jaudio/performer_tracks.cpp
         src/sequence_export/jaudio/sfz.cpp
         src/sequence_export/jaudio/track_filter.cpp
         src/sequence_export/jaudio/wave.cpp)
-    target_link_libraries(ntdlib_sequence_export_jaudio PUBLIC ntdlib::sequence_export ntdlib::disc ntdlib::jaudio)
+    target_link_libraries(ntdlib_sequence_export_jaudio PUBLIC ntdlib::sequence_export ntdlib::disc ntdlib::jaudio
+                                                               ntdlib::jac_lists
+                          PRIVATE ntdlib::jaudio2 ntdlib::sequence_export_steps)
+    xsflib_add_project_library(ntdlib sequence_export_rvl src/sequence_export/rvl/cc91_effects.cpp)
+    target_link_libraries(ntdlib_sequence_export_rvl PUBLIC ntdlib::sequence_export ntdlib::rvl_snd
+                          PRIVATE ntdlib::sequence_export_steps)
+    xsflib_add_project_library(ntdlib sequence_export_cafe src/sequence_export/cafe/cc91_effects.cpp)
+    target_link_libraries(ntdlib_sequence_export_cafe PUBLIC ntdlib::sequence_export ntdlib::cafe_game_effects
+                          PRIVATE ntdlib::cafe ntdlib::sequence_export_steps)
     xsflib_add_project_library(ntdlib sequence_export_dse
         src/sequence_export/dse/convert.cpp
         src/sequence_export/dse/game_input.cpp
@@ -634,7 +656,10 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_revolution_loops ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_revolution_filters ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_revolution_files ntdlib::sequence_export)
+    xsflib_add_project_test(ntdlib sequence_export_rvl ntdlib::sequence_export_rvl)
+    xsflib_add_project_test(ntdlib sequence_export_cafe ntdlib::sequence_export_cafe)
     xsflib_add_project_test(ntdlib sequence_export_jaudio ntdlib::sequence_export_jaudio)
+    xsflib_add_project_test(ntdlib sequence_export_jaudio_echo ntdlib::sequence_export_jaudio)
     xsflib_add_project_test(ntdlib sequence_export_ntr ntdlib::sequence_export_ntr)
     xsflib_add_project_test(ntdlib sequence_export_ntr_loops ntdlib::sequence_export_ntr)
     xsflib_add_project_test(ntdlib sequence_export_ntr_files ntdlib::sequence_export_ntr)
@@ -646,6 +671,8 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_dse_pans ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_revolution ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_linear_levels ntdlib::sequence_export_steps)
+    xsflib_add_project_test(ntdlib sequence_export_reverb_times ntdlib::sequence_export_steps)
+    xsflib_add_project_test(ntdlib sequence_export_bus_a_effects ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_dse_editor ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_universomo ntdlib::sequence_export_universomo)
     xsflib_add_project_test(ntdlib spd_convert ntdlib::sequence_export_spd)
@@ -666,13 +693,16 @@ endif()
 
 # The steps that the conversions of several drivers share, without the converters' layer (sequence_export_steps): the
 # writer of a channel's track, the bars of a module's MIDI file, the comparison of a loop's first two passes, the parts
-# of a SoundFont and a performance's events. pass_comparison.h requires no library. The conversion of Krawall's modules
-# to MIDI and SoundFont 2, with the performance for an editor (sequence_export_krawall). It reads the player's model
-# that a console's mixer derives from, and includes the performance's headers of sequence_export without linking it.
+# of a SoundFont, the events of a performance and its reverb times, and the stages of a module's conversion
+# (module_loop.h, module_notes.h, module_midi.h and module_instruments.h). pass_comparison.h and module_loop.h require
+# no library. The conversion of Krawall's modules to MIDI and SoundFont 2, with the performance for an editor
+# (sequence_export_krawall). It reads the player's model that a console's mixer derives from, and includes the
+# performance's headers of sequence_export without linking it.
 if (NTDLIB_EXPORT_STEPS)
     xsflib_add_project_library(ntdlib sequence_export_steps
         src/sequence_export/steps/channel_writer.cpp
         src/sequence_export/steps/module_bars.cpp
+        src/sequence_export/steps/reverb_times.cpp
         src/sequence_export/steps/soundfont_parts.cpp)
     target_link_libraries(ntdlib_sequence_export_steps PUBLIC seqlib::seqlib)
     xsflib_add_project_library(ntdlib sequence_export_krawall
@@ -936,11 +966,12 @@ xsflib_add_project_test(ntdlib rvl_render ntdlib::rvl_ax)
 # NW4R SND's engine on the Wii's AX: archive mode's model. It plays a sound archive's sequences, wave sounds and stream
 # sounds as the Wii does.
 xsflib_add_project_library(ntdlib rvl_snd src/rvl/snd/ax_voice.cpp src/rvl/snd/driver.cpp src/rvl/snd/effects.cpp
-                           src/rvl/snd/engine.cpp src/rvl/snd/sequence.cpp src/rvl/snd/stream_sound.cpp
-                           src/rvl/snd/wave_sound.cpp)
+                           src/rvl/snd/engine.cpp src/rvl/snd/game_effects.cpp src/rvl/snd/sequence.cpp
+                           src/rvl/snd/stream_sound.cpp src/rvl/snd/wave_sound.cpp)
 target_link_libraries(ntdlib_rvl_snd PUBLIC ntdlib::rvl_ax ntdlib::rvl_axfx ntdlib::nwsnd ntdlib::rsar PRIVATE
                                                                                                    ntdlib::common)
 xsflib_add_project_test(ntdlib rvl_snd ntdlib::rvl_snd)
+xsflib_add_project_test(ntdlib rvl_game_effects ntdlib::rvl_snd)
 xsflib_add_project_test(ntdlib rvl_game_setups ntdlib::rvl_snd)
 xsflib_add_project_test(ntdlib rvl_sequence ntdlib::rvl_snd)
 xsflib_add_project_test(ntdlib rvl_sequence_builds ntdlib::rvl_snd)

@@ -312,9 +312,9 @@ void TestSoundsPanCurveAndModeAreReported()
     std::vector<ArchiveFile> files(3);
     files[0].data = MakeSequence({0xc0, 0x20, 0x3c, 0x64, 0x30, 0xff}, {});
     files[1].data = Rbnk({TestInstrument{}});
-    files[1].wave_data = Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 1, true)});
+    files[1].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true)});
     files[2].data = Rbnk({TestInstrument{}});
-    files[2].wave_data = Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
+    files[2].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
     const std::vector<SequenceSound> kSounds = {
         {.bank = 0, .pan_curve = 2}, {.bank = 0, .pan_mode = 1}, {.bank = 1, .pan_mode = 1}, {.bank = 0}};
     const SoundArchive archive = SoundArchive::Load(Rsar(files, {.sequences = kSounds, .banks = {1, 2}}));

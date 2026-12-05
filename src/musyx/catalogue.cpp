@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -161,6 +162,22 @@ Catalogue ReadCatalogue(CatalogueLayout layout, const disc::GameFiles& game, con
     }
 
     throw xsflib::FormatError("no catalogue has that layout");
+}
+
+std::optional<ReverbSettings> AuxReverb(const Catalogue& catalogue, const Sound& sound)
+{
+    if (sound.reverb)
+    {
+        return sound.reverb;
+    }
+    if (sound.module >= catalogue.modules.size())
+    {
+        return std::nullopt;
+    }
+
+    const Module& module = catalogue.modules[sound.module];
+
+    return sound.other_reverb ? module.other_reverb : module.reverb;
 }
 
 std::string EffectName(const std::string& prefix, uint16_t id)

@@ -46,7 +46,7 @@ uint32_t ReadGamma(StreamBits& bits, uint32_t max)
 
 } // namespace
 
-bool Unpack(MappedBytes image, uint32_t at, std::vector<uint8_t>& out)
+bool Unpack(xsflib::MappedBytes image, uint32_t at, std::vector<uint8_t>& out)
 {
     out.clear();
     const uint32_t size = image.U8(at) | (image.U8(at + 1) << 8) | (image.U8(at + 2) << 16);

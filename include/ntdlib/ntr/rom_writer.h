@@ -37,7 +37,18 @@ struct DsiKeys
     std::array<uint8_t, 64> digest{};
 };
 
-// Hashes that a change leaves stale: what they are, where the first one is in the new image and how many there are.
+// The kinds of hash that a change can leave stale.
+enum class HashKind
+{
+    kDigest,          // the DSi digest's sector, block and master hashes, which the DSi digest key updates
+    kDownloadPlay,    // the signature for download play after the data
+    kHeaderSignature, // the header's RSA signature
+    kWhitelist,       // the whitelist's hashes of the header and the binaries, and of the ARM9 overlays and the FAT
+};
+
+// Hashes that a change leaves stale: what they are, where the first one is in the new image, how many there are and
+// their kind. A caller tells the hashes apart by `kind`, never by `what`. `kind` has no default: each site names it,
+// and -Wmissing-field-initializers reports a site that leaves it out.
 struct StaleHash
 {
     friend bool operator==(const StaleHash&, const StaleHash&) = default;
@@ -45,6 +56,7 @@ struct StaleHash
     std::string what;
     uint32_t offset = 0;
     uint32_t count = 0;
+    HashKind kind;
 };
 
 struct RomWrite

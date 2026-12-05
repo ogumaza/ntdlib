@@ -25,6 +25,7 @@
 #include "seqlib/midi/performance.h"
 
 #include "ntdlib/sequence_export/jaudio/conductor.h"
+#include "ntdlib/sequence_export/jaudio/echo.h"
 #include "ntdlib/sequence_export/jaudio/envelope.h"
 #include "ntdlib/sequence_export/jaudio/sound_data.h"
 #include "ntdlib/sequence_export/jaudio/track_filter.h"
@@ -73,6 +74,21 @@ struct PresetKey
 using EventKind = seqlib::midi::EventKind;
 using TrackEvent = seqlib::midi::TrackEvent;
 
+// A note that a later note of its track stopped (SequenceSound::root_channels). Tracks count from 0 in the order in
+// which they first open. Notes count from 0 in the order in which they start on their track. Those that make no sound
+// count too.
+struct ChannelStop
+{
+    bool operator==(const ChannelStop&) const = default;
+
+    int track = 0; // the track and number of the note that stopped the other
+    uint32_t note = 0;
+    int stopped_track = 0; // the track and number of the stopped note
+    uint32_t stopped_note = 0;
+    uint64_t subframe = 0;       // the sub-frame of the stop
+    std::optional<uint64_t> end; // the sub-frame in which the stopped note's channel ended, or none
+};
+
 // Recorded sequence. ntdlib's PerformanceBase holds seqlib's part (the tempo, the tracks' events and names, each tick's
 // sub-frame, the length and the main loop) and what the performance found. This part holds the presets.
 struct Performance : ntdlib::sequence_export::PerformanceBase
@@ -93,6 +109,11 @@ struct Performance : ntdlib::sequence_export::PerformanceBase
     // (SequenceSound::ports) or the options' (PerformOptions::ports). A read by another track of the root's port
     // counts. Once the sequence writes a port, a read of it doesn't.
     uint16_t ports_read = 0;
+
+    // With SequenceSound::root_channels, the notes that the game stopped for later ones, in order, and the sub-frame of
+    // each tick.
+    std::vector<ChannelStop> channel_stops;
+    std::vector<uint64_t> tick_subframes;
 };
 
 // Options for playing a sequence.
@@ -115,16 +136,6 @@ struct PerformOptions
     // older note of no higher priority, or is lost, as in the game with that many voices. The game has 64. With 0,
     // every note is kept.
     int voice_limit = 0;
-};
-
-// An echo that a game sets up in the DSP program at start-up (JASDsp::setFXLine). The line delays the voices' effect
-// sends and passes them through a filter. The filter's output feeds back into the line and goes to the mix.
-struct EchoLine
-{
-    uint32_t delay = 0;       // in sub-frames
-    float feedback = 0.0f;    // the filter's gain
-    float volume = 0.0f;      // the output's level in the mix
-    float voice_level = 0.0f; // the game's output of a voice at a volume of 1, as a share of the voice's samples
 };
 
 // The tracks of a sound that play (SequenceSound::tracks). Element n holds a bit for each child of the root track's
@@ -209,9 +220,10 @@ struct SequenceSound
     std::span<const uint8_t> data;
     uint32_t start = 0;
     float volume = 1.0f;
-    uint16_t default_release = 0;                // GameRules::default_release
-    std::optional<EchoLine> echo = std::nullopt; // GameRules::echo
-    float mix_level = 1.0f;                      // GameRules::mix_level
+    uint16_t default_release = 0;                        // GameRules::default_release
+    std::optional<EchoLine> echo = std::nullopt;         // GameRules::echo
+    std::shared_ptr<FxResponses> fx_responses = nullptr; // of GameRules::fx_lines, or null without them
+    float mix_level = 1.0f;                              // GameRules::mix_level
 
     // The sequence is JAudio1's: its first command set, with the registers, interrupts and tracks of JAudio1's player
     // (JASystem::TSeqParser and TTrack in The Wind Waker's main.dol).
@@ -271,7 +283,8 @@ struct SequenceSound
     // Whether the game's JASystem squares a JAudio1 track's volume in volume mode 0 (GameRules::squared_track_volume).
     bool squared_track_volume = true;
 
-    // Whether a JAudio1 track's routes give its notes its oscillators (GameRules::track_oscillator_routes).
+    // Whether a JAudio1 track's routes give its notes its oscillators in the sound
+    // (GameRules::track_oscillator_routes). The channel managers count a routed oscillator either way.
     bool track_oscillator_routes = true;
 
     // The answers of the game's sequence callback to JAudio2's command 0xf9, by the command's argument
@@ -357,6 +370,16 @@ struct SequenceSound
     // JAudio1 sound then draws from JAudio2's generator, from PerformOptions::seed.
     bool timed_random = false;
 
+    // The number of channels that a root track takes from the global manager (GameRules::root_channels), or 0 for a
+    // game whose notes don't stop one another.
+    uint32_t root_channels = 0;
+
+    // Whether a released note follows the settings of its track until the track closes (GameRules::releases_follow).
+    bool releases_follow = false;
+
+    // The output rate that the game's tick rate divides by (GameRules::tick_output_rate), or 0 for the rate of JAudio2.
+    float tick_output_rate = 0.0f;
+
     // The bank that a JAudio1 sequence's root track starts with, in the high byte of register 6. The program keeps its
     // first value. The sound library starts the track with bank 0. Pikmin's code gives a piece another (GameRules).
     uint16_t bank = 0;
@@ -370,7 +393,7 @@ struct SequenceSound
     bool zone_filters = false;
 
     // The rate at which the game runs those filters, in Hz (GameRules::filter_rate).
-    double filter_rate = kOutputRate;
+    double filter_rate = kGameDspRate;
 
     // Makes the companion of a performance, or nothing (see Companion). Each run of the performance makes another. The
     // sounds that the companion starts have to outlive the performance.

@@ -471,8 +471,13 @@ void Performer::SettingCommand(int t, uint8_t cmd, const Arguments& a)
         break;
 
     case 0xea:
+        // JASTrack::connectBus: a mixer of the track's channels and its bus. A child takes its parent's mixers as it
+        // opens.
+        ConnectBus(tr, a);
+        break;
+
     case 0xed:
-        break; // bus connections and FIR filters: the effects that the game sets up
+        break; // FIR filters
 
     case 0xeb:
         tr.iir = a[0] < 127;
@@ -486,6 +491,14 @@ void Performer::SettingCommand(int t, uint8_t cmd, const Arguments& a)
 
     default:
         break;
+    }
+}
+
+void Performer::ConnectBus(Track& tr, const Arguments& a)
+{
+    if (a[0] < tr.mix_configs.size())
+    {
+        tr.mix_configs[a[0]] = static_cast<uint16_t>(a[1]);
     }
 }
 

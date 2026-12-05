@@ -59,6 +59,9 @@ struct AuxEffect
 // bus, run in the firmware wherever they stand in the list.
 using AuxEffectLists = std::array<std::vector<AuxEffect>, kAuxBusCount>;
 
+// Whether `buses` puts a reverb on aux bus A.
+bool HasReverbOnBusA(const AuxEffectLists& buses);
+
 // The reverb that Pokémon X's field module starts on aux bus A: nw::snd's FxReverb. The game runs it while the player
 // is in the field. Its entry in the table by program ID gives it for every sound of the game.
 constexpr ctr_fx::ReverbParam kPokemonXFieldReverb = {.early_reflection_time = 0,

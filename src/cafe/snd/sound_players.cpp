@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "ntdlib/cafe/snd/engine.h"
+#include "ntdlib/cafe/snd/known_archives.h"
 #include "ntdlib/nwsnd/sound_players.h"
 #include "ntdlib/nwsnd/stream_sound_player.h"
 #include "ntdlib/nwsnd/stream_sound_player_impl.h"
@@ -28,11 +29,6 @@ struct StartingTracks
     uint16_t tracks;
 };
 
-// The SHA-1s of the USA releases' sound archives.
-constexpr std::string_view kNintendoLand = "1379ab0c17a80e0c38e0c9e90aaf92e971f2c1a4";
-constexpr std::string_view kGameAndWario = "4d2c7f19370a0eea57de309b950c6af937e6e01f";
-constexpr std::string_view kAmiiboFestival = "5784acb45299369f8388246f0ba4311610c709bc";
-
 // Each game starts these stream sounds with one track at its volume and the others at 0, with no fade, through
 // StreamSound::SetTrackVolume (Nintendo Land 0x02AE70AC, Game & Wario 0x0300DD34, amiibo Festival 0x022C2814). The
 // list gives the start's tracks. Later states of the games change them.
@@ -48,37 +44,37 @@ constexpr std::string_view kAmiiboFestival = "5784acb45299369f8388246f0ba4311610
 // BGM_BO_CHALLENGE (0x025D8258) start. amiibo Festival's board plays track 0 of its two BGMs, or track 1 in weathers
 // 2 and 3 (bd::BoardBgm::changeMainTurnBgmTrack, 0x0246A044).
 constexpr std::array<StartingTracks, 31> kStartingTracks = {{
-    {kNintendoLand, "BGM_TTL_MAIN_DAYTIME", 0x1},
-    {kNintendoLand, "BGM_TTL_MAIN_EVENING", 0x1},
-    {kNintendoLand, "BGM_TTL_MAIN_NIGHT", 0x1},
-    {kNintendoLand, "BGM_BLF_MAIN_MORNING", 0x1},
-    {kNintendoLand, "BGM_BLF_MAIN_NOON", 0x1},
-    {kNintendoLand, "BGM_BLF_MAIN_EVENING", 0x1},
-    {kNintendoLand, "BGM_BLF_MAIN_NIGHT", 0x1},
-    {kNintendoLand, "BGM_DKB_DEMO_OPENING", 0x1},
-    {kNintendoLand, "BGM_DKB_RESULT", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_01", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_02", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_03", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_05", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_06", 0x1},
-    {kNintendoLand, "BGM_MTR_STAGE_07", 0x1},
-    {kNintendoLand, "BGM_PKM_MAIN_SPRING", 0x1},
-    {kNintendoLand, "BGM_PKM_MAIN_SUMMER", 0x1},
-    {kNintendoLand, "BGM_PKM_MAIN_AUTUMN", 0x1},
-    {kNintendoLand, "BGM_PKM_MAIN_WINTER", 0x1},
-    {kNintendoLand, "BGM_PKM_MAIN_UNDER", 0x1},
-    {kNintendoLand, "BGM_ZLD_YAMA", 0x1},
-    {kNintendoLand, "BGM_ZLD_YAMA_YUGATA", 0x1},
-    {kNintendoLand, "BGM_ZLD_YAMA_YUGATA_FIELD_6", 0x1},
-    {kNintendoLand, "BGM_ZLD_TATEMONO", 0x1},
-    {kNintendoLand, "BGM_ZLD_TATEMONO_PRE_BOSS", 0x1},
-    {kGameAndWario, "BGM_AR_01", 0x1},
-    {kGameAndWario, "BGM_MM_01", 0x1},
-    {kGameAndWario, "BGM_SK_ENDLESS1", 0x1},
-    {kGameAndWario, "BGM_BO_CHALLENGE", 0x1},
-    {kAmiiboFestival, "SM_BGM_BD_TH_01_SUNNY", 0x1},
-    {kAmiiboFestival, "SM_BGM_BD_TH_02_SUNNY", 0x1},
+    {kNintendoLandSha1, "BGM_TTL_MAIN_DAYTIME", 0x1},
+    {kNintendoLandSha1, "BGM_TTL_MAIN_EVENING", 0x1},
+    {kNintendoLandSha1, "BGM_TTL_MAIN_NIGHT", 0x1},
+    {kNintendoLandSha1, "BGM_BLF_MAIN_MORNING", 0x1},
+    {kNintendoLandSha1, "BGM_BLF_MAIN_NOON", 0x1},
+    {kNintendoLandSha1, "BGM_BLF_MAIN_EVENING", 0x1},
+    {kNintendoLandSha1, "BGM_BLF_MAIN_NIGHT", 0x1},
+    {kNintendoLandSha1, "BGM_DKB_DEMO_OPENING", 0x1},
+    {kNintendoLandSha1, "BGM_DKB_RESULT", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_01", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_02", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_03", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_05", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_06", 0x1},
+    {kNintendoLandSha1, "BGM_MTR_STAGE_07", 0x1},
+    {kNintendoLandSha1, "BGM_PKM_MAIN_SPRING", 0x1},
+    {kNintendoLandSha1, "BGM_PKM_MAIN_SUMMER", 0x1},
+    {kNintendoLandSha1, "BGM_PKM_MAIN_AUTUMN", 0x1},
+    {kNintendoLandSha1, "BGM_PKM_MAIN_WINTER", 0x1},
+    {kNintendoLandSha1, "BGM_PKM_MAIN_UNDER", 0x1},
+    {kNintendoLandSha1, "BGM_ZLD_YAMA", 0x1},
+    {kNintendoLandSha1, "BGM_ZLD_YAMA_YUGATA", 0x1},
+    {kNintendoLandSha1, "BGM_ZLD_YAMA_YUGATA_FIELD_6", 0x1},
+    {kNintendoLandSha1, "BGM_ZLD_TATEMONO", 0x1},
+    {kNintendoLandSha1, "BGM_ZLD_TATEMONO_PRE_BOSS", 0x1},
+    {kGameAndWarioSha1, "BGM_AR_01", 0x1},
+    {kGameAndWarioSha1, "BGM_MM_01", 0x1},
+    {kGameAndWarioSha1, "BGM_SK_ENDLESS1", 0x1},
+    {kGameAndWarioSha1, "BGM_BO_CHALLENGE", 0x1},
+    {kAmiiboFestivalSha1, "SM_BGM_BD_TH_01_SUNNY", 0x1},
+    {kAmiiboFestivalSha1, "SM_BGM_BD_TH_02_SUNNY", 0x1},
 }};
 
 } // namespace

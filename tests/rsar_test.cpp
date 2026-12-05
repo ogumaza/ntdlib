@@ -320,7 +320,8 @@ void CheckWaveSoundFiles()
 // An archive's tables of sounds and players.
 void CheckSoundTable()
 {
-    const Bytes table_bytes = MakeSoundTable({{"SEQ_FIELD", 1, 1}, {"STRM_TITLE", 2, 0}}, {"PLAYER_BGM", "PLAYER_SE"});
+    const Bytes table_bytes =
+        MakeSoundTable({{"SEQ_FIELD", 1, 1}, {"STRM_TITLE", 2, 0}}, {"PLAYER_BGM", "PLAYER_SE"}, {7, 9});
     const rsar::SoundArchive table = rsar::SoundArchive::Load(table_bytes, kPlayback);
     Check(table.Players().size() == 2 && table.Players()[0].name == "PLAYER_BGM" &&
               table.Players()[1].name == "PLAYER_SE" && table.Players()[1].sound_count == 2,
@@ -328,6 +329,15 @@ void CheckSoundTable()
     Check(table.Sounds().size() == 2 && table.Sounds()[0].name == "SEQ_FIELD" && table.Sounds()[0].player_id == 1 &&
               table.Sounds()[1].type == rsar::SoundType::kStream,
           "the sounds' players");
+
+    // The default rules read the players, the sounds' players and their user parameters too. The games' tables of
+    // effects pick sounds by them.
+    const rsar::SoundArchive by_default = rsar::SoundArchive::Load(table_bytes);
+    Check(by_default.Players().size() == 2 && by_default.Players()[1].name == "PLAYER_SE" &&
+              by_default.Sounds()[0].player_id == 1,
+          "the players without the fields that only playback uses");
+    Check(by_default.Sounds()[0].user_params[0] == 7 && by_default.Sounds()[1].user_params[0] == 9,
+          "the user parameters without the fields that only playback uses");
 }
 
 // The sounds that the rip tools take as music (rsar::IsMusic).
@@ -431,7 +441,8 @@ void CheckTableValues()
           "version 1.1 keeps the pan and the release priority fix");
 
     // A player's number of sounds.
-    const Bytes table_bytes = MakeSoundTable({{"SEQ_FIELD", 1, 1}, {"STRM_TITLE", 2, 0}}, {"PLAYER_BGM", "PLAYER_SE"});
+    const Bytes table_bytes =
+        MakeSoundTable({{"SEQ_FIELD", 1, 1}, {"STRM_TITLE", 2, 0}}, {"PLAYER_BGM", "PLAYER_SE"}, {7, 9});
     const rsar::SoundArchive table = rsar::SoundArchive::Load(table_bytes, kPlayback);
     std::vector<rsar::PlayerInfo> players = table.Players();
     players[1].sound_count = 7;

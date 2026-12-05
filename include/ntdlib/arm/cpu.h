@@ -71,6 +71,9 @@ public:
     virtual void Write(uint32_t address, int size, uint32_t value) = 0;
 };
 
+// The stop address that stops the CPU nowhere (Cpu::SetStopAddress).
+inline constexpr uint32_t kNoStopAddress = 0xFFFFFFFF;
+
 // Why Run returned.
 enum class StopReason
 {
@@ -124,7 +127,7 @@ public:
     void Halt();
     bool Halted() const;
 
-    // Run returns kStopAddress before it runs the instruction at `address`. 0xFFFFFFFF: none.
+    // Run returns kStopAddress before it runs the instruction at `address`. kNoStopAddress: none.
     void SetStopAddress(uint32_t address);
     uint32_t StopAddress() const;
 

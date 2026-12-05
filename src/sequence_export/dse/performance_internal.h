@@ -235,6 +235,19 @@ struct LastEvent
     uint8_t code = 0;
 };
 
+// The MIDI track, tick and key of each of some notes.
+using StrikePlaces = std::set<std::tuple<int, uint32_t, uint8_t>>;
+
+// The notes that the driver never started, for the pass test.
+struct UnstartedStrikes
+{
+    StrikePlaces released; // the notes released in the driver's tick that started them
+
+    // The notes that got no voice, and the notes whose voices other notes took, or the driver freed, in the driver's
+    // tick that started them.
+    StrikePlaces voiceless;
+};
+
 // What the performer records, apart from the player: FrameState, with the performance and what DSE's driver adds. A
 // frame of FrameState is a tick of the driver, `frame_ms` long. A probe copies the state and puts it back
 // (Performer::PlayOn).
@@ -260,8 +273,7 @@ struct State : FrameState
     std::map<std::pair<int, uint8_t>, PartStop> stops; // the parts that CC120 stopped and no note has started on since
     std::map<int, uint32_t> pass_starts;               // each track's tick at the start of its pass of its loop
     std::map<int, uint32_t> loop_lengths;              // the ticks of each track's last pass of its loop
-    std::set<std::tuple<int, uint32_t, uint8_t>> unstarted_strikes; // the MIDI track, tick and key of each note that
-                                                                    // the driver never started (ListUnstarted)
+    UnstartedStrikes unstarted_strikes;                // the notes that the driver never started (ListUnstarted)
     // In this driver's tick: the exclusive cuts of the notes that Unstart took back. They ring on in their release
     // unless a later note of the tick cuts them in the MIDI file (Performer::OnNote).
     std::vector<ExclusiveCut> unstarted_cuts;
@@ -480,15 +492,15 @@ private:
     std::optional<MidiNote> LeaveVoice(int voice, bool cut, double after);
 
     // Takes back the MIDI note of note `number`, whose voices all stopped playing it in the driver's tick that started
-    // it, and lists the note among those that the driver never started. The driver sets a voice's hardware channel up
-    // only once its tick has run the sequence (dse::Driver::Tick). A voice that another note takes, that releases or
-    // that the driver frees before then never plays the note. The driver still starts a freed voice's channel for a
-    // tick, at the volume that the voice's last note left it. The performer takes that volume as 0, the volume of a
-    // voice that no note has played. A voice whose last note left it a volume above 0 would sound for that tick. The
-    // notes that the note's exclusive class cut (MidiNote::exclusive_cuts) ring on in their release in the MIDI file,
-    // where the console stops them. They wait in State::unstarted_cuts for a later note of the tick that cuts them,
-    // and EndFrame lists the rest.
-    void Unstart(uint32_t number);
+    // it, and lists the note among those that the driver never started, with its strike in `strikes` (ListUnstarted).
+    // The driver sets a voice's hardware channel up only once its tick has run the sequence (dse::Driver::Tick). A
+    // voice that another note takes, that releases or that the driver frees before then never plays the note. The
+    // driver still starts a freed voice's channel for a tick, at the volume that the voice's last note left it. The
+    // performer takes that volume as 0, the volume of a voice that no note has played. A voice whose last note left it
+    // a volume above 0 would sound for that tick. The notes that the note's exclusive class cut
+    // (MidiNote::exclusive_cuts) ring on in their release in the MIDI file, where the console stops them. They wait in
+    // State::unstarted_cuts for a later note of the tick that cuts them, and EndFrame lists the rest.
+    void Unstart(uint32_t number, StrikePlaces& strikes);
 
     // The notes that started in this driver's tick and still play keep what their start recorded: its approximations
     // (MidiNote::start_lines), the time of the last change and the last note-on, and the end of their part's stop
@@ -497,11 +509,20 @@ private:
     // kMaskingRatio of each other.
     void KeepStarts();
 
-    // Lists note `event` among the notes that the driver never started, with its MIDI track `track` and key `key`. The
-    // test of the passes leaves out a strike whose twin in the other pass is such a note (PassTest::kExcused): the
-    // driver's ticks fall otherwise against the sequence's ticks in each pass, and a note of one tick can start in one
-    // pass and not in the next.
-    void ListUnstarted(const UnstartedNote& event, int track, uint8_t key);
+    // Lists note `event` among the notes that the driver never started, and its strike on MIDI track `track` with key
+    // `key` in `strikes`, one of the lists of State::unstarted_strikes. Two notes of a key can stop in the tick that
+    // started them at one place, and the last note listed there decides the list.
+    //
+    // Each test of the passes leaves out a strike whose twin in the other pass was released in the driver's tick that
+    // started it. The driver's ticks fall otherwise against the sequence's ticks in each pass, and a note of one tick
+    // can start in one pass and not in the next. Such a difference never settles: a later pass that repeats exactly
+    // does so by chance. A twin that got no voice, or whose voices other notes took or the driver freed in the driver's
+    // tick that started it, leaves its strike out in the last test only (PassTest::kExcused). The strike can be a full
+    // note, and the difference can belong to the first pass alone.
+    //
+    // Where another note of the key starts in the same tick of the sequence, that note is the twin, and the strike
+    // counts.
+    void ListUnstarted(const UnstartedNote& event, int track, uint8_t key, StrikePlaces& strikes);
 
     // The end of the driver's tick: the settings and the voices' ends.
     void EndFrame();

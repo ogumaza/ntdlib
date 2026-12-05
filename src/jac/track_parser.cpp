@@ -939,17 +939,7 @@ int32_t Tracks::SeqMain(uint32_t index, bool muted)
         track.muted = muted;
 
         // A child gives one of its free channels back to its parent at each tick.
-        if (channels_.Manager(index).count != 0)
-        {
-            const uint32_t channel = channels_.ListGet(index, ChannelManager::kFree);
-            if (channel != kNone)
-            {
-                channels_.ListAdd(track.parent, ChannelManager::kFree, channel);
-                channels_.At(channel).manager = track.parent;
-                channels_.Manager(index).count--;
-                channels_.Manager(track.parent).count++;
-            }
-        }
+        channels_.GiveBack(index, track.parent);
 
         track.final_transpose = static_cast<uint8_t>(track.transpose + tracks_[track.parent].final_transpose);
     }

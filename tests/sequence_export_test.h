@@ -506,7 +506,7 @@ inline std::vector<uint8_t> Pcm16Fwav(uint32_t length, const std::vector<int16_t
 
     if (OnWii())
     {
-        return wii_tests::Rwav(length, samples, channels, loops, sample_rate);
+        return wii_tests::MakePcm16Rwav(length, samples, static_cast<int>(channels), loops, sample_rate);
     }
 
     files::WaveSpec spec;

@@ -11,6 +11,9 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
+
+#include "xsflib/binary.h"
 
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/sar/formats.h"
@@ -22,13 +25,34 @@
 namespace ntdlib::sequence_export
 {
 
+// The FormatError of a performance whose sequence file runs past the end of the archive. Truncated() says whether the
+// archive is cut short: its header gives more bytes than it has. A caller tells this error from others by the type,
+// never by the message.
+class SequenceOutsideArchive : public xsflib::FormatError
+{
+public:
+    SequenceOutsideArchive(const std::string& what, bool truncated) : xsflib::FormatError(what), truncated_(truncated)
+    {
+    }
+
+    bool Truncated() const
+    {
+        return truncated_;
+    }
+
+private:
+    bool truncated_;
+};
+
 // Performs sequence `sound_index` from `archive` with the banks in `banks`. The performance follows the console that
-// `settings` describes. Throws FormatError for corrupt data.
+// `settings` describes. Throws FormatError for corrupt data: SequenceOutsideArchive for a sequence file past the end of
+// the archive.
 Performance Perform(const sar::SoundArchive& archive, uint32_t sound_index, BankSet& banks,
                     const PerformOptions& options, const Settings& settings);
 
 // Performs sequence `sound_index` from the Wii's `archive` with its bank in `banks`. The performance follows the build
-// of NW4R SND in `settings`. Throws FormatError for corrupt data.
+// of NW4R SND in `settings`. Throws FormatError for corrupt data: SequenceOutsideArchive for a sequence file past the
+// end of the archive.
 Performance Perform(const rsar::SoundArchive& archive, uint32_t sound_index, RsarBankSet& banks,
                     const PerformOptions& options, const Settings& settings);
 

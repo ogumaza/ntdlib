@@ -11,12 +11,15 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "convert_internal.h"
 #include "convert_simulation.h"
 #include "converted_notes.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/steps/module_bars.h"
+#include "ntdlib/sequence_export/steps/module_midi.h"
+#include "ntdlib/sequence_export/steps/module_notes.h"
 
 namespace ntdlib::sequence_export::krawall
 {
@@ -42,9 +45,9 @@ std::vector<TickState> TickStates(const Simulation& sim, const std::vector<Note>
     std::vector<TickState> states(sim.plan.end);
     for (const Note& n : notes)
     {
-        for (const Sound& s : n.sounds)
+        for (const ModuleSound& s : n.sounds)
         {
-            TickState& state = states[s.tick];
+            TickState& state = states[s.step];
             state.key = n.key;
             LevelsToControllers(s.left, s.right, state.pan, state.expression);
             state.bend = s.bend;
@@ -98,7 +101,7 @@ std::vector<Note> WithoutFinalSilence(const std::vector<Note>& notes)
 
         if (end < n.sounds.size())
         {
-            n.off = n.sounds[end].tick;
+            n.off = n.sounds[end].step;
             n.sounds.resize(end);
         }
 
@@ -229,102 +232,28 @@ std::vector<uint8_t> MidiBytes(const std::string& title, const std::string& abou
                                const Timing& timing, const std::vector<std::vector<Note>>& notes,
                                const std::vector<int>& channels, const LevelLaw& law, TrackLevels& levels)
 {
-    const Plan& plan = sim.plan;
-    const uint32_t end = timing.ticks[plan.end];
-    MidiFile midi(uint16_t(timing.meter.quarter_ticks));
-    ntdlib::sequence_export::steps::WriteModuleConductor(midi.AddTrack(), title, about, timing, timing.ticks, plan);
-
-    // The loop's start, from which each channel writes its settings again, unless the loop starts with the module.
-    const uint32_t loop_start = plan.loops ? timing.ticks[plan.loop_start] : 0;
-
-    std::size_t track = 0; // the MIDI file's last track
-    for (size_t c = 0; c < notes.size(); c++)
-    {
-        const std::vector<Note>& list = notes[c];
-        if (list.empty())
-        {
-            continue;
-        }
-
-        MidiTrack& mt = midi.AddTrack();
-        ++track;
-        const int ch = channels[c];
-        mt.Name("Channel " + std::to_string(c + 1));
-        mt.SetEnd(end);
-
-        // The pitch bend range covers the largest bend of the channels on the MIDI channel. The ticks at which another
-        // channel's note ends are those from which this channel's note sets its settings again.
-        double widest = 0;
-        bool shared = false;
-        std::vector<char> other_ends(plan.end + 1, 0);
-        for (size_t other = 0; other < notes.size(); other++)
-        {
-            if (channels[other] != ch || notes[other].empty())
-            {
-                continue;
-            }
-
-            shared = shared || other != c;
-            for (const Note& n : notes[other])
-            {
-                other_ends[n.off] = other_ends[n.off] || other != c;
-                for (const Sound& s : n.sounds)
-                {
-                    widest = std::max(widest, std::fabs(s.bend));
-                }
-            }
-        }
-
-        const int range = BendRangeFor(widest, kSmallBend);
-
-        ChannelWriter writer(mt, ch, list[0].program, NumberedPreset(list[0].program), range, loop_start, shared, law);
-        for (const Note& n : list)
-        {
-            const uint32_t on = timing.ticks[n.on];
-            const uint32_t off = timing.ticks[n.off];
-            if (on >= off)
-            {
-                continue;
-            }
-
-            writer.SetProgram(on, n.program, NumberedPreset(n.program));
-
-            // Each tick's levels and bend.
-            for (const Sound& s : n.sounds)
-            {
-                const uint32_t at = timing.ticks[s.tick];
-                if (other_ends[s.tick])
-                {
-                    writer.SetSettingsAgain();
-                }
-
-                writer.SetLevels(at, s.left, s.right);
-                writer.SetBend(at, s.bend);
-            }
-
-            writer.Note(on, off, n.key);
-        }
-
-        levels.Add(track, writer.Levels());
-    }
-
-    return midi.Encode();
+    return ntdlib::sequence_export::steps::ModuleMidiBytes(title, about, sim.plan, timing, timing.ticks, timing.ticks,
+                                                           notes, channels, law, &levels);
 }
 
 // Plays a module as the conversion does: the model's ticks, the notes of each channel that the track mask picks, with
 // their instruments in `instruments`, and each channel's MIDI channel. Returns false where the model played no tick.
 // The report takes the warnings and the count of tracks.
-bool PlayModule(const MakePlayer& make_player, MappedBytes image, const PlayerInfo& info, const ModuleSong& entry,
-                const ConvertOptions& settings, InstrumentSet& instruments, Simulation& sim,
+bool PlayModule(const MakePlayer& make_player, xsflib::MappedBytes image, const PlayerInfo& info,
+                const ModuleSong& entry, const ConvertOptions& settings, InstrumentSet& instruments, Simulation& sim,
                 std::vector<std::vector<Note>>& notes, std::vector<int>& midi, ConvertedPiece& report)
 {
     // The marked loop starts at the module's second pass if its first plays unlike it as when the channels come back
     // to the loop with the pan or volume that its end left them.
-    sim = Simulate(make_player, info, entry, settings.loops, LoopStart::kFirstPass);
-    if (sim.plan.loops && !FirstPassRepeats(image, info, Simulate(make_player, info, entry, 2, LoopStart::kFirstPass)))
+    const auto simulate = [&](int loops, LoopStart start_pass)
     {
-        sim = Simulate(make_player, info, entry, settings.loops, LoopStart::kSecondPass);
-    }
+        return Simulate(make_player, info, entry, loops, start_pass);
+    };
+    const auto first_pass_repeats = [&](const Simulation& two)
+    {
+        return FirstPassRepeats(image, info, two);
+    };
+    sim = ntdlib::sequence_export::steps::SimulateModule(simulate, settings.loops, first_pass_repeats);
 
     report.warnings = sim.warnings;
     if (sim.ticks.empty())
@@ -333,15 +262,12 @@ bool PlayModule(const MakePlayer& make_player, MappedBytes image, const PlayerIn
     }
 
     // The notes of each channel chosen.
-    notes.assign(size_t(sim.channels), {});
-    for (int c = 0; c < sim.channels; c++)
+    const auto make = [&](size_t c)
     {
-        if ((settings.track_mask >> c) & 1)
-        {
-            notes[size_t(c)] = MakeNotes(image, info, sim, c, instruments);
-            report.tracks += notes[size_t(c)].empty() ? 0 : 1;
-        }
-    }
+        return MakeNotes(image, info, sim, int(c), instruments);
+    };
+    report.tracks +=
+        ntdlib::sequence_export::steps::MakeChannelNotes(size_t(sim.channels), settings.track_mask, notes, make);
 
     // With more than 15 channels that play notes, channels share MIDI channels.
     const auto playing =
@@ -388,7 +314,7 @@ bool PlayModule(const MakePlayer& make_player, MappedBytes image, const PlayerIn
 
 } // namespace
 
-ConvertedPiece ConvertPiece(const MakePlayer& make_player, MappedBytes image, const PlayerInfo& info,
+ConvertedPiece ConvertPiece(const MakePlayer& make_player, xsflib::MappedBytes image, const PlayerInfo& info,
                             const ModuleSong& piece, const ConvertOptions& options, InstrumentSet& instruments,
                             const PieceText* text)
 {
@@ -432,7 +358,7 @@ ConvertedPiece ConvertPiece(const MakePlayer& make_player, MappedBytes image, co
     return report;
 }
 
-ConvertedModule ConvertedNotes(const MakePlayer& make_player, MappedBytes image, const PlayerInfo& info,
+ConvertedModule ConvertedNotes(const MakePlayer& make_player, xsflib::MappedBytes image, const PlayerInfo& info,
                                const ModuleSong& piece, const ConvertOptions& options)
 {
     ConvertedModule out;

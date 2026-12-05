@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// Definitions that the parts of jac's channels share (channel.cpp, channel_dsp.cpp, channel_lists.cpp,
-// channel_levels.cpp and channel_oneshot.cpp). The five files build as one translation unit. The definitions
-// therefore keep internal linkage. Only those files include this header.
+// Definitions that the parts of jac's channels share (channel.cpp, channel_dsp.cpp, channel_levels.cpp and
+// channel_oneshot.cpp). The four files build as one translation unit. The definitions therefore keep internal linkage.
+// Only those files include this header.
 
 #pragma once
 

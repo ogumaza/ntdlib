@@ -12,8 +12,9 @@
 #include <optional>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -42,7 +43,7 @@ struct Sample
 
 // Reads sample `number` of the game's table, from 0. Gives nothing for a table that the game doesn't have, a header
 // outside `image`, or points that aren't in it.
-std::optional<Sample> ReadSample(MappedBytes image, const PlayerInfo& info, int number);
+std::optional<Sample> ReadSample(xsflib::MappedBytes image, const PlayerInfo& info, int number);
 
 // A run of an instrument's notes that play one sample.
 struct Region
@@ -64,7 +65,7 @@ struct Instrument
 // Reads instrument `instrument`, from 1 as the rows of `module` name it. In a module without XM instruments, it's
 // sample `instrument` - 1 of the game's table, in one region over every note. Gives nothing for 0, or where the game's
 // tables or the module's instruments aren't in `image`.
-std::optional<Instrument> ReadInstrument(MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
+std::optional<Instrument> ReadInstrument(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
                                          uint16_t instrument);
 
 // What a row of `module` with note `note` (from 1 for C-0) and instrument `instrument` (from 1) plays as the player
@@ -79,7 +80,7 @@ struct Lookup
 
 // Looks up `note` with `instrument` in `module`. An XM instrument takes the sample of the row's note, before the
 // sample's relative note. Gives nothing for a note off, a note past kInstrumentNotes, or tables that aren't in `image`.
-std::optional<Lookup> LookUpInstrument(MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
+std::optional<Lookup> LookUpInstrument(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
                                        uint16_t instrument, uint8_t note);
 
 } // namespace ntdlib::krawall

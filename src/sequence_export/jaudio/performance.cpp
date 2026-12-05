@@ -30,9 +30,6 @@ namespace ntdlib::sequence_export::jaudio
 namespace
 {
 
-// The DSP program's channels, each a voice (JASDSPChannel).
-constexpr int kDspChannels = 64;
-
 using ntdlib::sequence_export::FittedParts;
 using ntdlib::sequence_export::LevelScale;
 using ntdlib::sequence_export::SpareChannels;
@@ -165,7 +162,8 @@ bool Performer::TrackSounds(int t) const
 {
     for (const int c : voices_)
     {
-        if (c >= 0 && channels_[static_cast<std::size_t>(c)].track == t)
+        if (c >= 0 && channels_[static_cast<std::size_t>(c)].track == t &&
+            !channels_[static_cast<std::size_t>(c)].silent)
         {
             return true;
         }
@@ -176,7 +174,8 @@ bool Performer::TrackSounds(int t) const
 
 bool Performer::AnySounding() const
 {
-    return std::ranges::any_of(voices_, [](int v) { return v >= 0; });
+    return std::ranges::any_of(voices_,
+                               [this](int v) { return v >= 0 && !channels_[static_cast<std::size_t>(v)].silent; });
 }
 
 bool Performer::Steady() const
@@ -428,6 +427,10 @@ std::optional<double> Performer::HeldSoundEnd(uint32_t start) const
         }
 
         const Channel& ch = channels_[static_cast<std::size_t>(c)];
+        if (ch.silent)
+        {
+            continue;
+        }
         if (!ch.wave_loops || ch.released || ch.track < 0)
         {
             return std::nullopt;
@@ -649,6 +652,7 @@ bool Performer::Advance()
 
     MoveFade();
     UpdateChannels();
+    EndEntries();
     if (accumulator_ < 1.0f)
     {
         SweepBetweenTicks();
@@ -707,6 +711,7 @@ Performance Performer::Run()
     {
         out_.DropLoop();
     }
+    RecordReverbTimes();
     if (out_.loop)
     {
         ntdlib::sequence_export::RestoreAtLoopStart(out_, recorder_.PartSwitches(), next_pass, kLoopRules);
@@ -724,6 +729,10 @@ int Performer::StartSequence()
     // The voices: as many as --voices gives, or the DSP's 64 to start with when every note is kept.
     voices_.assign(static_cast<std::size_t>(options_.voice_limit > 0 ? options_.voice_limit : kDspChannels), -1);
     out_.default_release = sound_.default_release;
+    if (sound_.root_channels != 0)
+    {
+        lists_.emplace(sound_.root_channels);
+    }
     if (sound_.echo)
     {
         for (std::vector<float>& line : echo_lines_)
@@ -736,6 +745,10 @@ int Performer::StartSequence()
     // (StartEffect).
     slot_tracks_.fill(-1);
     const int root = NewTrack(-1, 0);
+    if (lists_)
+    {
+        lists_->OpenTrack(root, true);
+    }
     if (sound_.jaudio1)
     {
         InitTrack1(root);

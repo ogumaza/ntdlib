@@ -312,6 +312,9 @@ void AddRogueLeaderEffects(Catalogue& catalogue, const RogueBanks& banks, const 
 // from its caller and studio 0. An effect plays at the most common volume of its rows, in the centre. An effect that no
 // row names takes the volume and the pan of its row in its group's table of effects. An effect is named after its ID,
 // such as "RogueLeader-0048".
+//
+// The sound set-up (0x7FD49254 in the game) puts a high-quality MusyX reverb of 2 s on aux A of studio 0, and no
+// effect on aux B.
 Catalogue ReadRogueLeader(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     const Dol dol = Dol::ParseMain(game.dol);
@@ -327,6 +330,13 @@ Catalogue ReadRogueLeader(const disc::GameFiles& game, const CatalogueTables& ta
     catalogue.sets = std::move(banks.files);
     AddRogueLeaderSongs(catalogue, banks, audio, dol, *game_dol, tables);
     AddRogueLeaderEffects(catalogue, banks, *game_dol, tables);
+
+    catalogue.modules.push_back({.reverb = ReverbSettings{.coloration = 0.67f,
+                                                          .mix = 1.0f,
+                                                          .time = 2.0f,
+                                                          .damping = 0.2f,
+                                                          .pre_delay = 0.04f,
+                                                          .crosstalk = 1.0f}});
 
     return catalogue;
 }

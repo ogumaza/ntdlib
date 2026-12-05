@@ -11,9 +11,10 @@
 #include <string>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/krawall/soundfont.h"
 #include "ntdlib/sequence_export/linear_pan.h"
 
@@ -60,7 +61,7 @@ struct ConvertedPiece
 // reads, as `info` describes them. The notes' instruments go into `instruments`. With `text`, the result contains the
 // MIDI file. Without it, the conversion only works out the piece's length, loop and channels. The player's ticks fall
 // on the mixer's samples rather than on frames.
-ConvertedPiece ConvertPiece(const MakePlayer& make_player, ntdlib::MappedBytes image,
+ConvertedPiece ConvertPiece(const MakePlayer& make_player, xsflib::MappedBytes image,
                             const ntdlib::krawall::PlayerInfo& info, const ntdlib::krawall::ModuleSong& piece,
                             const ConvertOptions& options, InstrumentSet& instruments, const PieceText* text);
 

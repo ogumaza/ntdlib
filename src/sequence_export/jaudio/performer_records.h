@@ -18,7 +18,9 @@
 
 #include "seqlib/midi/recorder.h"
 
+#include "ntdlib/jac/channel_lists.h"
 #include "ntdlib/jaudio/calc.h"
+#include "ntdlib/jaudio/mix_configs.h"
 #include "ntdlib/jaudio/sequence_commands.h"
 #include "ntdlib/sequence_export/jaudio/envelope.h"
 #include "ntdlib/sequence_export/jaudio/instruments.h"
@@ -33,6 +35,9 @@ namespace ntdlib::sequence_export::jaudio
 inline constexpr int kNoteIds = 8;
 inline constexpr int kChildren = 16;
 inline constexpr int kStackSize = 8;
+
+// The DSP program's channels, each a voice (JASDSPChannel).
+inline constexpr int kDspChannels = 64;
 
 // A sequence that opens more tracks than this is damaged.
 inline constexpr std::size_t kMaxTracks = 512;
@@ -191,6 +196,11 @@ struct Channel
     float init_pitch = 1.0f;  // the instrument's pitch times the wave's rate over the output rate
     std::array<const Oscillator*, 2> osc_data{};
     std::array<const Oscillator*, 2> track_osc{}; // the track's oscillators that play in place of the instrument's
+
+    // The slots that a track's route fills in the game, also where the performer leaves the track's oscillator out
+    // (SequenceSound::track_oscillator_routes, Track::osc1_known). The channel managers count them (ReleaseInLists).
+    std::array<bool, 2> routed_osc{};
+
     std::array<OscillatorState, 2> osc{};
     Lfo vibrato, tremolo;
     uint32_t update_timer = 0; // sub-frames until a gate note's release
@@ -212,6 +222,17 @@ struct Channel
     float envelope = 0.0f;       // its oscillators' volume in the last sub-frame
     bool envelope_heard = false; // that volume has been above kInaudibleDb
 
+    // The channel managers (SequenceSound::root_channels) and the tracks' settings.
+    int home = -1;      // the track that started it
+    int follows = -1;   // the track that a released note follows (SequenceSound::releases_follow), or -1
+    uint32_t order = 0; // its number among the notes that the track started
+    uint32_t entry = ntdlib::jac::kNone; // its channel in the managers (NoteLists)
+    std::optional<uint64_t> entry_end;   // the sub-frame in which that channel ends there
+    bool silent = false;                 // it plays at a volume of 0 and gets no MIDI note
+    bool stopped = false;                // a later note stopped it
+    std::size_t stop = 0;                // the stop's place in Performance::channel_stops
+    bool cut = false;                    // nothing of its MIDI note sounds on after the stop
+
     // The MIDI note.
     int slot = -1; // its MIDI track
     bool midi_on = false;
@@ -223,10 +244,22 @@ struct Channel
     bool bends = false;           // pitch bends and CC11 follow the note's sweeps and tied notes
 };
 
-// The ticks in a sub-frame at a tempo, timebase and tempo rate (JASTrack::updateTempo, 0x80037804). 80 samples a
-// sub-frame make 4/3 of a 60th of a second's ticks per thousand samples (4/3 at 0x8053b274).
-inline float TickRate(uint16_t tempo, uint16_t timebase, float tempo_rate)
+// True if the wave of `ch` doesn't loop and has run out.
+inline bool WaveOver(const Channel& ch)
 {
+    return !ch.wave_loops && ch.position >= static_cast<double>(ch.wave_length);
+}
+
+// The ticks in a sub-frame at a tempo, timebase and tempo rate (JASTrack::updateTempo, 0x80037804). 80 samples a
+// sub-frame make 4/3 of a 60th of a second's ticks per thousand samples (4/3 at 0x8053b274). With `output_rate`, the
+// ticks follow the rule of Luigi's Mansion (SequenceSound::tick_output_rate).
+inline float TickRate(uint16_t tempo, uint16_t timebase, float tempo_rate, float output_rate = 0.0f)
+{
+    if (output_rate != 0.0f)
+    {
+        return static_cast<float>(tempo) * static_cast<float>(timebase) / (60.0f * output_rate / 80.0f) * tempo_rate;
+    }
+
     return tempo_rate * (static_cast<float>(timebase) * static_cast<float>(tempo) * (4.0f / 3.0f) / kDacRate);
 }
 
@@ -345,6 +378,15 @@ struct Track
     std::array<int, kNoteIds> slots{};
     ChannelParams params;
 
+    // The mixers of its notes' voices (JASTrack's bus connections). Mixer 0 at 0xffff puts the channels that it starts
+    // from then on onto the DSP's automatic mixer.
+    ntdlib::jaudio::MixConfigs mix_configs = ntdlib::jaudio::kDefaultMixConfigs;
+
+    // The channel managers' slots (SequenceSound::root_channels): the channel of each slot's last note, until its
+    // note-off. And the notes that the track has started.
+    std::array<int, kNoteIds> list_slots{};
+    uint32_t note_starts = 0;
+
     // JAudio1's settings (JASystem::TTrack). The registers are JASystem::TRegisterParam's in `regs`: six general ones
     // (3 is the flag that conditions test), the bank and program (6), the bend sense (7), the five pan powers (8 to 12)
     // and the priority (13). The address registers are apart.
@@ -354,7 +396,6 @@ struct Track
     uint8_t handle_send_calc = 0;             // how the effect send takes the send of the sound's handle (PanCalc)
     bool handle_send_on = true;               // whether that send applies (cmdOutSwitch's bit 2)
     uint8_t open_mode = 0;                    // the opentrack command's mode (TTrack +0x37b)
-    bool auto_mixer = false;                  // its mix line 0 connects to 0xffff: the DSP's automatic mixer
     std::array<uint32_t, 8> intr_addresses{}; // each interrupt's routine
     bool intr_enabled = true;                 // clri enables the interrupts, seti disables them
     int32_t intr_wait = 0;                    // the wait that a running interrupt put aside

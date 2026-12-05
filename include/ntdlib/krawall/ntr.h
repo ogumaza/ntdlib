@@ -16,9 +16,10 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/mixer.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/main_memory.h"
 #include "ntdlib/ntr/rom.h"
@@ -145,9 +146,9 @@ struct NtrImage
     PlayerInfo info;            // the tables, the game's settings, and the module as a piece that plays in loop mode
     uint32_t module = 0;        // the module's header
 
-    MappedBytes View() const
+    xsflib::MappedBytes View() const
     {
-        return MappedBytes(bytes, ntdlib::ntr::kMainMemory);
+        return xsflib::MappedBytes(bytes, ntdlib::ntr::kMainMemory);
     }
 };
 
@@ -173,7 +174,7 @@ public:
     // Starts `song` as krapPlay() does. Keeps `image` and a reference to `info`. Both have to outlive the player.
     // Throws std::invalid_argument for a quality mode that ramps a stopped note down: the model doesn't play the DS's
     // ramp.
-    NtrPlayer(MappedBytes image, const PlayerInfo& info, const ModuleSong& song);
+    NtrPlayer(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleSong& song);
 
     // The output: a channel's points times its side's volume, as 16-bit samples, where 128 is full scale.
     double OutputScale() const override

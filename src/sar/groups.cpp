@@ -18,6 +18,7 @@
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sar/info_block.h"
 #include "ntdlib/sar/reference.h"
+#include "ntdlib/sar/refused_file.h"
 #include "ntdlib/sar/string_block.h"
 #include "ntdlib/sar/tables.h"
 #include "sar/file_bytes.h"
@@ -520,7 +521,7 @@ std::vector<uint8_t> WithGroupLists(std::span<const uint8_t> archive, Flavor fla
         {
             if (member.file >= info.files.size())
             {
-                throw std::invalid_argument("the archive holds no file " + std::to_string(member.file));
+                throw RefusedFile(FileRefusal::kNoFile, "the archive holds no file " + std::to_string(member.file));
             }
         }
 
@@ -637,8 +638,8 @@ std::vector<uint8_t> WithGroupMembers(std::span<const uint8_t> archive, Flavor f
     {
         if (!member.copy && (member.file >= info.files.size() || !location_of(member.file)))
         {
-            throw std::invalid_argument("a link to file " + std::to_string(member.file) +
-                                        ": the archive's FILE block doesn't hold it");
+            throw RefusedFile(FileRefusal::kLinkOutsideArchive, "a link to file " + std::to_string(member.file) +
+                                                                    ": the archive's FILE block doesn't hold it");
         }
     }
 

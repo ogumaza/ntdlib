@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "seqlib/midi/performance.h"
@@ -24,6 +25,10 @@
 
 namespace ntdlib::sequence_export
 {
+
+// The start of the warning of a conversion that attenuates the SoundFont's regions louder than volume 127. A caller
+// finds the warning by these words, never by a copy of them.
+inline constexpr std::string_view kLoudRegionWarning = "region volume exceeds 127";
 
 // A program's Conversion with a performance of type `P`, a PerformanceBase with the program's presets. A conversion
 // that writes its levels by the linear law of a LevelLaw gives `track_levels`: the highest level of each track of the

@@ -1450,9 +1450,59 @@ std::vector<int> DriverTicksOfTrack(const SequenceFiles& files, int ticks)
     return of_ticks;
 }
 
-// The strikes of a pass that the pass test leaves out (PassTest::kExcused). At 160 beats a minute and 48 ticks a beat,
-// a tick takes 7.81 ms, and the driver runs one or two of the sequence's ticks in each of its ticks of 10 ms. Track 1
-// loops on four notes of one tick, 13 ticks apart: a pass of 52 ticks, or 40.6 of the driver's ticks. Each pass
+// A song's render and its conversion.
+struct RenderedSong
+{
+    std::vector<bool> silent;      // SilentTicks
+    std::vector<int> driver_ticks; // DriverTicksOfTrack
+    Conversion conversion;
+};
+
+RenderedSong RenderAndConvert(const SequenceFiles& files, int ticks)
+{
+    return {SilentTicks(files, ticks), DriverTicksOfTrack(files, ticks), ConvertSequence(files, "song", {}, kProgram)};
+}
+
+// Whether dse::Player's render plays the note that a track strikes at `tick`: the render starts to sound one or two of
+// the driver's ticks after the driver's tick that runs `tick`. `silent` gives the render's ticks (SilentTicks), and
+// `driver_ticks` the driver's tick of each of the sequence's ticks (DriverTicksOfTrack).
+bool PlaysStrike(const std::vector<bool>& silent, const std::vector<int>& driver_ticks, int tick)
+{
+    const auto starts = [&silent](int d)
+    {
+        return !silent.at(static_cast<std::size_t>(d)) && silent.at(static_cast<std::size_t>(d - 1));
+    };
+    const int d = driver_ticks.at(static_cast<std::size_t>(tick));
+
+    return starts(d + 1) || starts(d + 2);
+}
+
+// The strikes that the test of `p`'s loop left out, as its approximations count them.
+uint32_t ExcusedStrikes(const Performance& p)
+{
+    const auto excused = p.approximations.find(kExcusedStrike);
+
+    return excused != p.approximations.end() ? excused->second : 0;
+}
+
+// The ticks of the notes that `track` starts before tick `end`.
+std::vector<uint32_t> NoteOnsBefore(const Performance& p, std::size_t track, uint32_t end)
+{
+    std::vector<uint32_t> ticks;
+    for (const TrackEvent& e : EventsOf(p, track, EventKind::kNoteOn))
+    {
+        if (e.tick < end)
+        {
+            ticks.push_back(e.tick);
+        }
+    }
+
+    return ticks;
+}
+
+// The strikes of a pass that the pass test leaves out (LoopRules::unstarted). At 160 beats a minute and 48 ticks a
+// beat, a tick takes 7.81 ms, and the driver runs one or two of the sequence's ticks in each of its ticks of 10 ms.
+// Track 1 loops on four notes of one tick, 13 ticks apart: a pass of 52 ticks, or 40.6 of the driver's ticks. Each pass
 // therefore falls otherwise against the driver's ticks. A note whose release comes in the driver's tick that starts it
 // never plays (TestOneTickNotes), and the notes that sound differ from pass to pass. Track 2 plays a note in the first
 // pass only, then loops on a rest of 52 ticks. No pass repeats with every strike, and the first pass repeats with no
@@ -1485,27 +1535,16 @@ void TestExcusedPass()
     files.song = &song;
     constexpr int kTicks = 140;
 
-    const std::vector<bool> silent = SilentTicks(files, kTicks);
-    const std::vector<int> driver_ticks = DriverTicksOfTrack(files, kTicks);
-    const Conversion c = ConvertSequence(files, "song", {}, kProgram);
+    const auto [silent, driver_ticks, c] = RenderAndConvert(files, kTicks);
     const Performance& p = c.performance;
 
     // The notes of track 1 in the second and the third pass that the render plays, by their ticks in the pass.
-    const auto starts = [&silent](int d)
-    {
-        return !silent.at(static_cast<std::size_t>(d)) && silent.at(static_cast<std::size_t>(d - 1));
-    };
-    const auto sounds = [&](int tick)
-    {
-        const int d = driver_ticks.at(static_cast<std::size_t>(tick));
-        return starts(d + 1) || starts(d + 2);
-    };
     std::array<std::set<int>, 2> played;
     for (std::size_t pass = 0; pass < 2; pass++)
     {
         for (int n = 0; n < 4; n++)
         {
-            if (sounds(static_cast<int>(pass + 1) * kPass + kGap * n))
+            if (PlaysStrike(silent, driver_ticks, static_cast<int>(pass + 1) * kPass + kGap * n))
             {
                 played[pass].insert(kGap * n);
             }
@@ -1522,16 +1561,474 @@ void TestExcusedPass()
             loop_ons.insert(static_cast<int>(e.tick) - kPass);
         }
     }
-    const auto excused = p.approximations.find(kExcusedStrike);
 
     Check(!played[0].empty() && !played[1].empty() && !once.empty(),
           "dse::Player: the second and the third pass play other notes: " + std::to_string(played[0].size()) + " and " +
               std::to_string(played[1].size()) + ", " + std::to_string(once.size()) + " in one pass only");
     Check(p.loop && p.loop->start == kPass && p.loop->end == 2 * kPass, "the loop marks the second pass");
     Check(loop_ons == played[0], "the loop holds the notes that the render plays in the second pass");
-    Check(excused != p.approximations.end() && excused->second == once.size(),
+    Check(ExcusedStrikes(p) == once.size(),
           "the approximations count the notes that sound in only one of the passes: " +
-              std::to_string(excused != p.approximations.end() ? excused->second : 0));
+              std::to_string(ExcusedStrikes(p)));
+}
+
+// A note of one tick that starts in the first pass only. At 240 beats a minute and 48 ticks a beat, the driver runs
+// about two of the sequence's ticks in each of its ticks. A pass of 46 ticks is 23.96 of the driver's ticks, and the
+// note's place in the driver's tick moves by 0.04 of a tick in each pass. dse::Player's render anchors the starts: the
+// note sounds in the first pass and in none of the six passes after it. A note of 6 ticks sounds in every pass, and it
+// lasts the same there.
+//
+// The second pass repeats with every strike. The first repeats but for the note whose twin the driver stopped in the
+// tick that started it. The first pass stays the loop, and the approximations count the strike.
+void TestExcusedStrikeOfASettledPass()
+{
+    const TestFiles test;
+    constexpr int kPass = 46;
+    constexpr int kStrike = 23;
+    constexpr int kPasses = 7;
+    const ntdlib::dse::Song song = ntdlib::dse::Song::Parse(
+        files::SongFile({files::Join({{0, 0, 0, 0, 0xA4, 240, 0x98}}),
+                         files::Join({{1, 1, 0, 0},
+                                      {0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x00, 0xE0, 0x7F, 0xE8, 0x40, 0x99},
+                                      files::Note(0x7F, 0, 0, 6, 1),
+                                      {0x92, kStrike},
+                                      files::Note(0x7F, 9, 0, 1, 1),
+                                      {0x92, kPass - kStrike, 0x98}})}));
+    SequenceFiles files = test.Song();
+    files.song = &song;
+    constexpr int kTicks = 200;
+
+    const auto [silent, driver_ticks, c] = RenderAndConvert(files, kTicks);
+    const Performance& p = c.performance;
+
+    std::vector<int> played;
+    std::vector<int> held;
+    for (int pass = 0; pass < kPasses; pass++)
+    {
+        if (PlaysStrike(silent, driver_ticks, pass * kPass + kStrike))
+        {
+            played.push_back(pass);
+        }
+        if (PlaysStrike(silent, driver_ticks, pass * kPass))
+        {
+            held.push_back(pass);
+        }
+    }
+
+    Check(played == std::vector<int>{0} && held.size() == kPasses,
+          "dse::Player: the note of one tick sounds in the first pass only, and the other note in every pass");
+    Check(p.loop && p.loop->start == 0 && p.loop->end == kPass, "the loop marks the first pass");
+    Check(NoteOnsBefore(p, 1, kPass) == std::vector<uint32_t>{0, kStrike}, "the loop contains both notes");
+    Check(ExcusedStrikes(p) == 1, "the approximations count the note: " + std::to_string(ExcusedStrikes(p)));
+    CheckFiles(c, "the excused strike of a settled pass");
+}
+
+// A note of one tick that starts in the first of every three passes, where no pass settles. At 225 beats a minute and
+// 48 ticks a beat, a tick takes 5/9 of the driver's tick, and a pass of 105 ticks takes 58 of them and a third.
+//
+// Key group 2 takes voices 8 and 9 only here, and every note is in it. Two notes of 60 ticks hold the two voices: one
+// on the left, whose envelope falls from its start, and one on the right, whose envelope stays at 56. A silent note 31
+// ticks later takes the voice whose envelope is lower. The level on the left falls by about 4 in each of the driver's
+// ticks, and the count of those ticks up to the silent note differs between the passes. The silent note therefore ends
+// the note on the left in the second pass of every three, and the note on the right in the other two. No three passes
+// in a row hold the notes for the same lengths, and no pass settles.
+//
+// dse::Player's render anchors both: the side that still sounds 8 ticks after the silent note, and the passes in which
+// the note of one tick sounds. The second pass repeats the third with every strike. The first repeats but for the note
+// whose twin the driver stopped in the tick that started it. The strict test keeps the first pass as the loop, and the
+// approximations count the strike.
+void TestExcusedStrikeWhereNoPassSettles()
+{
+    using ntdlib::dse::SplitView;
+
+    TestFiles test;
+    ntdlib::dse::Instruments& instruments = *test.bank.instruments;
+    instruments.key_groups.at(2)[4] = 8;
+    instruments.key_groups.at(2)[5] = 9;
+    for (std::array<uint8_t, 0x10>& lfo : instruments.programs.at(2)->lfos)
+    {
+        lfo = {};
+    }
+    const auto set_split = [&instruments](std::size_t program, std::size_t index, uint8_t sustain, uint8_t sustain_time)
+    {
+        std::span<uint8_t> split = instruments.programs.at(program)->splits.at(index);
+        split[SplitView::kKeyGroup] = 2;
+        split[SplitView::kWave] = 3;
+        split[SplitView::kAttackBegin] = 0;
+        split[SplitView::kAttackTime] = 0;
+        split[SplitView::kDecayTime] = sustain < 0x7F ? 0x20 : 0;
+        split[SplitView::kHoldTime] = 0;
+        split[SplitView::kSustainLevel] = sustain;
+        split[SplitView::kSustainTime] = sustain_time;
+        split[SplitView::kReleaseTime] = 0x10;
+    };
+    set_split(0, 0, 0x7F, 0x38);
+    set_split(1, 0, 0x7F, 0x7F);
+    set_split(2, 0, 56, 0x7F);
+    set_split(2, 1, 0x7F, 0x7F);
+
+    constexpr int kPass = 105;
+    constexpr int kTaker = 31;
+    constexpr int kStrike = 76;
+    constexpr int kPasses = 7;
+    struct Part
+    {
+        uint8_t program = 0;
+        uint8_t volume = 0x7F;
+        uint8_t pan = 0x40;
+        uint8_t octave = 4;
+        uint8_t tick = 0;
+        uint8_t length = 60;
+    };
+    const auto track_of = [](uint8_t number, const Part& part)
+    {
+        return files::Join({{number, number, 0, 0},
+                            {0xA9, 0x7F, 0xAA, 0x00, 0xAC, part.program, 0xE0, part.volume, 0xE8, part.pan},
+                            {0xA0, part.octave, 0x99},
+                            part.tick != 0 ? Bytes{0x92, part.tick} : Bytes{},
+                            files::Note(0x7F, part.octave == 5 ? 9 : 0, 0, part.length, 1),
+                            {0x92, static_cast<uint8_t>(kPass - part.tick), 0x98}});
+    };
+    const ntdlib::dse::Song song = ntdlib::dse::Song::Parse(
+        files::SongFile({files::Join({{0, 0, 0, 0, 0xA4, 225, 0x98}}), track_of(1, {.program = 0, .pan = 0x00}),
+                         track_of(2, {.program = 2, .pan = 0x7F}),
+                         track_of(3, {.program = 1, .volume = 0, .octave = 3, .tick = kTaker, .length = 6}),
+                         track_of(4, {.program = 2, .octave = 5, .tick = kStrike, .length = 1})}));
+    SequenceFiles files = test.Song();
+    files.song = &song;
+    constexpr int kTicks = 450;
+
+    const std::vector<std::vector<ntdlib::ntr::SoundOutput>> renders = TickRenders(files, kTicks);
+    const auto [silent, driver_ticks, c] = RenderAndConvert(files, kTicks);
+    const Performance& p = c.performance;
+
+    std::vector<int> played;
+    std::string sides;
+    for (int pass = 0; pass < kPasses; pass++)
+    {
+        if (PlaysStrike(silent, driver_ticks, pass * kPass + kStrike))
+        {
+            played.push_back(pass);
+        }
+
+        const auto after =
+            static_cast<std::size_t>(driver_ticks.at(static_cast<std::size_t>(pass * kPass + kTaker + 8)));
+        const std::vector<ntdlib::ntr::SoundOutput>& out = renders.at(after);
+        sides +=
+            std::ranges::any_of(out, [](const ntdlib::ntr::SoundOutput& s) { return s.left != 0x200; }) ? 'L' : '-';
+        sides +=
+            std::ranges::any_of(out, [](const ntdlib::ntr::SoundOutput& s) { return s.right != 0x200; }) ? 'R' : '-';
+    }
+
+    Check(sides == "L--RL-L--RL-L-", "dse::Player: the side of the held note that still sounds in each pass: " + sides);
+    Check(played == std::vector<int>{0, 3, 6}, "dse::Player: the note of one tick sounds in one pass of three");
+    Check(p.loop && p.loop->start == 0 && p.loop->end == kPass, "the loop marks the first pass");
+    Check(NoteOnsBefore(p, 4, kPass) == std::vector<uint32_t>{kStrike}, "the loop contains the note of one tick");
+    Check(ExcusedStrikes(p) == 1, "the approximations count the note: " + std::to_string(ExcusedStrikes(p)));
+    CheckFiles(c, "the excused strike where no pass settles");
+}
+
+// A doubled note at the loop's start. Track 1 plays a note at each pass's start, and the same key at the pass's end,
+// the tick in which the next pass starts. The driver releases the first of the two notes before it sets its voice up
+// (TestDoubledNote). dse::Player's render anchors it: the song renders, sample for sample, as the song without the note
+// at the pass's end. The second note starts in every pass, and the first pass repeats with every strike. The first pass
+// stays the loop.
+void TestDoubledNoteAtTheLoop()
+{
+    const TestFiles test;
+    constexpr int kPass = 48;
+    const auto song_of = [](bool doubled)
+    {
+        return ntdlib::dse::Song::Parse(
+            files::SongFile({files::Join({{0, 0, 0, 0, 0xA4, 125, 0x98}}),
+                             files::Join({{1, 1, 0, 0},
+                                          {0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x00, 0xE0, 0x7F, 0xE8, 0x40, 0x99},
+                                          files::Note(0x7F, 4, 0, 12, 1),
+                                          {0x92, kPass},
+                                          doubled ? files::Note(0x50, 4, 0, 12, 1) : Bytes{},
+                                          {0x98}})}));
+    };
+    const ntdlib::dse::Song doubled = song_of(true);
+    const ntdlib::dse::Song single = song_of(false);
+    SequenceFiles files = test.Song();
+    files.song = &doubled;
+    SequenceFiles single_files = test.Song();
+    single_files.song = &single;
+
+    const Conversion c = ConvertSequence(files, "song", {}, kProgram);
+    const Performance& p = c.performance;
+
+    Check(TickRenders(files, 300) == TickRenders(single_files, 300),
+          "dse::Player: the song plays as the song without the note at the pass's end");
+    const std::vector<std::pair<int, int>> keys = UnstartedKeys(p);
+    Check(std::ranges::find(keys, std::pair(52, 0x50)) != keys.end(), "the note at the pass's end never starts");
+    Check(p.loop && p.loop->start == 0 && p.loop->end == kPass, "the loop marks the first pass");
+    Check(ExcusedStrikes(p) == 0, "the test of the loop left out no strike");
+    CheckFiles(c, "the doubled note at the loop");
+}
+
+// A note that gets no voice in the first pass only. Key groups 1 and 2 take voice 8 only here, and key group 1's
+// priority is above key group 2's. Track 2 holds the voice on the left from tick 0 to tick 40. Track 1 loops from tick
+// 10 on a note on the right, at tick 14 of the first pass. At 125 beats a minute and 48 ticks a beat, a tick of the
+// sequence is a tick of the driver, and the passes don't differ in their driver's ticks. dse::Player's render anchors
+// the note: the right side is silent in the first pass and sounds in the next two. The passes differ in a full note,
+// and the second pass repeats with every strike. It's the loop, with no strike left out.
+void TestStrikeWithoutAVoice()
+{
+    using ntdlib::dse::SplitView;
+
+    TestFiles test;
+    ntdlib::dse::Instruments& instruments = *test.bank.instruments;
+    for (const std::size_t group : {std::size_t{1}, std::size_t{2}})
+    {
+        instruments.key_groups.at(group)[4] = 8;
+        instruments.key_groups.at(group)[5] = 8;
+    }
+    std::span<uint8_t> split = instruments.programs.at(1)->splits.at(0);
+    split[SplitView::kWave] = 3;
+    split[SplitView::kPan] = 0x40;
+    constexpr int kLead = 10;
+    constexpr int kPass = 48;
+    const Bytes select = {0xA9, 0x7F, 0xAA, 0x00, 0xE0, 0x7F};
+    const ntdlib::dse::Song song =
+        ntdlib::dse::Song::Parse(files::SongFile({files::Join({{0, 0, 0, 0, 0xA4, 125, 0x98}}),
+                                                  files::Join({{1, 1, 0, 0},
+                                                               select,
+                                                               {0xAC, 0x02, 0xE8, 0x7F, 0x92, kLead, 0x99, 0x92, 4},
+                                                               files::Note(0x7F, 0, 0, 12, 1),
+                                                               {0x92, kPass - 4, 0x98}}),
+                                                  files::Join({{2, 2, 0, 0},
+                                                               select,
+                                                               {0xAC, 0x01, 0xE8, 0x00, 0xA0, 0x03},
+                                                               files::Note(0x7F, 0, 0, 40, 1),
+                                                               {0x92, kLead, 0x99, 0x92, kPass, 0x98}})}));
+    SequenceFiles files = test.Song();
+    files.song = &song;
+    constexpr int kTicks = 200;
+
+    const std::vector<std::vector<ntdlib::ntr::SoundOutput>> renders = TickRenders(files, kTicks);
+    const std::vector<int> driver_ticks = DriverTicksOfTrack(files, kTicks);
+    const Performance p = Perform(files);
+
+    const auto sounds_right = [&](int pass)
+    {
+        const int first = driver_ticks.at(static_cast<std::size_t>(kLead + pass * kPass));
+        const int end = driver_ticks.at(static_cast<std::size_t>(kLead + (pass + 1) * kPass));
+        const auto ticks = std::ranges::subrange(renders.begin() + first, renders.begin() + end);
+        return std::ranges::any_of(ticks | std::views::join,
+                                   [](const ntdlib::ntr::SoundOutput& s) { return s.right != 0x200; });
+    };
+    Check(!sounds_right(0) && sounds_right(1) && sounds_right(2),
+          "dse::Player: the note is silent in the first pass only");
+    Check(UnstartedKeys(p) == std::vector<std::pair<int, int>>{{48, 0x7F}} && p.unstarted[0].tick == kLead + 4,
+          "the note gets no voice in the first pass");
+    Check(p.loop && p.loop->start == kLead + kPass && p.loop->end == kLead + 2 * kPass,
+          "the loop marks the second pass");
+    Check(ExcusedStrikes(p) == 0, "the test of the loop left out no strike");
+}
+
+// A note whose voice another note takes in the driver's tick that starts it, in the first pass only. Key groups 1 and 2
+// take voices 8 and 9 only here, and key group 1's priority is above key group 2's. At 160 beats a minute and 48 ticks
+// a beat, the driver runs one or two of the sequence's ticks in each of its ticks, and a pass of 52 ticks takes 40.6 of
+// the driver's. From tick 10, each pass starts with a note of key group 2 on the right (track 1) and one of key group 1
+// on the left (track 2), in one tick. Track 3 holds a voice on the left up to tick 12, in the first pass only. The note
+// on the right then gets the other voice, and track 2's note takes it before the driver sets it up. In the later
+// passes, both notes play in full. dse::Player's render anchors it: the right side is silent in the first pass and
+// sounds in the next six.
+//
+// The second pass repeats with every strike. It's the loop, with no strike left out: the first pass is missing a full
+// note.
+//
+// With kTwice, track 1 strikes the note twice in one tick. The second note releases the first in the driver's tick that
+// starts both, in every pass, and the voice of the second is taken in the first pass. The right side sounds in the same
+// passes as with one note, and the loop stays the second pass, with no strike left out.
+//
+// With kDrifting, no pass repeats with every strike. Track 4 holds a voice on the left for a part of each pass. Four
+// times there, a note of key group 2 on the right (track 5) gets the other voice, and a note of key group 1 on the left
+// (track 6) takes it one tick later. Where the driver runs both ticks in one of its ticks, the note on the right never
+// plays. That differs between the passes (TestExcusedPass). The excuse then takes the first pass, and the
+// approximations count the full note with the notes that start in only one of the first two passes.
+//
+// With kRefused, track 7 strikes one key twice in one tick of each pass of the same song: a note of key group 2 while
+// notes of key group 1 sound on both voices, then a note of key group 0 on the left. Key group 0 takes voices 0 to 7
+// here. dse::Player's render anchors both notes: the song renders, sample for sample, as the song without the first
+// note, and the song without the second note renders otherwise. The first note gets no voice, and the second is the
+// strike in every pass. The excuse takes the same pass and leaves out the same strikes.
+enum class TakenStrike
+{
+    kOnce,
+    kTwice,
+    kDrifting,
+    kRefused,
+};
+
+void TestTakenStrike(TakenStrike kind)
+{
+    using ntdlib::dse::SplitView;
+
+    const bool drifting = kind == TakenStrike::kDrifting || kind == TakenStrike::kRefused;
+    TestFiles test;
+    ntdlib::dse::Instruments& instruments = *test.bank.instruments;
+    instruments.key_groups.at(0)[5] = 7;
+    const auto set_program = [&instruments](std::size_t program, uint8_t key_group)
+    {
+        instruments.key_groups.at(key_group)[4] = 8;
+        instruments.key_groups.at(key_group)[5] = 9;
+        for (std::array<uint8_t, 0x10>& lfo : instruments.programs.at(program)->lfos)
+        {
+            lfo = {};
+        }
+        for (auto& split : instruments.programs.at(program)->splits)
+        {
+            split[SplitView::kKeyGroup] = key_group;
+            split[SplitView::kWave] = 3;
+            split[SplitView::kPan] = 0x40;
+            split[SplitView::kAttackBegin] = 0;
+            split[SplitView::kAttackTime] = 0;
+            split[SplitView::kDecayTime] = 0;
+            split[SplitView::kHoldTime] = 0;
+            split[SplitView::kSustainLevel] = 0x7F;
+            split[SplitView::kSustainTime] = 0x7F;
+            split[SplitView::kReleaseTime] = 0;
+        }
+    };
+    set_program(1, 1);
+    set_program(2, 2);
+
+    constexpr int kLead = 10;
+    constexpr int kPass = 52;
+    constexpr int kPasses = 7;
+    constexpr int kFirstDrifting = 12;
+    constexpr int kGap = 10;
+    constexpr int kDrifting = 4;
+    constexpr int kPair = kFirstDrifting + 3;
+    const auto select = [](uint8_t number, uint8_t program, uint8_t pan)
+    {
+        return files::Join(
+            {{number, number, 0, 0}, {0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F, 0xE8, pan, 0xA0, 0x03}});
+    };
+    const auto striking = [&select](uint8_t number, uint8_t program, uint8_t pan, bool twice)
+    {
+        const Bytes note = files::Note(0x7F, 0, 0, 6, 1);
+        return files::Join(
+            {select(number, program, pan), {0x92, kLead, 0x99}, note, twice ? note : Bytes{}, {0x92, kPass, 0x98}});
+    };
+    const auto drifting_track = [&select](uint8_t number, uint8_t program, uint8_t pan, uint8_t key, uint8_t first)
+    {
+        const Bytes note = files::Note(0x7F, key, 0, 4, 1);
+        Bytes track = files::Join({select(number, program, pan), {0x92, kLead, 0x99, 0x92, first}});
+        for (int n = 0; n < kDrifting; n++)
+        {
+            const int wait = n < kDrifting - 1 ? kGap : kPass - first - n * kGap;
+            track = files::Join({track, note, {0x92, static_cast<uint8_t>(wait)}});
+        }
+        track.push_back(0x98);
+        return track;
+    };
+    std::vector<Bytes> tracks = {
+        files::Join({{0, 0, 0, 0, 0xA4, 160, 0x98}}), striking(1, 2, 0x7F, kind == TakenStrike::kTwice),
+        striking(2, 1, 0x00, false),
+        files::Join(
+            {select(3, 1, 0x00), files::Note(0x7F, 4, 0, kLead + 2, 1), {0x92, kLead, 0x99, 0x92, kPass, 0x98}})};
+    if (drifting)
+    {
+        tracks.push_back(files::Join({select(4, 1, 0x00),
+                                      {0x92, kLead, 0x99, 0x92, kFirstDrifting - 2},
+                                      files::Note(0x7F, 4, 0, kDrifting * kGap, 1),
+                                      {0x92, kPass - kFirstDrifting + 2, 0x98}}));
+        tracks.push_back(drifting_track(5, 2, 0x7F, 7, kFirstDrifting));
+        tracks.push_back(drifting_track(6, 1, 0x00, 9, kFirstDrifting + 1));
+    }
+    const std::vector<Bytes> common = tracks;
+    const auto with_pair = [&select, &common](bool first, bool second)
+    {
+        const Bytes note = files::Note(0x7F, 2, 0, 2, 1);
+        std::vector<Bytes> all = common;
+        all.push_back(files::Join({select(7, 2, 0x00),
+                                   {0x92, kLead, 0x99, 0x92, kPair, 0xAC, 0x02},
+                                   first ? note : Bytes{},
+                                   {0xAC, 0x00},
+                                   second ? note : Bytes{},
+                                   {0x92, kPass - kPair, 0x98}}));
+        return ntdlib::dse::Song::Parse(files::SongFile(all));
+    };
+    const ntdlib::dse::Song song =
+        kind == TakenStrike::kRefused ? with_pair(true, true) : ntdlib::dse::Song::Parse(files::SongFile(common));
+    SequenceFiles files = test.Song();
+    files.song = &song;
+    constexpr int kTicks = 350;
+
+    const std::vector<std::vector<ntdlib::ntr::SoundOutput>> renders = TickRenders(files, kTicks);
+    std::vector<bool> right_silent;
+    for (const std::vector<ntdlib::ntr::SoundOutput>& out : renders)
+    {
+        right_silent.push_back(
+            std::ranges::all_of(out, [](const ntdlib::ntr::SoundOutput& s) { return s.right == 0x200; }));
+    }
+    const std::vector<int> driver_ticks = DriverTicksOfTrack(files, kTicks);
+    const Conversion c = ConvertSequence(files, "song", {}, kProgram);
+    const Performance& p = c.performance;
+
+    if (kind == TakenStrike::kRefused)
+    {
+        const ntdlib::dse::Song without_first = with_pair(false, true);
+        const ntdlib::dse::Song without_second = with_pair(true, false);
+        SequenceFiles other = test.Song();
+        other.song = &without_first;
+        Check(TickRenders(other, kTicks) == renders, "dse::Player: the song plays as the song without the first note");
+        other.song = &without_second;
+        Check(TickRenders(other, kTicks) != renders, "dse::Player: the second note of the key sounds");
+        const auto refused = [](const UnstartedNote& note)
+        {
+            return note.track == 7 && note.tick == kLead + kPair;
+        };
+        Check(std::ranges::count_if(p.unstarted, refused) == 1, "the first note of the key gets no voice");
+        Check(NoteOnsBefore(p, 7, kLead + kPass) == std::vector<uint32_t>{kLead + kPair},
+              "the loop contains the second note of the key");
+    }
+
+    std::vector<int> full;
+    std::array<std::vector<int>, kPasses> drifted;
+    for (int pass = 0; pass < kPasses; pass++)
+    {
+        const int start = kLead + pass * kPass;
+        const auto sounding = [&](int tick)
+        {
+            return !right_silent.at(static_cast<std::size_t>(driver_ticks.at(static_cast<std::size_t>(tick))));
+        };
+        if (sounding(start + 4))
+        {
+            full.push_back(pass);
+        }
+        for (int n = 0; drifting && n < kDrifting; n++)
+        {
+            const int strike = kFirstDrifting + n * kGap;
+            if (PlaysStrike(right_silent, driver_ticks, start + strike))
+            {
+                drifted.at(static_cast<std::size_t>(pass)).push_back(strike);
+            }
+        }
+    }
+
+    Check(full == std::vector<int>{1, 2, 3, 4, 5, 6}, "dse::Player: the full note is silent in the first pass only");
+    if (drifting)
+    {
+        std::vector<int> once;
+        std::ranges::set_symmetric_difference(drifted[0], drifted[1], std::back_inserter(once));
+        Check(!once.empty() && drifted[1] != drifted[2] && drifted[2] != drifted[3],
+              "dse::Player: the notes that another note cuts differ from pass to pass");
+        Check(p.loop && p.loop->start == kLead && p.loop->end == kLead + kPass, "the loop marks the first pass");
+        Check(ExcusedStrikes(p) == 1 + once.size(),
+              "the approximations count the full note and the others: " + std::to_string(ExcusedStrikes(p)) + ", " +
+                  std::to_string(once.size()) + " of them others");
+    }
+    else
+    {
+        Check(p.loop && p.loop->start == kLead + kPass && p.loop->end == kLead + 2 * kPass,
+              "the loop marks the second pass");
+        Check(ExcusedStrikes(p) == 0, "the test of the loop left out no strike");
+    }
+    CheckFiles(c, "the taken strike");
 }
 
 // The level in dB against the note's at which the line of a volume LFO counts a silent half of a square
@@ -2535,6 +3032,14 @@ int main()
     TestLoopOverAMute();
     TestPassEndsAtLoopEnd();
     TestExcusedPass();
+    TestExcusedStrikeOfASettledPass();
+    TestExcusedStrikeWhereNoPassSettles();
+    TestDoubledNoteAtTheLoop();
+    TestStrikeWithoutAVoice();
+    TestTakenStrike(TakenStrike::kOnce);
+    TestTakenStrike(TakenStrike::kTwice);
+    TestTakenStrike(TakenStrike::kDrifting);
+    TestTakenStrike(TakenStrike::kRefused);
     TestVolumeLfoSwing();
     TestVolumeLfoByVelocity();
     TestWideVolumeLfo();

@@ -37,11 +37,6 @@ namespace
 
 namespace nj = ntdlib::jaudio;
 
-// JASDsp's table of sends (0x944b96 in the release's main). An FX scene names each of a line's two buses by an index
-// into it.
-constexpr std::array<uint16_t, 12> kSends = {0x0d00, 0x0d60, 0x0dc0, 0x0e20, 0x0e80, 0x0ee0,
-                                             0x0ca0, 0x0f40, 0x0fa0, 0x0b00, 0x09a0, 0x0000};
-
 // The sound table (JAInter::SoundTable): the formats and the version in its first 4 bytes, the categories' counts and
 // first places from byte 6, and the sounds from kSoundInfos. Categories 0 to 15 hold effects
 // (SoundFiles::kEffectCategories), 16 the sequences and 17 the streams.
@@ -60,15 +55,14 @@ bool LittleEndianAaf(std::span<const uint8_t> aaf)
     return first >= 1 && first <= 8;
 }
 
-// The start-up archive's blocks that the engine reads: the sound table (type 1), the effects' scenes (type 6) and the
-// FX scenes (type 7). Each type word is followed by three words for a block: its offset, its size and a value. The
+// The start-up archive's blocks that the engine reads: the sound table (type 1) and the effects' scenes (type
+// 6). Each type word is followed by three words for a block: its offset, its size and a value. The
 // lists of banks (type 2) and wave systems (type 3) give blocks up to a 0 word. A little-endian archive widens the
 // offsets of the lists' entries and of a block of type 5 to 64 bits.
 struct AafBlocks
 {
     std::span<const uint8_t> sound_table;
     std::span<const uint8_t> effect_scenes;
-    std::span<const uint8_t> fx_scenes;
 };
 
 AafBlocks FindAafBlocks(std::span<const uint8_t> aaf)
@@ -103,10 +97,6 @@ AafBlocks FindAafBlocks(std::span<const uint8_t> aaf)
             else if (type == 6)
             {
                 blocks.effect_scenes = r.Sub(r.U32(at), r.U32(at + 4));
-            }
-            else if (type == 7)
-            {
-                blocks.fx_scenes = r.Sub(r.U32(at), r.U32(at + 4));
             }
             at += type == 5 ? entry : 12;
         }
@@ -150,7 +140,7 @@ SoundFiles::SoundFiles(std::span<const uint8_t> aaf, std::span<const uint8_t> se
 
     LoadWaves(waves);
     LoadBanks();
-    LoadFxLines(blocks.fx_scenes);
+    LoadFxLines();
     LoadEffectScenes(blocks.effect_scenes);
 }
 
@@ -295,55 +285,15 @@ void SoundFiles::LoadBanks()
     }
 }
 
-void SoundFiles::LoadFxLines(std::span<const uint8_t> scenes)
+void SoundFiles::LoadFxLines()
 {
-    // JAInter::Fx::init. The block of FX scenes gives the number of scenes, each line's buffer in sub-frames, and each
-    // scene's offset in the block. A scene gives the four lines' settings in 0x20 bytes each (JASDsp::FxlineConfig_):
-    // the flags, the indexes and levels of the two sends, the delay's length and the filter. A line whose buffer is 0
-    // stays off. The others take the first scene's settings.
-    if (scenes.empty())
+    fx_lines_ = nj::ReadAafFxLines(aaf_).value_or(jaudio::FxLines{});
+    for (const FxLine& line : fx_lines_)
     {
-        return;
-    }
-
-    const xsflib::Reader r(scenes, !LittleEndianAaf(aaf_));
-    if (r.U32(0) == 0)
-    {
-        return;
-    }
-
-    const uint32_t scene = r.U32(0x14);
-    for (std::size_t line = 0; line < fx_lines_.size(); line++)
-    {
-        const uint32_t buffer = r.U32(4 + 4 * line);
-        if (buffer == 0)
+        if (line.subframes > kMaxFxSubframes)
         {
-            continue;
-        }
-        if (buffer > kMaxFxSubframes)
-        {
-            throw xsflib::FormatError("an FX line's buffer is longer than " + std::to_string(kMaxFxSubframes) +
+            throw xsflib::FormatError("an FX line's delay is longer than " + std::to_string(kMaxFxSubframes) +
                                       " sub-frames");
-        }
-
-        const std::size_t at = scene + line * kFxLineBytes;
-        FxLine& fx = fx_lines_[line];
-        fx.buffer_subframes = buffer;
-        fx.flags = r.U8(at);
-        fx.subframes = static_cast<uint16_t>(std::min(r.U32(at + 0xc), buffer));
-        for (std::size_t send = 0; send < 2; send++)
-        {
-            const uint16_t index = r.U16(at + 2 + 4 * send);
-            if (index >= kSends.size())
-            {
-                throw xsflib::FormatError("an FX line sends to a bus past the end of the table of sends");
-            }
-            fx.buses[send] = kSends[index];
-            fx.levels[send] = r.S16(at + 4 + 4 * send);
-        }
-        for (std::size_t i = 0; i < fx.filter.size(); i++)
-        {
-            fx.filter[i] = r.S16(at + 0x10 + 2 * i);
         }
     }
 }

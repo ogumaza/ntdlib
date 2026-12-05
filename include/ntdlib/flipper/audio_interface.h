@@ -28,6 +28,10 @@ inline constexpr AudioInterfaceOptions kGameCubeAudioInterface{486'000'000.0, 3'
                                                                108'000'000.0};
 inline constexpr AudioInterfaceOptions kWiiAudioInterface{729'000'000.0, 1.0, 32'000.0, 1.0, 48'000.0};
 
+// The rate at which the GameCube's audio interface plays the DSP's output in its 32 kHz mode: 108 MHz / 3,372, about
+// 32,028.47 Hz. A driver's code may use a value of its own, such as JAudio's 32,028.5 (jaudio::kGameDspRate).
+inline constexpr double kDspOutputRate = kGameCubeAudioInterface.divisor_32k / kGameCubeAudioInterface.multiplier_32k;
+
 // A value type. A machine keeps it with its other registers and copies it in its snapshots.
 class AudioInterface
 {

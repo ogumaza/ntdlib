@@ -17,6 +17,7 @@
 #include "ntdlib/rsar/bank_file.h"
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/rsar/wave_file.h"
+#include "ntdlib/testing/rsar_files.h"
 #include "throws_about.h"
 
 using ntdlib::testing::ThrowsAbout;
@@ -179,6 +180,19 @@ void TestOtherLayout()
     XSFLIB_CHECK(written == file);
 }
 
+// The model's reader reads an RWAV that the tests' writer made by hand, apart from WaveFile::Write: a rate over 16
+// bits, a loop, and two channels of PCM16 whose samples are apart.
+void TestHandWrittenPcm16Wave()
+{
+    const std::vector<int16_t> samples = {1, -2, 300, -400, 5, 0x1234};
+    const std::vector<uint8_t> big_endian = {0x00, 0x01, 0xFF, 0xFE, 0x01, 0x2C, 0xFE, 0x70, 0x00, 0x05, 0x12, 0x34};
+    const WaveFile wave = WaveFile::Read(ntdlib::testing::rsar_files::MakePcm16Rwav(6, samples, 2, true, 0x012345));
+
+    XSFLIB_CHECK(wave.encoding == WaveEncoding::kPcm16 && wave.loop && wave.sample_rate == 0x012345);
+    XSFLIB_CHECK(wave.loop_end == 6 && wave.channels.size() == 2);
+    XSFLIB_CHECK(wave.channels[0].samples == big_endian && wave.channels[1].samples == big_endian);
+}
+
 // A wave archive's table names each wave from DATA's start, and the waves start 32 bytes into DATA.
 void TestWaveArchive()
 {
@@ -264,6 +278,7 @@ int main()
     TestDspAdpcmWave();
     TestPcmWave();
     TestOtherLayout();
+    TestHandWrittenPcm16Wave();
     TestWaveArchive();
     TestRawWaveData();
     TestRefusals();

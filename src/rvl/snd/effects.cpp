@@ -374,27 +374,24 @@ void Effects::PickPreset(ax::System& ax, int16_t value)
 
     const EffectSetup& setup = *found;
     const auto object = static_cast<std::size_t>(found - setups_.begin());
-    if (value == 0)
+    const int16_t picked = PickedPreset(value, setup.presets.size(), preset_);
+    if (picked == preset_)
     {
-        // 0x80101158 clears the bus's effects at once (ClearEffect with no fade).
-        if (preset_ != 0)
-        {
-            preset_ = 0;
-            Shutdown(ax, setup.bus);
-            preset_appended_ = false;
-        }
-
         return;
     }
 
-    if (value < 0 || static_cast<std::size_t>(value) > setup.presets.size() || value == preset_)
+    preset_ = picked;
+    if (picked == 0)
     {
+        // 0x80101158 clears the bus's effects at once (ClearEffect with no fade).
+        Shutdown(ax, setup.bus);
+        preset_appended_ = false;
+
         return;
     }
 
     // 0x80100dd4 sets the preset on the effect object. The object runs Settings while the effect runs. 0x80100f6c then
     // clears the bus if the effect is on it, and appends the effect.
-    preset_ = value;
     objects_[object].SetParam(setup.presets[static_cast<std::size_t>(value - 1)]);
     if (preset_appended_)
     {

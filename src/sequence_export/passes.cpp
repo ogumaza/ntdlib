@@ -203,6 +203,23 @@ TrackPasses PassesOfTrack(const seqlib::midi::Performance& perf, std::size_t tra
     return passes;
 }
 
+// Leaves out of `loop` and `game` the notes whose twins in the other pass never started (LoopRules::unstarted). `loop`
+// contains notes that track `t` strikes in the pass from `start` to `end`, and `game` notes of the next pass. The twin
+// of a loop note strikes in the next pass, at `end` plus its offset. The twin of a game note strikes in the loop, at
+// `start` plus its offset.
+template <typename Note>
+void LeaveOutUnstarted(std::vector<Note>& loop, std::vector<Note>& game, int t, uint32_t start, uint32_t end,
+                       const UnstartedTest& unstarted)
+{
+    if (!unstarted)
+    {
+        return;
+    }
+
+    std::erase_if(loop, [&](const Note& n) { return unstarted(t, end + n.offset, n.key); });
+    std::erase_if(game, [&](const Note& n) { return unstarted(t, start + n.offset, n.key); });
+}
+
 // The tempo that a repeat of the loop from `start` to `end` starts with (RepeatsAsTheGame). `at_start` gives the pass
 // at the loop's start, and `next` the game's next pass.
 double RepeatBpm(const seqlib::midi::Performance& perf, uint32_t start, uint32_t end, const PassStart& at_start,
@@ -264,13 +281,7 @@ bool TrackRepeats(const seqlib::midi::Performance& perf, int t, uint32_t start, 
 {
     const auto track = static_cast<std::size_t>(t);
     TrackPasses passes = PassesOfTrack(perf, track, start, end, rules);
-    if (rules.unstarted)
-    {
-        // A loop strike's twin strikes in the next pass, at `end` plus its offset, and a game strike's twin in the
-        // loop, at `start` plus its offset.
-        std::erase_if(passes.loop, [&](const Strike& s) { return rules.unstarted(t, end + s.offset, s.key); });
-        std::erase_if(passes.game, [&](const Strike& s) { return rules.unstarted(t, start + s.offset, s.key); });
-    }
+    LeaveOutUnstarted(passes.loop, passes.game, t, start, end, rules.unstarted);
     if (passes.loop.size() != passes.game.size())
     {
         return false;
@@ -469,12 +480,14 @@ bool RepeatsAsTheGame(const seqlib::midi::Performance& perf, const std::vector<P
     return true;
 }
 
-bool LengthsRepeat(const seqlib::midi::Performance& perf, uint32_t start, uint32_t end, double tolerance)
+bool LengthsRepeat(const seqlib::midi::Performance& perf, uint32_t start, uint32_t end, double tolerance,
+                   const UnstartedTest& unstarted)
 {
-    for (const std::vector<TrackEvent>& events : perf.tracks)
+    for (std::size_t t = 0; t < perf.tracks.size(); t++)
     {
-        const std::vector<HeldNote> pass = HeldNotes(events, start, end);
-        const std::vector<HeldNote> next = HeldNotes(events, end, end + (end - start));
+        std::vector<HeldNote> pass = HeldNotes(perf.tracks[t], start, end);
+        std::vector<HeldNote> next = HeldNotes(perf.tracks[t], end, end + (end - start));
+        LeaveOutUnstarted(pass, next, static_cast<int>(t), start, end, unstarted);
         if (pass.size() != next.size())
         {
             return false;

@@ -199,6 +199,12 @@ enum Code : uint8_t
     kSkipTwoAgain = 0xF8,
 };
 
+// Whether `code` selects a bank, or a part of its id: kBank, kBankHigh or kBankLow.
+constexpr bool SelectsBank(uint32_t code)
+{
+    return code == kBank || code == kBankHigh || code == kBankLow;
+}
+
 // The number of argument bytes that follow `code`, with `next` the byte after the code. A note's arguments depend on
 // that byte. Returns -1 for a code that the driver takes as invalid: the track stops there.
 int ArgumentBytes(uint8_t code, uint8_t next);

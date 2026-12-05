@@ -15,6 +15,7 @@
 
 #include "ntdlib/sequence_export/ntr/performance.h"
 #include "ntdlib/testing/sdat_files.h"
+#include "sequence_export/ntr/frame_performer.h"
 #include "sequence_export/ntr/stands.h"
 #include "sequence_export_ntr_cases.h"
 
@@ -780,6 +781,55 @@ void TestKeptValueOverANoteWithoutAChannel()
     Check(!KeptValuesRepeat(perf, test, {}, other_key, 100, 200, true), "a twin of another key leaves the note in");
 }
 
+// A finished performance ends at its last sound where its last change comes over 10 s later. It loses the tempo changes
+// and the reverb times after that. The first reverb time counts from tick 0, whatever its tick, and stays.
+void TestChangesAfterTheLastSound()
+{
+    namespace detail = ntdlib::sequence_export::detail;
+
+    // 4001 ticks of 5 ms. The last sound ends at 100 ms, in tick 20.
+    detail::FrameState state({}, 5.0, 5.0, 1.0, {});
+    for (uint32_t tick = 0; tick <= 4000; tick++)
+    {
+        state.tick = tick;
+        state.nominal_ms = tick * 5.0;
+        state.tick_ms.push_back(state.nominal_ms);
+    }
+
+    ntdlib::sequence_export::PerformanceBase out;
+    out.tempo = {{0, 120.0}, {20, 100.0}, {21, 90.0}};
+    out.reverb_times = {{0, 1.0}, {20, 2.0}, {21, 3.0}};
+    detail::EndAtLastEvent(out, state, 100.0, 0.0, true, [](uint32_t) {});
+    XSFLIB_CHECK(out.end_tick == 20);
+    XSFLIB_CHECK(out.tempo.size() == 2 && out.tempo.back().bpm == 100.0);
+    XSFLIB_CHECK(out.reverb_times.size() == 2 && out.reverb_times.back().seconds == 2.0);
+
+    out.reverb_times = {{30, 1.0}, {40, 2.0}};
+    detail::EndAtLastEvent(out, state, 100.0, 0.0, true, [](uint32_t) {});
+    XSFLIB_CHECK(out.reverb_times.size() == 1 && out.reverb_times.front().seconds == 1.0);
+
+    // A note that outlasts the end gets its note-off there. A note that ends at the end keeps its note-off. No event
+    // comes after the end. A note that starts there or later is left out.
+    const auto note = [](uint32_t tick, EventKind kind, uint32_t id)
+    {
+        return seqlib::midi::TrackEvent{
+            .tick = tick, .kind = kind, .key = static_cast<uint8_t>(60 + id), .value = 100, .note = id};
+    };
+    out.tracks[0] = {note(5, EventKind::kNoteOn, 1),   note(6, EventKind::kNoteOn, 2),
+                     note(20, EventKind::kNoteOff, 2), note(21, EventKind::kNoteOn, 3),
+                     note(22, EventKind::kNoteOff, 3), note(3000, EventKind::kNoteOff, 1)};
+    detail::EndAtLastEvent(out, state, 100.0, 0.0, true, [](uint32_t) {});
+    const auto has = [&out](uint32_t tick, EventKind kind, uint32_t id)
+    {
+        return std::ranges::any_of(out.tracks[0], [=](const seqlib::midi::TrackEvent& e)
+                                   { return e.tick == tick && e.kind == kind && e.note == id; });
+    };
+    XSFLIB_CHECK(has(20, EventKind::kNoteOff, 1));
+    XSFLIB_CHECK(has(5, EventKind::kNoteOn, 1) && has(6, EventKind::kNoteOn, 2) && has(20, EventKind::kNoteOff, 2));
+    XSFLIB_CHECK(std::ranges::none_of(out.tracks[0],
+                                      [](const seqlib::midi::TrackEvent& e) { return e.tick > 20 || e.note == 3; }));
+}
+
 } // namespace
 
 int main()
@@ -811,6 +861,7 @@ int main()
     TestLoopOverANoteDroppedInTheNextPass();
     TestLoopWhereEveryPassDropsOtherNotes();
     TestKeptValueOverANoteWithoutAChannel();
+    TestChangesAfterTheLastSound();
 
     return xsflib::testing::Summary("DS conversion: loops and parts");
 }

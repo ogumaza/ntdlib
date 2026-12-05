@@ -91,12 +91,6 @@ bool PlaysNotes(const Performance& perf)
     return std::ranges::any_of(perf.tracks, TrackPlays);
 }
 
-// Whether `perf` has a main loop that the MIDI writer marks: one that ends after it starts.
-bool MarksLoop(const Performance& perf)
-{
-    return perf.loop && perf.loop->end > perf.loop->start;
-}
-
 // The time in milliseconds at which the MIDI tempo of `perf` places fractional tick `tick`.
 double TempoMs(const Performance& perf, double tick)
 {

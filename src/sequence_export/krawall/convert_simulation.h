@@ -21,16 +21,6 @@ namespace ntdlib::sequence_export::krawall
 namespace
 {
 
-// The most rows that a beat, or an eighth note in 12/8, can have.
-constexpr uint32_t kMaxBeatRows = 64;
-
-// The cents by which a note's pitch can miss its key before its bend makes up the difference: more than the table of
-// periods misses equal temperament by in the octaves that modules use.
-constexpr double kTuningCents = 3;
-
-// The longest conversion, in seconds.
-constexpr uint64_t kMaxSeconds = 60 * 60;
-
 // Returns a channel's mixer channel after a tick, and the channel's last entry.
 Voice VoiceOf(const Player& player, const Channel& ch)
 {
@@ -90,7 +80,7 @@ Simulation Simulate(const MakePlayer& make_player, const PlayerInfo& info, const
     const ntdlib::krawall::WalkOptions walk_options = {
         .loops = loops,
         .second_pass = start_pass == LoopStart::kSecondPass,
-        .most_samples = uint64_t(double(kMaxSeconds) * info.mix_rate),
+        .most_samples = uint64_t(double(kModuleMaxSeconds) * info.mix_rate),
     };
     const ntdlib::krawall::PieceWalk walk = ntdlib::krawall::WalkPiece(player, walk_options, record);
     if (sim.ticks.empty())
@@ -113,90 +103,55 @@ Simulation Simulate(const MakePlayer& make_player, const PlayerInfo& info, const
 }
 
 // Returns the notes of channel `c`, adding their instruments to `instruments`.
-std::vector<Note> MakeNotes(MappedBytes image, const PlayerInfo& info, const Simulation& sim, int c,
+std::vector<Note> MakeNotes(xsflib::MappedBytes image, const PlayerInfo& info, const Simulation& sim, int c,
                             InstrumentSet& instruments)
 {
-    std::vector<Note> notes;
-    bool open = false;
-    double start_rate = 0, tuning = 0;
-    for (size_t i = 0; i <= sim.plan.end; i++)
+    // A note starts where the mixer channel plays another sample or its sample moves.
+    const auto voice_at = [&](size_t i) -> const Voice&
     {
-        const Voice& v = sim.ticks[i].voices[size_t(c)];
-        const Voice* last = i > 0 ? &sim.ticks[i - 1].voices[size_t(c)] : nullptr;
-        const bool started =
-            v.playing && (!last || !last->playing || v.handle != last->handle || v.moves != last->moves);
-        if (open && (!v.playing || started || i == sim.plan.end))
-        {
-            notes.back().off = i;
-            open = false;
-        }
+        return sim.ticks[i].voices[size_t(c)];
+    };
+    const auto started = [](const Voice& v, const Voice& last)
+    {
+        return v.handle != last.handle || v.moves != last.moves;
+    };
+    const auto start_note = [&](const Voice& v, Note& n)
+    {
+        n.entry = v.entry;
+        n.interpolated = v.interpolated;
+        n.program = instruments.Program(v.sample, v.sample_index, v.offset);
+        return double(SampleRate(image, info, v.sample));
+    };
 
-        if (i == sim.plan.end)
-        {
-            break;
-        }
-
-        // A note's key is the one nearest its pitch, and a pitch that misses it by more than the table of periods does
-        // starts with a bend. A sample that starts at no pitch starts its note when it has one.
-        if (v.playing && !open && v.rate > 0)
-        {
-            Note n;
-            n.on = i;
-            n.entry = v.entry;
-            n.interpolated = v.interpolated;
-            n.program = instruments.Program(v.sample, v.sample_index, v.offset);
-            const double semitones = 12 * std::log2(v.rate / SampleRate(image, info, v.sample));
-            n.key = std::clamp(int(std::lround(kRootKey + semitones)), 0, 127);
-            tuning = semitones - (n.key - kRootKey);
-            if (std::fabs(tuning) * 100 < kTuningCents)
-            {
-                tuning = 0;
-            }
-
-            start_rate = v.rate;
-            notes.push_back(n);
-            open = true;
-        }
-
-        // Each tick of the note: its pitch, as a bend from its key, and its levels.
-        if (open)
-        {
-            Sound s;
-            s.tick = i;
-            s.bend = notes.back().sounds.empty() ? tuning : notes.back().sounds.back().bend;
-            if (v.rate > 0)
-            {
-                s.bend = tuning + 12 * std::log2(v.rate / start_rate);
-            }
-
-            s.left = v.left;
-            s.right = v.right;
-            notes.back().sounds.push_back(s);
-        }
-    }
-
-    return notes;
+    return ntdlib::sequence_export::steps::MakeModuleNotes<Note>(sim.plan.end + 1, kRootKey, voice_at, started,
+                                                                 start_note);
 }
 
 // Returns true if the notes of the module's second pass through its loop start as those of its first do: on the same
 // channels and ticks from the pass's start, with the same sample, start point, key, bend and levels, and ticks of the
 // same length. The module's channels keep their pan and volume when it comes back to its loop. The first pass can
 // therefore play unlike the later ones. `sim` has to contain two passes of the loop.
-bool FirstPassRepeats(MappedBytes image, const PlayerInfo& info, const Simulation& sim)
+bool FirstPassRepeats(xsflib::MappedBytes image, const PlayerInfo& info, const Simulation& sim)
 {
     const Plan& plan = sim.plan;
-    PassComparison passes(plan.loop_start, plan.loop_end - plan.loop_start);
     InstrumentSet instruments;
+    std::vector<std::vector<Note>> notes;
     for (int c = 0; c < sim.channels; c++)
     {
-        for (const Note& n : MakeNotes(image, info, sim, c, instruments))
-        {
-            const Sound& s = n.sounds.front();
-            passes.Add(n.on, c, n.key, {double(n.program), s.bend, s.left, s.right, double(sim.ticks[n.on].length)});
-        }
+        notes.push_back(MakeNotes(image, info, sim, c, instruments));
     }
 
-    return passes.Alike();
+    const auto time_of = [](size_t tick)
+    {
+        return uint64_t(tick);
+    };
+    const auto length_of = [&](size_t tick)
+    {
+        return sim.ticks[tick].length;
+    };
+
+    return ntdlib::sequence_export::steps::PassesAlike(plan.loop_start, plan.loop_end - plan.loop_start, notes, time_of,
+                                                       length_of);
 }
 
 // Returns the key with the largest count, the first of those that tie.

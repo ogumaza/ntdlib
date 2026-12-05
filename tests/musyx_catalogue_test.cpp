@@ -98,12 +98,37 @@ void TestSongPaths()
           "a table past the DOL's data fails: " + past_the_data);
 }
 
+// A sound's aux A takes the settings that the game gives the sound, else its module's other reverb where the sound
+// picks it, else its module's reverb. A sound of a module that the catalogue doesn't have takes none.
+void TestAuxReverb()
+{
+    const musyx::ReverbSettings usual{.time = 3.6f, .standard = true};
+    const musyx::ReverbSettings other{.time = 2.5f, .standard = true};
+    const musyx::ReverbSettings own{.time = 1.0f};
+    musyx::Catalogue catalogue;
+    catalogue.modules = {{.reverb = usual, .other_reverb = other}, {}};
+
+    musyx::Sound sound;
+    Check(musyx::AuxReverb(catalogue, sound) == usual, "the module's reverb");
+    sound.other_reverb = true;
+    Check(musyx::AuxReverb(catalogue, sound) == other, "the module's other reverb, where the sound picks it");
+    sound.reverb = own;
+    Check(musyx::AuxReverb(catalogue, sound) == own, "the sound's settings come first");
+
+    musyx::Sound unread;
+    unread.module = 1;
+    Check(!musyx::AuxReverb(catalogue, unread).has_value(), "a module without a reverb gives none");
+    unread.module = 2;
+    Check(!musyx::AuxReverb(catalogue, unread).has_value(), "a module past the catalogue's gives none");
+}
+
 } // namespace
 
 int main()
 {
     TestSoundTable();
     TestSongPaths();
+    TestAuxReverb();
 
     return xsflib::testing::Summary("musyx_catalogue");
 }

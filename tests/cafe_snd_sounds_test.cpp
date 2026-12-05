@@ -24,6 +24,7 @@
 #include "ntdlib/cafe/snd/ax_voice.h"
 #include "ntdlib/cafe/snd/effect_setup.h"
 #include "ntdlib/cafe/snd/engine.h"
+#include "ntdlib/cafe/snd/known_archives.h"
 #include "ntdlib/cafe/snd/sound_players.h"
 #include "ntdlib/nwsnd/channel.h"
 #include "ntdlib/nwsnd/sound_players.h"
@@ -483,9 +484,6 @@ void TestStreamTrackVolumes()
 // every sound of an unknown archive, and a name in other letters.
 void TestStartingStreamTracks()
 {
-    constexpr std::string_view kNintendoLand = "1379ab0c17a80e0c38e0c9e90aaf92e971f2c1a4";
-    constexpr std::string_view kGameAndWario = "4d2c7f19370a0eea57de309b950c6af937e6e01f";
-    constexpr std::string_view kAmiiboFestival = "5784acb45299369f8388246f0ba4311610c709bc";
     constexpr uint16_t kAll = ntdlib::nwsnd::kAllStreamTracks;
     const std::initializer_list<std::string_view> nintendo_land = {"BGM_TTL_MAIN_DAYTIME",
                                                                    "BGM_TTL_MAIN_EVENING",
@@ -518,26 +516,27 @@ void TestStartingStreamTracks()
 
     for (const std::string_view sound : nintendo_land)
     {
-        Check(snd::StartingStreamTracks(kNintendoLand, sound) == 0x1, std::string(sound) + " plays track 0");
+        Check(snd::StartingStreamTracks(snd::kNintendoLandSha1, sound) == 0x1, std::string(sound) + " plays track 0");
     }
     for (const std::string_view sound : twister_race)
     {
-        Check(snd::StartingStreamTracks(kNintendoLand, sound) == kAll, std::string(sound) + " plays every track");
+        Check(snd::StartingStreamTracks(snd::kNintendoLandSha1, sound) == kAll,
+              std::string(sound) + " plays every track");
     }
     for (const std::string_view sound : {"BGM_AR_01", "BGM_MM_01", "BGM_SK_ENDLESS1", "BGM_BO_CHALLENGE"})
     {
-        Check(snd::StartingStreamTracks(kGameAndWario, sound) == 0x1, std::string(sound) + " plays track 0");
+        Check(snd::StartingStreamTracks(snd::kGameAndWarioSha1, sound) == 0x1, std::string(sound) + " plays track 0");
     }
     for (const std::string_view sound : {"SM_BGM_BD_TH_01_SUNNY", "SM_BGM_BD_TH_02_SUNNY"})
     {
-        Check(snd::StartingStreamTracks(kAmiiboFestival, sound) == 0x1, std::string(sound) + " plays track 0");
+        Check(snd::StartingStreamTracks(snd::kAmiiboFestivalSha1, sound) == 0x1, std::string(sound) + " plays track 0");
     }
 
-    XSFLIB_CHECK(snd::StartingStreamTracks(kNintendoLand, "BGM_PKM_DEMO_KAERU") == kAll);
-    XSFLIB_CHECK(snd::StartingStreamTracks(kGameAndWario, "BGM_SH_MU_AR") == kAll);
-    XSFLIB_CHECK(snd::StartingStreamTracks(kAmiiboFestival, "SM_BGM_LOUNGE") == kAll);
-    XSFLIB_CHECK(snd::StartingStreamTracks(kGameAndWario, "BGM_TTL_MAIN_DAYTIME") == kAll);
-    XSFLIB_CHECK(snd::StartingStreamTracks(kNintendoLand, "bgm_ttl_main_daytime") == kAll);
+    XSFLIB_CHECK(snd::StartingStreamTracks(snd::kNintendoLandSha1, "BGM_PKM_DEMO_KAERU") == kAll);
+    XSFLIB_CHECK(snd::StartingStreamTracks(snd::kGameAndWarioSha1, "BGM_SH_MU_AR") == kAll);
+    XSFLIB_CHECK(snd::StartingStreamTracks(snd::kAmiiboFestivalSha1, "SM_BGM_LOUNGE") == kAll);
+    XSFLIB_CHECK(snd::StartingStreamTracks(snd::kGameAndWarioSha1, "BGM_TTL_MAIN_DAYTIME") == kAll);
+    XSFLIB_CHECK(snd::StartingStreamTracks(snd::kNintendoLandSha1, "bgm_ttl_main_daytime") == kAll);
     XSFLIB_CHECK(snd::StartingStreamTracks("0000000000000000000000000000000000000000", "BGM_TTL_MAIN_DAYTIME") == kAll);
 }
 

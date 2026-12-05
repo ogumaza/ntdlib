@@ -29,6 +29,10 @@ namespace ntdlib::musyx::detail
 namespace
 {
 
+// The settings of the high-quality reverb on aux A: 1.5 s. Each module gives them in its section 1: the menu at 0x5580,
+// Dr. Mario at 0x248 and Panel de Pon at 0x8664.
+constexpr ReverbSettings kPuzzleReverb = {.coloration = 0.5f, .mix = 0.8f, .time = 1.5f, .damping = 0.5f};
+
 // The bytes of an object of `module` (RelModule::Object) at `offset` in section `section`.
 std::vector<uint8_t> ModuleObject(const RelModule& module, uint32_t section, uint32_t offset)
 {
@@ -214,7 +218,7 @@ void AddMenu(PuzzleSounds& sounds, const AnyCaseFiles& files)
 
     Catalogue& catalogue = sounds.catalogue;
     const std::size_t module_number = catalogue.modules.size();
-    catalogue.modules.push_back({.chorus = ChorusSettings{13, 2, 500}});
+    catalogue.modules.push_back({.reverb = kPuzzleReverb, .chorus = ChorusSettings{13, 2, 500}});
 
     const std::vector<uint8_t> file = ntdlib::DecodeYay0(files.Read("menu_relsamp.szp"));
     const MenuParts parts = MenuPartsOf(file);
@@ -435,7 +439,7 @@ void AddPuzzleGame(PuzzleSounds& sounds, const AnyCaseFiles& files, const Puzzle
 
     Catalogue& catalogue = sounds.catalogue;
     const std::size_t module_number = catalogue.modules.size();
-    catalogue.modules.push_back({.chorus = game.chorus});
+    catalogue.modules.push_back({.reverb = kPuzzleReverb, .chorus = game.chorus});
 
     const std::vector<uint8_t> file = ntdlib::DecodeYay0(files.Read(game.file));
     const RelModule module(file, game.file);
@@ -482,8 +486,9 @@ void AddPuzzleGame(PuzzleSounds& sounds, const AnyCaseFiles& files, const Puzzle
 // samples of groups 0 to 2 (0x4574 in section 1). The table of songs at 0x17928C in section 5 gives each song 44 bytes:
 // its group and its ID in big-endian words, then the path of its file in 32 bytes. A song's name gives the path's file
 // name. Group 1 holds the game's effects. The game pushes groups 0 and 1 at start-up, and group 2 before a song of that
-// group. The game's code (0x41E18 in section 1) gives aux A MusyX's standard reverb, and aux B no effect. At start-up,
-// the game also limits MusyX to 40 voices for music and 24 for effects (sndSetMaxVoices, 0x414E4 in section 1).
+// group. The game's code (0x41E18 in section 1) gives aux A MusyX's standard reverb of 1.6 s, and aux B no effect. At
+// start-up, the game also limits MusyX to 40 voices for music and 24 for effects (sndSetMaxVoices, 0x414E4 in section
+// 1).
 //
 // The game's start-up calls sndVolume(127, 0, 0xFD) and sndVolume(127, 0, 0xFE) (0x4504 in section 1). It then sets
 // MusyX's master volumes for music and for effects to the volumes of the two levels in the game's options
@@ -510,7 +515,13 @@ void AddYoshisCookie(PuzzleSounds& sounds, const AnyCaseFiles& files)
 
     Catalogue& catalogue = sounds.catalogue;
     const std::size_t module_number = catalogue.modules.size();
-    catalogue.modules.push_back({.standard_reverb = true, .voices = VoiceLimits{.music = 40, .effects = 24}});
+    catalogue.modules.push_back({.reverb = ReverbSettings{.coloration = 0.5f,
+                                                          .mix = 1.0f,
+                                                          .time = 1.6f,
+                                                          .damping = 1.0f,
+                                                          .pre_delay = 0.02f,
+                                                          .standard = true},
+                                 .voices = VoiceLimits{.music = 40, .effects = 24}});
 
     const std::vector<uint8_t> file = ntdlib::DecodeYay0(files.Read("ycookie.szp"));
     const RelModule module(file, "ycookie.szp");

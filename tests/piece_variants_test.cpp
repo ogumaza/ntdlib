@@ -14,6 +14,7 @@
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/flipper/z2_params.h"
+#include "ntdlib/jaudio/jungle_beat_states.h"
 #include "ntdlib/jaudio/z2_starts.h"
 #include "ntdlib/jaudio/z2_states.h"
 
@@ -110,6 +111,47 @@ void CheckVariantsAfterEach()
     Check(Labels(sounds) == "a +a_combo1 +a_combo2 b", "variants after each sound: " + Labels(sounds));
 }
 
+// A state's variant takes the piece's ID with the state's bits, and the states keep the table's order.
+void CheckLayerStateVariants()
+{
+    constexpr std::array<ntdlib::jaudio::JungleBeatState, 3> kStates = {{
+        {.piece = 5, .bits = ntdlib::jaudio::Combo(1), .suffix = "combo1"},
+        {.piece = 7, .bits = ntdlib::jaudio::kHelibird, .suffix = "helibird"},
+        {.piece = 5, .bits = ntdlib::jaudio::Combo(2), .suffix = "combo2"},
+    }};
+    std::vector<Sound> sounds = {{.id = 5, .label = "main01"}, {.id = 6, .label = "main02"}};
+
+    ntdlib::flipper::AddLayerStates(kStates, sounds, VariantOf);
+
+    Check(Labels(sounds) == "main01 +main01_combo1 +main01_combo2 main02", "layer states: " + Labels(sounds));
+    Check(sounds[1].id == (5 | ntdlib::jaudio::Combo(1)) && sounds[2].id == (5 | ntdlib::jaudio::Combo(2)),
+          "layer states: the piece's ID with the state's bits");
+}
+
+// A layer's variant takes the ID of the layer's index in the table (ChordLayerId).
+void CheckChordLayerVariants()
+{
+    constexpr std::array<ntdlib::jaudio::JungleBeatChordLayer, 3> kLayers = {{
+        {.piece = 6, .stage = 1, .record = 2, .suffix = "bees"},
+        {.piece = 5, .stage = 1, .record = 3, .suffix = "enemy_sleeping"},
+        {.piece = 6, .stage = 2, .record = 4, .suffix = "frogs"},
+    }};
+    std::vector<Sound> sounds = {{.id = 5, .label = "main01"}, {.id = 6, .label = "main02"}};
+
+    ntdlib::flipper::AddChordLayers(kLayers, sounds, VariantOf);
+
+    Check(Labels(sounds) == "main01 +main01_enemy_sleeping main02 +main02_bees +main02_frogs",
+          "chord layers: " + Labels(sounds));
+    Check(sounds[1].id == ntdlib::jaudio::ChordLayerId(5, 1) && sounds[3].id == ntdlib::jaudio::ChordLayerId(6, 0) &&
+              sounds[4].id == ntdlib::jaudio::ChordLayerId(6, 2),
+          "chord layers: the ID of each layer's index");
+
+    // An empty table changes nothing.
+    std::vector<Sound> none = {{.id = 5, .label = "main01"}};
+    ntdlib::flipper::AddChordLayers({}, none, VariantOf);
+    Check(Labels(none) == "main01", "chord layers: an empty table changes nothing");
+}
+
 } // namespace
 
 int main()
@@ -119,6 +161,8 @@ int main()
         CheckMutedStarts();
         CheckPieceStates();
         CheckVariantsAfterEach();
+        CheckLayerStateVariants();
+        CheckChordLayerVariants();
     };
 
     return xsflib::testing::RunTest("piece_variants", checks);

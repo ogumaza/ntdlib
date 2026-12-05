@@ -88,7 +88,7 @@ std::span<const uint8_t> Dol::At(uint32_t address) const
 {
     for (const Section& section : sections_)
     {
-        if (address >= section.address && address - section.address < section.data.size())
+        if (xsflib::Holds(section.data.size(), section.address, address, 1))
         {
             return section.data.subspan(address - section.address);
         }

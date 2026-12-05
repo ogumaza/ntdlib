@@ -59,13 +59,10 @@ void TestAdpcmLoopIsInSamples()
     // 42-sample wave.
     std::vector<uint8_t> rwav = Header("RWAV", 0x0102, 2);
     const std::size_t info = Block(rwav, "INFO", 0);
-    Grow(rwav, WaveInfoSize(1) + 0x30);
-    WaveInfo(rwav, info + 8, 1, 1, true, 32000, 0, 0);
-    rwav[info + 8] = 2;
+    Grow(rwav, 0x6C);
+    PutWaveInfo(rwav, info + 8, 0, 0, true);
     xsflib::StoreBe32(&rwav[info + 8 + 8], 18);
     xsflib::StoreBe32(&rwav[info + 8 + 0xC], 47);
-    // The ADPCM info, after the wave info.
-    xsflib::StoreBe32(&rwav[info + 8 + 0x1C + 4 + 4], static_cast<uint32_t>(WaveInfoSize(1)));
     EndBlock(rwav, info, 0);
     const std::size_t data = Block(rwav, "DATA", 1);
     Grow(rwav, 24);
@@ -82,7 +79,7 @@ void TestVersionOneBankDescribesItsWaves()
     std::vector<ArchiveFile> files(2);
     files[0].data = MakeSequence({0xff}, {});
     files[1].data = Rbnk({TestInstrument{{{.wave_index = 1}}}}, 0x0101, 2, 4);
-    AddSamples(files[1].wave_data, {1, 2, 3, 4, -5, -6, -7, -8});
+    PutPcm16Samples(files[1].wave_data, {1, 2, 3, 4, -5, -6, -7, -8});
     const SoundArchive archive = SoundArchive::Load(Rsar(files, {.version = 0x0101, .sequences = {{}}, .banks = {1}}));
     BankSet banks(archive, archive.Sounds()[0]);
 
@@ -148,7 +145,7 @@ void TestDamagedNameTableLeavesSoundsNumbered()
     // Point the one name of an archive past its end. The archive still loads, and its sound goes by number.
     const std::vector<ArchiveFile> files = {
         {MakeSequence({0x3c, 0x64, 0x18, 0xff}, {})},
-        {Rbnk({TestInstrument{}}), Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 1, true)})}};
+        {Rbnk({TestInstrument{}}), Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true)})}};
     std::vector<uint8_t> bytes = Rsar(files, {.sequences = {{.file_id = 0}}, .banks = {1}, .names = {"SEQ_A"}});
     const std::size_t symb_base = xsflib::LoadBe32(&bytes[0x10]) + 8;
     const std::size_t name_offset = symb_base + xsflib::LoadBe32(&bytes[symb_base]) + 4;
@@ -264,7 +261,7 @@ void TestBrokenBankReferencesAreReported()
     files[0].data = MakeSequence({0xff}, {});
     files[1].data = Rbnk({TestInstrument{}});
     files[2].data = Rbnk({TestInstrument{{{.wave_index = 3}}}});
-    files[2].wave_data = Rwar({Rwav(4, {1, 2, 3, 4})});
+    files[2].wave_data = Rwar({MakePcm16Rwav(4, {1, 2, 3, 4})});
     const SoundArchive archive = SoundArchive::Load(
         Rsar(files, {.sequences = {{0, 0, 5}, {0, 0, 0}, {0, 0, 1}}, .banks = {1, 2}, .groups = {{0, 2}}}));
     BankSet none(archive, archive.Sounds()[0]);
@@ -378,6 +375,101 @@ void TestSoundsSendsAddToTheTracks()
                  Controls(sent, EventKind::kExpression) == Controls(plain, EventKind::kExpression));
 }
 
+// The reverb times of a performance (PerformOptions::cc91_effects), as pairs of tick and seconds.
+std::vector<std::pair<uint32_t, double>> ReverbTimes(const Performance& p)
+{
+    std::vector<std::pair<uint32_t, double>> times;
+    for (const seqlib::midi::Performance::ReverbTime& time : p.reverb_times)
+    {
+        times.emplace_back(time.tick, time.seconds);
+    }
+
+    return times;
+}
+
+// An effect on bus A with presets of 1.5 s and 3 s, which the sequence's local variables pick.
+Cc91Effect PresetReverb()
+{
+    return {.name = "the reverb on bus A", .presets = {1.5, 3.0}, .preset_rule = PresetRule::kLocalVariables};
+}
+
+void TestCc91EffectGivesTheReverbTime()
+{
+    // A reverb of 2 s on bus A. CC91 takes the track's send A of 100 as without the effect, and the file gets the
+    // reverb's time. An effect whose time isn't known keeps the sends, gives no time, and is an approximation.
+    const std::vector<uint8_t> kCommands = {0xd9, 0x64, 0x3c, 0x7f, 0x18, 0xff};
+    PerformOptions known;
+    known.cc91_effects[0] = Cc91Effect{.name = "the reverb on bus A", .times = {{.tick = 0, .seconds = 2.0}}};
+    PerformOptions unknown;
+    unknown.cc91_effects[0] = Cc91Effect{.name = "the effect on bus A"};
+
+    const Performance plain = PerformCommandsWith(kCommands, {});
+    const Performance timed = PerformCommandsWith(kCommands, known);
+    const Performance untimed = PerformCommandsWith(kCommands, unknown);
+
+    const std::vector<std::pair<uint32_t, int>> kSend = {{0, 100}};
+    const std::vector<std::pair<uint32_t, double>> kTimes = {{0, 2.0}};
+    XSFLIB_CHECK(Controls(plain, EventKind::kReverb) == kSend && plain.reverb_times.empty());
+    XSFLIB_CHECK(Controls(timed, EventKind::kReverb) == kSend && ReverbTimes(timed) == kTimes);
+    XSFLIB_CHECK(Controls(untimed, EventKind::kReverb) == kSend && untimed.reverb_times.empty() &&
+                 untimed.approximations.contains("reverb time of the effect on bus A (unknown: the synth's default)"));
+}
+
+void TestSequencePicksAPresetsTime()
+{
+    // The sequence sets local variable 0 to 2 at tick 0, and to 1 after 72 ticks (the note waits 24 and the rest 48):
+    // the preset of 3 s, then that of 1.5 s. A value of -1 in variable 1 picks nothing.
+    const std::vector<uint8_t> kCommands = {0xf0, 0x80, 0x00, 0x00, 0x02, 0xf0, 0x80, 0x01, 0xff,
+                                            0xff, 0xd9, 0x64, 0x3c, 0x7f, 0x18, 0x80, 0x30, 0xf0,
+                                            0x80, 0x00, 0x00, 0x01, 0x3c, 0x7f, 0x18, 0xff};
+    PerformOptions options;
+    options.cc91_effects[0] = PresetReverb();
+
+    const Performance p = PerformCommandsWith(kCommands, options);
+
+    const std::vector<std::pair<uint32_t, double>> kTimes = {{0, 3.0}, {72, 1.5}};
+    const std::vector<std::pair<uint32_t, int>> kSend = {{0, 100}};
+    XSFLIB_CHECK(ReverbTimes(p) == kTimes && Controls(p, EventKind::kReverb) == kSend);
+}
+
+void TestSequenceTakesTheEffectOff()
+{
+    // A value of 0 takes the effect off its bus: CC91 drops to 0 from that tick, and the sequence's sends to the bus
+    // no longer count. A bus that starts without the effect (Cc91Effect::start_preset 0) sends nothing from tick 0,
+    // and a preset picked later brings the sends back with its time.
+    const std::vector<uint8_t> kOff = {0xd9, 0x64, 0x3c, 0x7f, 0x18, 0x80, 0x30, 0xf0,
+                                       0x80, 0x00, 0x00, 0x00, 0x3c, 0x7f, 0x18, 0xff};
+    const std::vector<uint8_t> kOn = {0xd9, 0x64, 0x3c, 0x7f, 0x18, 0x80, 0x30, 0xf0,
+                                      0x80, 0x00, 0x00, 0x01, 0x3c, 0x7f, 0x18, 0xff};
+    PerformOptions follows;
+    follows.cc91_effects[0] = PresetReverb();
+    PerformOptions starts_off = follows;
+    starts_off.cc91_effects[0]->start_preset = 0;
+
+    const Performance off = PerformCommandsWith(kOff, follows);
+    const Performance on = PerformCommandsWith(kOn, starts_off);
+
+    const std::vector<std::pair<uint32_t, int>> kOffSends = {{0, 100}, {72, 0}};
+    const std::vector<std::pair<uint32_t, int>> kOnSends = {{0, 0}, {72, 100}};
+    const std::vector<std::pair<uint32_t, double>> kOnTimes = {{72, 1.5}};
+    XSFLIB_CHECK(Controls(off, EventKind::kReverb) == kOffSends && off.reverb_times.empty());
+    XSFLIB_CHECK(Controls(on, EventKind::kReverb) == kOnSends && ReverbTimes(on) == kOnTimes);
+}
+
+void TestStartPresetGivesItsTimeAtTheStart()
+{
+    // A bus that starts with preset 1 gives its time at tick 0, before the sequence picks anything.
+    const std::vector<uint8_t> kCommands = {0xd9, 0x64, 0x3c, 0x7f, 0x18, 0xff};
+    PerformOptions options;
+    options.cc91_effects[0] = PresetReverb();
+    options.cc91_effects[0]->start_preset = 1;
+
+    const Performance p = PerformCommandsWith(kCommands, options);
+
+    const std::vector<std::pair<uint32_t, double>> kTimes = {{0, 1.5}};
+    XSFLIB_CHECK(ReverbTimes(p) == kTimes);
+}
+
 void TestTrackAboveFullLevelLiftsTheZones()
 {
     // Volume2 255 takes the track's volumes to (255 / 127)^2 = 4.03 times full level. MIDI's CC7 and CC11 stop at full
@@ -433,8 +525,9 @@ void TestTrackAboveFullLevelLiftsTheZones()
 // 44.1 kHz. Nothing is approximated.
 void TestTheWavesRateAlonePicksTheLowPass()
 {
-    const SoundArchive archive = SequenceArchive({{0xc4, 0x40, 0x3c, 0x7f, 0x30, 0xff}},
-                                                 {.wave = Rwav(64, std::vector<int16_t>(64, 1000), 1, true, 44100)});
+    const SoundArchive archive =
+        SequenceArchive({{0xc4, 0x40, 0x3c, 0x7f, 0x30, 0xff}},
+                        {.wave = MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true, 44100)});
 
     const Conversion c = ConvertSequence(archive, 0);
 
@@ -508,7 +601,7 @@ void TestOneShotWaveEndsAsTheDspPlaysIt()
     for (const uint32_t length : {3072u, 3073u})
     {
         const std::vector<int16_t> samples(length, 1000);
-        const Performance p = PerformCommands(kCommands, {.wave = Rwav(length, samples, 1, false, 4 * 32000)});
+        const Performance p = PerformCommands(kCommands, {.wave = MakePcm16Rwav(length, samples, 1, false, 4 * 32000)});
         for (const auto& [tick, kind] : NoteEvents(p))
         {
             if (kind == EventKind::kNoteOff)
@@ -551,6 +644,10 @@ const Test kTests[] = {
     TestFullLevelStopsTheTrackVolumes,
     TestTrackThatTheGameSilencesKeepsItsNotes,
     TestSoundsSendsAddToTheTracks,
+    TestCc91EffectGivesTheReverbTime,
+    TestSequencePicksAPresetsTime,
+    TestSequenceTakesTheEffectOff,
+    TestStartPresetGivesItsTimeAtTheStart,
     TestTrackAboveFullLevelLiftsTheZones,
     TestTheWavesRateAlonePicksTheLowPass,
     TestHeldNoteBelowHearingEndsTheSequence,

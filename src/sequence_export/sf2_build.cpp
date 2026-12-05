@@ -453,12 +453,11 @@ double RegionVolumeCut(int loudest)
 
 std::string RegionVolumeCutText(double quieter)
 {
-    char what[160];
-    std::snprintf(what, sizeof(what),
-                  "region volume exceeds 127 (SoundFont attenuated by %.1f dB; SFZ keeps the original volume)",
+    char what[120];
+    std::snprintf(what, sizeof(what), " (SoundFont attenuated by %.1f dB; SFZ keeps the original volume)",
                   quieter / 10.0);
 
-    return what;
+    return std::string(kLoudRegionWarning) + what;
 }
 
 double SoundFontCut(Performance& perf, const RegionVolumeFunction& volume_of)

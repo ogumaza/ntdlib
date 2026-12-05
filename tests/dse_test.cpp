@@ -113,6 +113,11 @@ void TestEvents()
     XSFLIB_CHECK(dse::ArgumentBytes(0xF8, 0x00) == 2);
     XSFLIB_CHECK(dse::ArgumentBytes(0x96, 0x00) == -1); // invalid
     XSFLIB_CHECK(dse::ArgumentBytes(0xFF, 0x00) == -1);
+
+    // The bank selects: the whole id, its high byte and its low byte.
+    XSFLIB_CHECK(dse::SelectsBank(0xA8) && dse::SelectsBank(0xA9) && dse::SelectsBank(0xAA));
+    XSFLIB_CHECK(!dse::SelectsBank(0xA7) && !dse::SelectsBank(0xAB) && !dse::SelectsBank(0xAC));
+    XSFLIB_CHECK(!dse::SelectsBank(0x1A8)); // a value past a byte
 }
 
 void TestSongRefusals()

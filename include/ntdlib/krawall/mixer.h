@@ -14,9 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -138,7 +139,7 @@ public:
 protected:
     // Keeps `image`, the bytes that the player reads, and a reference to `info`. Both have to outlive the player. The
     // build has `mix_channels` mixer channels, up to kMixChannels. The derived class calls Start() after it.
-    MixerPlayer(MappedBytes image, const PlayerInfo& info, int mix_channels);
+    MixerPlayer(xsflib::MappedBytes image, const PlayerInfo& info, int mix_channels);
 
     // A console's player is copied whole.
     MixerPlayer(const MixerPlayer&) = default;

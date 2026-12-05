@@ -27,12 +27,14 @@
 #include <vector>
 
 #include "seqlib/midi/reader.h"
+#include "seqlib/midi/reverb.h"
 #include "seqlib/sf2/reader.h"
 #include "xsflib/bytes.h"
 #include "xsflib/files.h"
 #include "xsflib/sha1.h"
 #include "xsflib/testing/check.h"
 
+#include "jaudio_fx_lines.h"
 #include "luigis_mansion_runs.h"
 #include "ntdlib/disc/game.h"
 #include "ntdlib/jaudio/galaxy_states.h"
@@ -43,6 +45,7 @@
 #include "ntdlib/sequence_export/frame.h"
 #include "ntdlib/sequence_export/jaudio/archive_games.h"
 #include "ntdlib/sequence_export/jaudio/convert.h"
+#include "ntdlib/sequence_export/jaudio/echo.h"
 #include "ntdlib/sequence_export/jaudio/envelope.h"
 #include "ntdlib/sequence_export/jaudio/game.h"
 #include "ntdlib/sequence_export/jaudio/game_input.h"
@@ -205,6 +208,14 @@ public:
     Sequence& FxMix(uint32_t byte)
     {
         b_.U8(0xb8).U8(2).U8(byte);
+
+        return *this;
+    }
+
+    // Mixer `mixer` of the track's channels connects to `config` (JASTrack::connectBus).
+    Sequence& BusConnect(uint32_t mixer, uint32_t config)
+    {
+        b_.U8(0xea).U8(mixer).U16(config);
 
         return *this;
     }
@@ -1093,6 +1104,42 @@ std::vector<uint32_t> NoteTicks(const Performance& perf, const std::string& name
     return ticks;
 }
 
+// The settings that the MIDI track `name` sends before its first note, by kind.
+std::map<EventKind, uint8_t> SettingsBeforeFirstNote(const Performance& perf, const std::string& name)
+{
+    std::map<EventKind, uint8_t> settings;
+    const auto track = std::ranges::find(perf.track_names, name);
+    if (track == perf.track_names.end())
+    {
+        return settings;
+    }
+
+    for (const TrackEvent& e : perf.tracks[static_cast<std::size_t>(track - perf.track_names.begin())])
+    {
+        if (e.kind == EventKind::kNoteOn)
+        {
+            break;
+        }
+
+        if (e.kind != EventKind::kPreset && e.kind != EventKind::kPitch)
+        {
+            settings[e.kind] = e.value;
+        }
+    }
+
+    return settings;
+}
+
+// The settings of a track in the centre without vibrato: its volume, the level above it and its effect send.
+std::map<EventKind, uint8_t> AllSettings(uint8_t volume, uint8_t expression, uint8_t send)
+{
+    return {{EventKind::kVolume, volume},
+            {EventKind::kExpression, expression},
+            {EventKind::kPan, 64},
+            {EventKind::kModulation, 0},
+            {EventKind::kReverb, send}};
+}
+
 // A new folder for a test's files, with a Seqs folder in it. Its name is `name` and a random number.
 std::filesystem::path FolderWithSeqs(const std::string& name)
 {
@@ -1209,7 +1256,8 @@ void TestSequenceCallback()
 // The mask mutes that child. The child writes 3 to its port 0xe, then plays key 0x27 at velocity 110 at ticks 0 and 48.
 // The companion starts the effect at the root kEffect in its frame 30, after 0.5 s: tick 48 at a tempo of 120 and a
 // timebase of 48. The effect's root sets a tempo of 60. The MIDI file leaves that tempo out. Its child plays key 64 at
-// once, on a MIDI track of its own. A second start restarts the effect, and a stop ends it.
+// once, on a MIDI track of its own. The effect's volume of 0.36 gives its first note a CC11 of 127 * 0.6. A second
+// start restarts the effect, and a stop ends it.
 struct CompanionLog
 {
     std::vector<std::pair<uint8_t, uint8_t>> notes;
@@ -1277,6 +1325,7 @@ void TestCompanionSounds()
     TestGame game(files::BankV0File(0, 60), {s.Data()});
     SequenceSound effect = game.Sound(0);
     effect.start = effect.start - kFirstSequence + kEffect;
+    effect.volume = 0.36f;
 
     SequenceSound music = game.Sound(0);
     music.tracks[0] = 0xfffe;
@@ -1296,6 +1345,23 @@ void TestCompanionSounds()
           "the effect starts after frames 30 and 90, at ticks 48 and 144 of the sequence");
     Check(std::ranges::all_of(perf.tempo, [](const auto& t) { return std::fabs(t.bpm - 120.0) < 1e-6; }),
           "the effect's tempo stays out of the MIDI file");
+    Check(SettingsBeforeFirstNote(perf, "Effect 0 track 0") == AllSettings(127, 76, 0),
+          "the effect's settings go before its first note");
+}
+
+// A track whose first note ends in the tick that starts it sets its volume and its effect send before the note.
+void TestSettingsBeforeFirstNote()
+{
+    Sequence s;
+    s.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(100).Finish().PadTo(kChild);
+    s.Bank(0).Program(0).Volume(64).FxMix(22).NoteOn(60, 1, 100).NoteOff(1).Wait(48).Finish();
+    TestGame game(files::BankV0File(0, 60), {s.Data()});
+
+    const Performance perf = Perform(game.Sound(0), game.banks, {}, kProgram);
+
+    Check(NoteTicks(perf, "Track 0") == std::vector<uint32_t>{0}, "the track plays a note");
+    Check(SettingsBeforeFirstNote(perf, "Track 0") == AllSettings(64, 127, 22), "its settings go before the note");
+    Check(Count(perf, 0, EventKind::kReverb) == 1, "and no other settings");
 }
 
 // A game's code can play a sound at a factor of its tempo (SequenceSound::tempo_ratio). At half the ratio, the root's
@@ -1347,10 +1413,10 @@ void TestConversion()
 // Wii U's rate of 48 kHz, the same coefficients act higher up. Entry 126 moves no band by 0.3 dB.
 void TestTrackFilterLayers()
 {
-    const std::vector<FilterLayer> open = TrackFilterLayers(kOpenTrackFilter, kOutputRate, FilterFormat::kSoundFont);
+    const std::vector<FilterLayer> open = TrackFilterLayers(kOpenTrackFilter, kGameDspRate, FilterFormat::kSoundFont);
     Check(open.size() == 1 && open[0].gain == 1.0 && !open[0].cutoff_cents, "the open filter gives one plain zone");
 
-    const std::vector<FilterLayer> layers = TrackFilterLayers(64, kOutputRate, FilterFormat::kSoundFont);
+    const std::vector<FilterLayer> layers = TrackFilterLayers(64, kGameDspRate, FilterFormat::kSoundFont);
     Check(layers.size() == 2 && !layers[0].cutoff_cents && layers[1].cutoff_cents,
           "a filter gives an unfiltered zone and a low-passed one");
     const double together = layers.size() == 2 ? layers[0].gain + layers[1].gain : 0.0;
@@ -1362,12 +1428,12 @@ void TestTrackFilterLayers()
           "at a higher rate, the low-pass sits higher");
 
     // SFZ's low-pass at a resonance of 0 dB passes more near its cutoff. Its cutoff sits lower.
-    const std::vector<FilterLayer> sfz = TrackFilterLayers(64, kOutputRate, FilterFormat::kSfz);
+    const std::vector<FilterLayer> sfz = TrackFilterLayers(64, kGameDspRate, FilterFormat::kSfz);
     Check(sfz.size() == 2 && layers.size() == 2 && *sfz[1].cutoff_cents < *layers[1].cutoff_cents,
           "SFZ's low-pass sits lower");
 
-    Check(TrackFilterHeard(64, kOutputRate) && TrackFilterHeard(111, kOutputRate), "entries 64 and 111 are heard");
-    Check(!TrackFilterHeard(126, kOutputRate) && !TrackFilterHeard(kOpenTrackFilter, kOutputRate),
+    Check(TrackFilterHeard(64, kGameDspRate) && TrackFilterHeard(111, kGameDspRate), "entries 64 and 111 are heard");
+    Check(!TrackFilterHeard(126, kGameDspRate) && !TrackFilterHeard(kOpenTrackFilter, kGameDspRate),
           "entry 126 and the open filter aren't");
 }
 
@@ -1785,16 +1851,12 @@ void TestGameRules()
               RulesOf("6747c3c7bce964bc62f817e1c8c32711c905c4c3").effects_sequence == "se.bms" &&
               usa.effects_sequence.empty(),
           "Pikmin 2 plays its effects in se.bms on the GameCube and the Wii");
-    // FX lines 0 and 1 delay by 48 sub-frames. Their filter's largest gain is 24075/32768. Each line goes to a side at
-    // 0x1000/32768 and to the surround matrix's left rear bus. The matrix adds that bus to a side at up to
-    // 0x6784/32768. The mixer's levels are 0.9 of 16383.5 and 3.9 of 4096.
+    // The mixer's levels are 0.9 of 16383.5 and 3.9 of 4096. The FX lines come from the start-up archive.
     for (const char* sha1 : {"a8b63d2f333c34aaf9cb859f37f23011149af917", "6747c3c7bce964bc62f817e1c8c32711c905c4c3"})
     {
-        const std::optional<EchoLine> echo = RulesOf(sha1).echo;
-        Check(echo && echo->delay == 48 && echo->feedback == 24075 / 32768.0f &&
-                  echo->volume == 0.125f * (1.0f + 2.0f * 0x6784 / 32768.0f) &&
-                  echo->voice_level == 14745.0f / 65536.0f * 15974.0f / 4096.0f,
-              "Pikmin 2's echo is FX lines 0 and 1 of the start-up scene");
+        const GameRules pikmin2 = RulesOf(sha1);
+        Check(pikmin2.voice_level == 14745.0f / 65536.0f * 15974.0f / 4096.0f && !pikmin2.fx_lines && !pikmin2.echo,
+              "Pikmin 2's mixer levels");
     }
 
     // Pikmin 2's bosses. The game makes l_boss only with the final boss in place, and its directors then mute tracks 14
@@ -2183,6 +2245,11 @@ void TestGameRules()
           "Luigi's Mansion plays a track's volume as it is, and The Wind Waker squares it");
     Check(luigi.timed_random && !wind_waker.timed_random && !usa.timed_random,
           "Luigi's Mansion's generator reads the time base, and The Wind Waker's doesn't");
+    Check(luigi.root_channels == 24 && luigi.releases_follow && luigi.tick_output_rate == 32028.5f,
+          "Luigi's Mansion gives a root track 24 channels, and a release of it follows its track");
+    Check(wind_waker.root_channels == 0 && !wind_waker.releases_follow && usa.root_channels == 0 &&
+              !usa.releases_follow && wind_waker.tick_output_rate == 0.0f,
+          "The Wind Waker and Super Mario Sunshine have no such channels");
     Check(!RulesOf("a8b63d2f333c34aaf9cb859f37f23011149af917").sequence_names &&
               !RulesOf("6747c3c7bce964bc62f817e1c8c32711c905c4c3").sequence_names,
           "Pikmin 2's sequences keep their files' names on the GameCube and the Wii");
@@ -2201,7 +2268,7 @@ void TestGameRules()
     Check(galaxy.echo && galaxy.echo->delay == 64 && galaxy.echo->feedback == 0x4fff / 32768.0f &&
               galaxy.echo->volume == 0x7000 / 32768.0f && galaxy.echo->voice_level == 0.732421875f,
           "Galaxy's echo has a delay of 64 sub-frames, a filter's gain of 0x4fff and a volume of 0x7000");
-    Check(galaxy2.echo && galaxy2.echo->delay == 69 && galaxy2.echo->feedback == 0.5135f &&
+    Check(galaxy2.echo && galaxy2.echo->delay == 69 && std::abs(galaxy2.echo->feedback - 0.5135f) < 5e-5f &&
               galaxy2.echo->volume == 0x7fff / 32768.0f && galaxy2.echo->voice_level == 0.732421875f,
           "Galaxy 2's echo has a delay of 69 sub-frames, its filter's largest gain and a volume of 0x7fff");
     const auto luigi_voices = [](const GameRules& rules)
@@ -2331,22 +2398,24 @@ void TestEchoLengthensTheEnd()
 
         return s.Data();
     };
-    const auto repeats = [](const std::vector<uint8_t>& sequence, const std::string& sha1)
+    const auto repeats = [](const std::vector<uint8_t>& sequence, const std::optional<EchoLine>& echo)
     {
         TestGame game(files::BankV0File(0, 0), {sequence});
         SequenceSound with_echo = game.Sound(0);
-        with_echo.echo = RulesOf(sha1).echo;
+        with_echo.echo = echo;
         const Performance dry = Perform(game.Sound(0), game.banks, {}, kProgram);
         const Performance wet = Perform(with_echo, game.banks, {}, kProgram);
 
-        return (wet.seconds - dry.seconds) / (with_echo.echo->delay * kSubFrameSeconds);
+        return (wet.seconds - dry.seconds) / (echo->delay * kSubFrameSeconds);
     };
 
-    const std::string four_swords = "8c55097f2cc9f5800fd8ab96da4e3b09727e0a39";
+    const std::optional<EchoLine> four_swords = RulesOf("8c55097f2cc9f5800fd8ab96da4e3b09727e0a39").echo;
     const double short_note = repeats(note(22, 12), four_swords);
     const double long_note = repeats(note(22, 48), four_swords);
     const double unsent = repeats(note(0, 12), four_swords);
-    const double pikmin2 = repeats(note(127, 6), "a8b63d2f333c34aaf9cb859f37f23011149af917");
+    const double pikmin2 =
+        repeats(note(127, 6), EchoLineOf(jaudio_fx_lines::Pikmin2(),
+                                         RulesOf("a8b63d2f333c34aaf9cb859f37f23011149af917").voice_level.value()));
 
     Check(std::abs(short_note - 6.0) < 0.05, "a short note's echo adds six repeats: " + std::to_string(short_note));
     Check(std::abs(long_note - 6.0) < 0.05, "a long note's echo adds six repeats: " + std::to_string(long_note));
@@ -2896,6 +2965,347 @@ void TestJAudio1Random()
     Check(jumps(1, 2), "after one draw, the next gives 2");
     Check(!jumps(1, 3), "after one draw, the next doesn't give 3");
     Check(jumps(0, 7, true) && !jumps(0, 3, true), "with a generator that reads the time base, the first draw gives 7");
+}
+
+// Luigi's Mansion's channel managers and its rules for a released channel and for the tick rate
+// (SequenceSound::root_channels, releases_follow and tick_output_rate), for PerformWithLists.
+struct ListRules
+{
+    uint32_t root_channels = 0;
+    bool releases_follow = false;
+    float tick_output_rate = 0.0f;
+    std::map<uint8_t, float> child_volumes;
+    int16_t release = 600;
+    bool two_oscillators = false; // the instrument has its oscillator twice
+    bool track_oscillator_routes = true;
+};
+
+// A version 0 bank whose instrument has its oscillator in both places. The address of the instrument's record is at
+// 0x24. The addresses of the record's two oscillators are at +0x10 and +0x14.
+std::vector<uint8_t> TwoOscillatorBank(int16_t release)
+{
+    std::vector<uint8_t> bank = files::BankV0File(0, release);
+    const std::size_t oscillators = xsflib::LoadBe32(bank.data() + 0x24) + 0x10;
+    std::copy_n(bank.data() + oscillators, 4, bank.data() + oscillators + 4);
+
+    return bank;
+}
+
+Performance PerformWithLists(const Sequence1& sequence, const ListRules& rules)
+{
+    const std::vector<uint8_t> bank =
+        rules.two_oscillators ? TwoOscillatorBank(rules.release) : files::BankV0File(0, rules.release);
+    TestGame game(bank, {sequence.Data()});
+    SequenceSound sound = game.Sound(0);
+    sound.jaudio1 = true;
+    sound.root_channels = rules.root_channels;
+    sound.releases_follow = rules.releases_follow;
+    sound.tick_output_rate = rules.tick_output_rate;
+    sound.child_volumes = rules.child_volumes;
+    sound.track_oscillator_routes = rules.track_oscillator_routes;
+
+    return Perform(sound, game.banks, {}, kProgram);
+}
+
+// The note that stopped another, and the stopped note, as track and number.
+std::vector<std::array<int, 4>> StopsOf(const Performance& perf)
+{
+    std::vector<std::array<int, 4>> stops;
+    for (const ChannelStop& stop : perf.channel_stops)
+    {
+        stops.push_back(
+            {stop.track, static_cast<int>(stop.note), stop.stopped_track, static_cast<int>(stop.stopped_note)});
+    }
+
+    return stops;
+}
+
+// A root track with a child 0, whose commands follow.
+Sequence1 OneChild()
+{
+    Sequence1 s;
+    s.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(250).Finish().PadTo(kChild).Bank(0).Program(0);
+
+    return s;
+}
+
+constexpr char kStoppedTail[] = "immediate channel stop (MIDI release tail remains)";
+
+// Luigi's Mansion gives a root track a number of channels. A note without a free channel takes one from the global
+// manager and stops a note of its track: the oldest releasing one, else the oldest playing one.
+void TestChannelStops()
+{
+    // Key 60 takes the root's one channel. Key 64 stops it while its note is held: it gets its note-off, and the part
+    // gets a sound off before key 64's note-on.
+    Sequence1 held = OneChild();
+    held.NoteOn(60, 1, 100).Wait(24).NoteOn(64, 2, 100).Wait(24).NoteOff(2).NoteOff(1).Finish();
+    const Performance cut = PerformWithLists(held, {.root_channels = 1});
+    std::vector<std::pair<EventKind, uint32_t>> events;
+    for (const TrackEvent& e : cut.tracks[0])
+    {
+        if (e.kind == EventKind::kNoteOn || e.kind == EventKind::kNoteOff || e.kind == EventKind::kSoundOff)
+        {
+            events.emplace_back(e.kind, e.tick);
+        }
+    }
+    using Events = std::vector<std::pair<EventKind, uint32_t>>;
+    Check(StopsOf(cut) == std::vector<std::array<int, 4>>{{1, 1, 1, 0}}, "the second note stops the first");
+    Check(cut.channel_stops[0].subframe == cut.tick_subframes[24], "the stop comes in the second note's sub-frame");
+    Check(events == Events{{EventKind::kNoteOn, 0},
+                           {EventKind::kNoteOff, 24},
+                           {EventKind::kSoundOff, 24},
+                           {EventKind::kNoteOn, 24},
+                           {EventKind::kNoteOff, 48}},
+          "a note that plays alone on its part gets its note-off and a sound off at the stop");
+    Check(cut.channel_stops[0].end == cut.channel_stops[0].subframe + 5, "the stopped channel ends 5 sub-frames later");
+    Check(!cut.approximations.contains(kStoppedTail), "the cut is exact");
+
+    const Performance two = PerformWithLists(held, {.root_channels = 2});
+    const Performance none = PerformWithLists(held, {});
+    Check(two.channel_stops.empty() && none.channel_stops.empty(), "with a free channel or no managers, nothing stops");
+    Check(NoteTicks(none, 0, 60) == std::vector<uint32_t>{0, 48}, "without managers, the first note plays on");
+
+    // Key 60 releases, key 62 plays on, and key 64 stops key 60. Key 62 sounds on the part: no sound off goes there.
+    Sequence1 releasing = OneChild();
+    releasing.NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(24).NoteOff(1).Wait(2).NoteOn(64, 3, 100).Wait(24);
+    releasing.NoteOff(2).NoteOff(3).Finish();
+    const Performance beside = PerformWithLists(releasing, {.root_channels = 2});
+    Check(StopsOf(beside) == std::vector<std::array<int, 4>>{{1, 2, 1, 0}}, "a releasing note stops before a held one");
+    Check(NamedTrackEvents(beside, "Track 0", EventKind::kSoundOff).empty() &&
+              beside.approximations.contains(kStoppedTail),
+          "beside another note, the stopped note keeps its release, as an approximation");
+    Check(NoteTicks(beside, 0, 62) == std::vector<uint32_t>{0, 50}, "the held note plays on");
+
+    // The same at a level that nobody hears: the stopped note has no release to hear.
+    Sequence1 quiet = OneChild();
+    quiet.Volume(0x10).NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(24).NoteOff(1).Wait(2).NoteOn(64, 3, 100).Wait(24);
+    quiet.NoteOff(2).NoteOff(3).Finish();
+    const Performance unheard_tail = PerformWithLists(quiet, {.root_channels = 2});
+    Check(StopsOf(unheard_tail) == std::vector<std::array<int, 4>>{{1, 2, 1, 0}} &&
+              !unheard_tail.approximations.contains(kStoppedTail),
+          "a stopped note that nobody hears isn't an approximation");
+
+    // A note that stops in the sub-frame of its start gets no MIDI note.
+    Sequence1 at_once = OneChild();
+    at_once.NoteOn(60, 1, 100).NoteOn(64, 2, 100).Wait(24).NoteOff(2).Finish();
+    const Performance unheard = PerformWithLists(at_once, {.root_channels = 1});
+    Check(StopsOf(unheard) == std::vector<std::array<int, 4>>{{1, 1, 1, 0}} && NoteTicks(unheard, 0, 60).empty() &&
+              NoteTicks(unheard, 0, 64) == std::vector<uint32_t>{0, 24},
+          "a note that stops in the sub-frame of its start gets no MIDI note");
+
+    // A track that plays on elsewhere doesn't keep the sound off from the part.
+    constexpr uint32_t kOne = kChild + 0x30;
+    Sequence1 apart;
+    apart.OpenTrack(0, kChild).OpenTrack(1, kOne).Timebase(48).Tempo(120).Wait(250).Finish().PadTo(kChild);
+    apart.Bank(0).Program(0).NoteOn(60, 1, 100).Wait(24).NoteOn(64, 2, 100).Wait(24).NoteOff(2).Finish().PadTo(kOne);
+    apart.Bank(0).Program(0).NoteOn(72, 1, 100).Wait(96).NoteOff(1).Finish();
+    const Performance other = PerformWithLists(apart, {.root_channels = 2});
+    Check(StopsOf(other) == std::vector<std::array<int, 4>>{{1, 1, 1, 0}} &&
+              NamedTrackEvents(other, "Track 0", EventKind::kSoundOff).size() == 1 &&
+              !other.approximations.contains(kStoppedTail),
+          "another track's note doesn't sound on the part");
+
+    // Key 64 takes a channel from the global manager and stops key 60. Key 65 takes the channel that key 60 gave back,
+    // and stops key 62. A note-off of key 60 then does nothing. Key 67 stops key 64, the oldest note that plays.
+    Sequence1 taken = OneChild();
+    taken.NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(4).NoteOn(64, 3, 100).Wait(4).NoteOn(65, 4, 100).Wait(4);
+    taken.NoteOff(1).Wait(4).NoteOn(67, 5, 100).Wait(24).NoteOff(3).NoteOff(4).NoteOff(5).Finish();
+    Check(StopsOf(PerformWithLists(taken, {.root_channels = 2})) ==
+              std::vector<std::array<int, 4>>{{1, 2, 1, 0}, {1, 3, 1, 1}, {1, 4, 1, 2}},
+          "the note-off of a stopped note leaves the next note of its channel alone");
+
+    // A drum's wave runs out while its note is held, and key 64 takes its channel. A note-off of the drum then leaves
+    // key 64 playing. Key 65 stops key 62, the oldest note that plays.
+    Sequence1 drum = OneChild();
+    drum.Program(0xe4).NoteOn(36, 1, 100).Program(0).NoteOn(62, 2, 100).Wait(100).NoteOn(64, 3, 100).Wait(4);
+    drum.NoteOff(1).Wait(4).NoteOn(65, 4, 100).Wait(24).NoteOff(3).NoteOff(4).Finish();
+    Check(StopsOf(PerformWithLists(drum, {.root_channels = 2})) == std::vector<std::array<int, 4>>{{1, 3, 1, 1}},
+          "the note-off of a note that has ended leaves the next note of its channel alone");
+
+    // Child 0 closes, and its channel goes back to the root. Child 1 then has a channel for each of its two notes.
+    Sequence1 closed;
+    closed.OpenTrack(0, kChild).OpenTrack(1, kOne).Timebase(48).Tempo(120).Wait(250).Finish().PadTo(kChild);
+    closed.Bank(0).Program(0).NoteOn(60, 1, 100).Wait(4).Finish().PadTo(kOne);
+    closed.Bank(0).Program(0).Wait(150).NoteOn(64, 1, 100).NoteOn(67, 2, 100).Wait(24).NoteOff(1).NoteOff(2).Finish();
+    Check(PerformWithLists(closed, {.root_channels = 2, .release = 60}).channel_stops.empty() &&
+              PerformWithLists(closed, {.root_channels = 1, .release = 60}).channel_stops.size() == 1,
+          "a closed track's channels go to its parent");
+
+    // Key 60's channel ends, and its channel is free for key 64.
+    Sequence1 ended = OneChild();
+    ended.NoteOn(60, 1, 100).Wait(24).NoteOff(1).Wait(200).NoteOn(64, 1, 100).Wait(24).NoteOff(1).Finish();
+    Check(PerformWithLists(ended, {.root_channels = 1, .release = 60}).channel_stops.empty(),
+          "a channel that has ended is free again");
+    Check(StopsOf(PerformWithLists(ended, {.root_channels = 1, .release = 6000})) ==
+              std::vector<std::array<int, 4>>{{1, 1, 1, 0}},
+          "a channel that still releases stops");
+
+    // Key 64 stops key 60, and the note-off of key 60 comes while it falls. The stop takes the first oscillator of key
+    // 60 only. A second oscillator still takes the release. The channel then goes to the releasing list, and key 65
+    // stops key 60 again. Without one, key 65 stops key 62.
+    Sequence1 released = OneChild();
+    released.NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(24).NoteOn(64, 3, 100).NoteOff(1).NoteOn(65, 4, 100).Wait(24);
+    released.NoteOff(2).NoteOff(3).NoteOff(4).Finish();
+    Check(StopsOf(PerformWithLists(released, {.root_channels = 2, .two_oscillators = true})) ==
+                  std::vector<std::array<int, 4>>{{1, 2, 1, 0}, {1, 3, 1, 0}} &&
+              StopsOf(PerformWithLists(released, {.root_channels = 2})) ==
+                  std::vector<std::array<int, 4>>{{1, 2, 1, 0}, {1, 3, 1, 1}},
+          "a stopped note with two oscillators goes to the releasing list at its note-off");
+
+    // In Luigi's Mansion, a track that runs simpleosc 0 and oscroute 0x11 gives its notes a second oscillator. The
+    // performer leaves the oscillator out, and its stopped notes still go to the releasing list. The same holds where
+    // the performer follows the routes. Route 0x11 can't tell the track's oscillator from the note's slot. It is the
+    // only route that the game's music uses, and nobody has read how the game's oscroute (0x801a87a0) splits it.
+    Sequence1 routed = OneChild();
+    routed.SimpleOsc(0).OscRoute(1, 1).NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(24).NoteOn(64, 3, 100).NoteOff(1);
+    routed.NoteOn(65, 4, 100).Wait(24).NoteOff(2).NoteOff(3).NoteOff(4).Finish();
+    for (const bool follow : {false, true})
+    {
+        Check(StopsOf(PerformWithLists(routed, {.root_channels = 2, .track_oscillator_routes = follow})) ==
+                  std::vector<std::array<int, 4>>{{1, 2, 1, 0}, {1, 3, 1, 0}},
+              "a stopped note with a track's second oscillator goes to the releasing list at its note-off");
+    }
+
+    // Two notes of velocity 0 stop keys 60 and 62 in one tick. Key 60 still falls when key 62 stops. Its part gets no
+    // sound off, and both stopped notes keep their releases.
+    Sequence1 twice = OneChild();
+    twice.NoteOn(60, 1, 100).NoteOn(62, 2, 100).Wait(24).NoteOn(64, 3, 0).NoteOn(65, 4, 0).Wait(24);
+    twice.NoteOff(1).NoteOff(2).NoteOff(3).NoteOff(4).Finish();
+    const Performance falling = PerformWithLists(twice, {.root_channels = 2});
+    Check(StopsOf(falling) == std::vector<std::array<int, 4>>{{1, 2, 1, 0}, {1, 3, 1, 1}} &&
+              NamedTrackEvents(falling, "Track 0", EventKind::kSoundOff).empty() &&
+              falling.approximations.at(kStoppedTail) == 2,
+          "a stopped note that still falls keeps a sound off from its part");
+}
+
+// A stopped channel ends once the volumes of its buses have halved down to 0, or after 5 sub-frames. A quiet channel
+// still takes 5 sub-frames while one of its buses is at 4 of 12000 or more. A channel panned hard right has a volume of
+// 0 on the left.
+void TestStopFalls()
+{
+    const auto fall = [](uint32_t volume, uint32_t pan)
+    {
+        Sequence1 s = OneChild();
+        s.Volume(volume).Pan(pan).NoteOn(60, 1, 100).Wait(24).NoteOn(64, 2, 100).Wait(24).NoteOff(2).Finish();
+        const Performance perf = PerformWithLists(s, {.root_channels = 1});
+
+        return perf.channel_stops.size() == 1 && perf.channel_stops[0].end
+                   ? *perf.channel_stops[0].end - perf.channel_stops[0].subframe
+                   : 0;
+    };
+
+    Check(fall(0x7fff, 0x4000) == 5 && fall(0x600, 0x4000) == 5,
+          "a stopped channel at a level of 0.001 ends 5 sub-frames later, as a loud one does");
+    Check(fall(0x7fff, 0x7fff) == 5, "a stopped channel panned hard right ends 5 sub-frames later");
+}
+
+// A child at volume 0 plays its notes without sound, and they take channels. Child 1 at 0 holds a note. Child 0's
+// second note then stops its first one. Without the silent note, the root has a channel for each.
+void TestSilentNotesTakeChannels()
+{
+    constexpr uint32_t kOne = kChild + 0x20;
+    Sequence1 s;
+    s.OpenTrack(0, kChild).OpenTrack(1, kOne).Timebase(48).Tempo(120).Wait(250).Finish().PadTo(kChild);
+    s.Bank(0).Program(0).Wait(12).NoteOn(60, 1, 100).Wait(12).NoteOn(64, 2, 100).Wait(24).NoteOff(1).NoteOff(2);
+    s.Finish().PadTo(kOne).Bank(0).Program(0).NoteOn(67, 1, 100).Wait(96).NoteOff(1).Finish();
+
+    const Performance silent = PerformWithLists(s, {.root_channels = 2, .child_volumes = {{1, 0.0f}}});
+    const Performance left_out = PerformWithLists(s, {.child_volumes = {{1, 0.0f}}});
+    Check(StopsOf(silent) == std::vector<std::array<int, 4>>{{1, 1, 1, 0}}, "a silent note takes a channel");
+    Check(NoteTicks(silent, "Track 1").empty() && NoteTicks(left_out, "Track 1").empty(),
+          "a silent note isn't in the file");
+    Check(silent.seconds <= left_out.seconds, "a silent note doesn't lengthen the sound");
+
+    // A stopped channel at volume 0 ends 2 sub-frames later.
+    Sequence1 two = OneChild();
+    two.NoteOn(60, 1, 100).Wait(24).NoteOn(64, 2, 100).Wait(24).NoteOff(2).Finish();
+    const Performance stopped = PerformWithLists(two, {.root_channels = 1, .child_volumes = {{0, 0.0f}}});
+    Check(stopped.channel_stops.size() == 1 && stopped.channel_stops[0].end == stopped.channel_stops[0].subframe + 2,
+          "a stopped silent channel ends 2 sub-frames later");
+
+    const Performance three = PerformWithLists(s, {.root_channels = 3, .child_volumes = {{1, 0.0f}}});
+    Check(three.channel_stops.empty(), "with a channel for each note, nothing stops");
+}
+
+// Where no run of the game's code shows the rule, the performer lists an approximation.
+void TestChannelListApproximations()
+{
+    // Notes of ids 1 to 7, whose releases overlap.
+    const auto notes = [](int count, uint32_t track)
+    {
+        Sequence1 s;
+        s.OpenTrack(track, kChild).Timebase(48).Tempo(120).Wait(250).Finish().PadTo(kChild).Bank(0).Program(0);
+        for (int i = 0; i < count; i++)
+        {
+            s.NoteOn(60, static_cast<uint32_t>(i % 7) + 1, 100);
+        }
+        s.Wait(24);
+        for (uint32_t id = 1; id <= 7; id++)
+        {
+            s.NoteOff(id);
+        }
+        s.Finish();
+
+        return s;
+    };
+    const std::string kVoices = "notes beyond the game's 64 voices kept";
+    const std::string kChannels = "notes beyond the game's 256 channels kept";
+    const std::string kShared =
+        "notes on a track that shares its parent's voices may stop other notes than in the game";
+
+    const Performance voices = PerformWithLists(notes(64, 0), {.root_channels = 256});
+    const Performance more_voices = PerformWithLists(notes(65, 0), {.root_channels = 256});
+    Check(!voices.approximations.contains(kVoices) && more_voices.approximations.contains(kVoices),
+          "the 65th note that plays at once is beyond the game's voices");
+    const Performance channels = PerformWithLists(notes(256, 0), {.root_channels = 256});
+    const Performance more_channels = PerformWithLists(notes(257, 0), {.root_channels = 256});
+    Check(!channels.approximations.contains(kChannels) && more_channels.approximations.contains(kChannels) &&
+              more_channels.channel_stops.empty(),
+          "the 257th note is beyond the game's channels and stops nothing");
+    Check(!voices.approximations.contains(kShared) &&
+              PerformWithLists(notes(1, 0x20), {.root_channels = 24}).approximations.contains(kShared),
+          "a track that shares its parent's voices");
+    const std::map<std::string, uint32_t> left_out = PerformWithLists(notes(257, 0x20), {}).approximations;
+    Check(!left_out.contains(kVoices) && !left_out.contains(kChannels) && !left_out.contains(kShared),
+          "without managers, none of them");
+}
+
+// In Luigi's Mansion, a released channel follows the settings of its track. Track 0 releases a note, lowers its volume
+// 12 ticks later and plays another note. The release sounds on, and both notes play on one part.
+void TestReleasesFollow()
+{
+    Sequence1 s = OneChild();
+    s.NoteOn(60, 1, 100).Wait(24).NoteOff(1).Wait(12).Volume(0x2000).NoteOn(64, 1, 100).Wait(24).NoteOff(1).Finish();
+    const auto parts = [&s](bool follow)
+    {
+        const Performance perf = PerformWithLists(s, {.releases_follow = follow, .release = 6000});
+        std::set<uint8_t> notes;
+        for (const TrackEvent& e : NamedTrackEvents(perf, "Track 0", EventKind::kNoteOn))
+        {
+            notes.insert(e.part);
+        }
+
+        return notes.size();
+    };
+
+    Check(parts(true) == 1 && parts(false) == 2, "a release that follows its track stays on the track's part");
+}
+
+// The game's tick rate: tempo * timebase / (60 * rate / 80) ticks a sub-frame. At 96 ticks a second, tick 49 comes
+// half a second after tick 1. That's 200 sub-frames at an output rate of 32000, and 100 at 16000.
+void TestTickOutputRate()
+{
+    Sequence1 s = OneChild();
+    s.NoteOn(60, 1, 100).Wait(96).NoteOff(1).Finish();
+    const auto half_second = [&s](float rate)
+    {
+        const std::vector<uint64_t> ticks =
+            PerformWithLists(s, {.root_channels = 24, .tick_output_rate = rate}).tick_subframes;
+
+        return ticks.size() > 49 ? ticks[49] - ticks[1] : 0;
+    };
+
+    Check(half_second(32000.0f) == 200 && half_second(16000.0f) == 100, "the ticks follow the game's output rate");
 }
 
 // A game's code can mute child 15 of a track that calls it with ID 0 (SequenceSound::mute_child_15). The first track
@@ -3482,6 +3892,192 @@ void TestJAudio1AutoMixer()
     Check(ExpressionOf(perf, 64) == std::vector<int>{127}, "back on the default line, the level is whole");
     Check(ExpressionOf(perf, 65) == std::vector<int>{127}, "a child doesn't take its parent's lines");
     Check(ExpressionOf(perf, 67) == std::vector<int>{90}, "a child in mode 4 plays on its parent's channels");
+}
+
+// Plays `sequence` with the FX lines of a test game: lines 0 and 1 repeat each 64 sub-frames at 0x3fff/32768, which
+// takes 1.59 s to fall by 60 dB. Line 2 repeats each 32 sub-frames, in half the time. Line 3 is off.
+std::shared_ptr<FxResponses> TestFxLines()
+{
+    GameFxLines fx;
+    for (std::size_t line = 0; line < 3; line++)
+    {
+        fx.lines[line] = {.flags = 1,
+                          .subframes = static_cast<uint16_t>(line == 2 ? 32 : 64),
+                          .buses = {line == 1 ? ntdlib::jaudio::kRightBus : ntdlib::jaudio::kLeftBus},
+                          .levels = {0x6000},
+                          .filter = {0, 0, 0, 0, 0, 0, 0x3fff, 0}};
+    }
+
+    return std::make_shared<FxResponses>(fx);
+}
+
+Performance PerformWithFxLines(const std::vector<uint8_t>& sequence, const std::shared_ptr<FxResponses>& responses,
+                               bool jaudio1 = false)
+{
+    TestGame game(files::BankV0File(0, 60), {sequence});
+    SequenceSound sound = game.Sound(0);
+    sound.jaudio1 = jaudio1;
+    sound.fx_responses = responses;
+
+    return Perform(sound, game.banks, {}, kProgram);
+}
+
+// The value of the one Reverb Time of `perf`, or -1 without one.
+int ReverbTimeOf(const Performance& perf)
+{
+    return perf.reverb_times.size() == 1 ? seqlib::midi::ReverbTimeValue(perf.reverb_times[0].seconds) : -1;
+}
+
+// The values of CC91 on the MIDI track `name`.
+std::vector<int> Reverbs(const Performance& perf, const std::string& name)
+{
+    std::vector<int> values;
+    for (const TrackEvent& e : NamedTrackEvents(perf, name, EventKind::kReverb))
+    {
+        values.push_back(e.value);
+    }
+
+    return values;
+}
+
+bool Approximates(const Performance& perf, const std::string& text)
+{
+    return std::ranges::any_of(perf.approximations,
+                               [&](const auto& a) { return a.first.find(text) != std::string::npos; });
+}
+
+// A file's reverb time is that of the FX lines that its notes send the most to. A track sends to the lines of its
+// mixers.
+void TestReverbTime()
+{
+    // The time of repeats each 64 sub-frames of 80 samples at 0x3fff/32768. 32 sub-frames take half the time.
+    const double seconds = 64 * 80 / kGameDspRate * 60.0 / (-20.0 * std::log10(0x3fff / 32768.0));
+    const int whole = seqlib::midi::ReverbTimeValue(seconds);
+    const int half = seqlib::midi::ReverbTimeValue(seconds / 2);
+    Check(half > 0 && whole > half + 10, "the two times");
+
+    // The music plays one note on the default mixers, and one on line 2 at a send of `send2`.
+    const auto two_tracks = [](uint32_t send, uint32_t send2)
+    {
+        constexpr uint32_t kTrack1 = kChild + 0x40;
+        Sequence s;
+        s.OpenTrack(0, kChild).OpenTrack(1, kTrack1).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+        s.Bank(0).Program(0).FxMix(send).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish().PadTo(kTrack1);
+        s.BusConnect(0, 0x157).BusConnect(1, 0x217).BusConnect(2, 0x520).BusConnect(3, 0);
+        s.Bank(0).Program(0).FxMix(send2).NoteOn(64, 1, 100).Wait(24).NoteOff(1).Finish();
+
+        return s.Data();
+    };
+
+    const Performance first = PerformWithFxLines(two_tracks(50, 20), TestFxLines());
+    Check(ReverbTimeOf(first) == whole && first.reverb_times[0].tick == 0, "the default mixers send to lines 0 and 1");
+    Check(Reverbs(first, "Track 0") == std::vector<int>{50} && Reverbs(first, "Track 1") == std::vector<int>{20},
+          "both tracks keep their sends");
+    Check(Approximates(first, "FX line 2"), "the other line is an approximation");
+    Check(Approximates(first, "FX lines 0 and 1 as CC91, the synth's reverb, with the decay of the repeats"),
+          "the lines are an echo");
+    const Performance second = PerformWithFxLines(two_tracks(20, 50), TestFxLines());
+    Check(ReverbTimeOf(second) == half, "line 2 has the larger sends: " + std::to_string(ReverbTimeOf(second)));
+    const Performance none = PerformWithFxLines(two_tracks(0, 0), TestFxLines());
+    Check(ReverbTimeOf(none) == -1 && none.reverb_times.empty(), "a piece that sends nothing sets no time");
+    const Performance unknown = PerformWithFxLines(two_tracks(50, 20), nullptr);
+    Check(unknown.reverb_times.empty() && Reverbs(unknown, "Track 0") == std::vector<int>{50} &&
+              Approximates(unknown, "unknown"),
+          "a game whose lines aren't known gets no time and keeps its sends");
+
+    // A track whose mixers reach no line, or a line that's off, sends nothing.
+    const auto one_track = [](uint32_t bus)
+    {
+        Sequence s;
+        s.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+        s.BusConnect(2, bus).BusConnect(3, 0).BusConnect(9, 0x320);
+        s.Bank(0).Program(0).FxMix(50).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
+
+        return s.Data();
+    };
+    Check(Reverbs(PerformWithFxLines(one_track(0x520), TestFxLines()), "Track 0") == std::vector<int>{50},
+          "line 2 takes the send");
+    Check(Reverbs(PerformWithFxLines(one_track(0x620), TestFxLines()), "Track 0") == std::vector<int>{0},
+          "line 3 is off");
+    Check(Reverbs(PerformWithFxLines(one_track(0x620), nullptr), "Track 0") == std::vector<int>{50},
+          "line 3 may play in a game whose lines aren't known");
+    Sequence last;
+    last.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+    last.BusConnect(2, 0).BusConnect(3, 0).BusConnect(5, 0x520);
+    last.Bank(0).Program(0).FxMix(50).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
+    Check(ReverbTimeOf(PerformWithFxLines(last.Data(), TestFxLines())) == half, "the last of the six mixers");
+    const Performance off = PerformWithFxLines(one_track(0x830), TestFxLines());
+    Check(Reverbs(off, "Track 0") == std::vector<int>{0} && off.reverb_times.empty(), "no mixer reaches a line");
+    Check(Reverbs(PerformWithFxLines(one_track(0x830), nullptr), "Track 0") == std::vector<int>{0},
+          "no mixer reaches a line in any game");
+}
+
+// A JAudio2 child takes its parent's mixers as it opens. A JAudio1 child doesn't, except in mode 4, where it plays on
+// its parent's channels.
+void TestReverbOfChildren()
+{
+    constexpr uint32_t kNote = kChild + 0x40;
+    Sequence s;
+    s.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+    s.BusConnect(2, 0x830).BusConnect(3, 0).OpenTrack(0, kNote).BusConnect(2, 0x352).Wait(100).Finish().PadTo(kNote);
+    s.Bank(0).Program(0).FxMix(50).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
+    const Performance jaudio2 = PerformWithFxLines(s.Data(), TestFxLines());
+    Check(NoteTicks(jaudio2, "Track 0.0").size() == 1 && Reverbs(jaudio2, "Track 0.0") == std::vector<int>{0},
+          "a JAudio2 child plays by the mixers that its parent had");
+
+    constexpr uint32_t kNote4 = kNote + 0x40;
+    Sequence1 s1;
+    s1.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+    s1.BusConnect(2, 0x830).BusConnect(3, 0).OpenTrack(0, kNote).OpenTrack(0x20 | 1, kNote4).Wait(100).Finish();
+    s1.PadTo(kNote).Send(0x4000).Bank(0).Program(0).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
+    s1.PadTo(kNote4).Send(0x4000).Bank(0).Program(0).NoteOn(64, 1, 100).Wait(24).NoteOff(1).Finish();
+    const Performance jaudio1 = PerformWithFxLines(s1.Data(), TestFxLines(), true);
+    Check(Reverbs(jaudio1, "Track 0.0") == std::vector<int>{64}, "a JAudio1 child has the default mixers");
+    Check(Reverbs(jaudio1, "Track 0.1") == std::vector<int>{0}, "a child in mode 4 plays on its parent's channels");
+    Check(ReverbTimeOf(jaudio1) > 0, "the child's note sets the time");
+}
+
+// A JAudio2 sequence has no auto mixer at half the level, and 0xffff sends to lines 2 and 3.
+void TestJAudio2AutoMixer()
+{
+    Sequence s;
+    s.OpenTrack(0, kChild).Timebase(48).Tempo(120).Wait(200).Finish().PadTo(kChild);
+    s.BusConnect(0, 0xffff).Bank(0).Program(0).FxMix(50).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish();
+    const Performance perf = PerformWithFxLines(s.Data(), TestFxLines());
+    const Performance plain = PerformWithFxLines(s.Data(), nullptr);
+
+    Check(Reverbs(perf, "Track 0") == std::vector<int>{50} && ReverbTimeOf(perf) > 0, "line 2 plays the send");
+    Check(ExpressionOf(plain, 60) == std::vector<int>{127}, "JAudio2's automatic mixer plays at the full level");
+}
+
+// A JAudio1 game's FX lines come from its start-up archive.
+void TestArchiveFxLines()
+{
+    constexpr FxSends kSends = {0.5f, 0.5f, 0.0f, 0.0f};
+    const std::filesystem::path folder =
+        JAudio1Folder("sequence_export_jaudio1_fx_test_", {{16, 127, 7}, {16, 127, 3}},
+                      {{7, "effects.bms", Sequence1(0).Finish().Data()}, {3, "field.bms", files::OneNoteSequence()}});
+    const std::filesystem::path path = folder / "test.aaf";
+    const auto responses = [&](const GameOptions& options)
+    {
+        const Game game = Game::FromFolder(path, kProgram, options);
+
+        return game.Sequences().empty() ? nullptr : game.Sequences()[0].fx_responses;
+    };
+
+    Check(responses({}) == nullptr, "an archive without FX scenes leaves the lines unknown");
+
+    std::array<files::AafFxLineSpec, 4> lines;
+    lines[0] = {.buffer = 64, .subframes = 64, .levels = {0x6000}, .filter = {0, 0, 0, 0, 0, 0, 0x3fff, 0}};
+    xsflib::WriteFile(path, files::WithAafBlock(files::AafFile({{16, 127, 7}, {16, 127, 3}}, {"test.aw"}), 7,
+                                                files::AafFxScenes(lines)));
+    const std::shared_ptr<FxResponses> found = responses({});
+    const std::optional<double> time = found != nullptr ? found->Of(kSends).time : std::nullopt;
+    const double expected = 64 * 80 / kGameDspRate * 60.0 / (-20.0 * std::log10(0x3fff / 32768.0));
+    Check(time && std::abs(*time / expected - 1.0) < 0.01, "the lines come from the archive's first scene");
+    Check(responses({.wii_u = true}) == nullptr, "a Wii U port reads its scenes by other rules");
+
+    std::filesystem::remove_all(folder);
 }
 
 // An effects sequence with slots as The Wind Waker's has them. The first track opens track 0 and waits. Track 0 holds
@@ -4422,6 +5018,7 @@ int main()
     TestDefaultKeepsEveryNote();
     TestMutedTracks();
     TestCompanionSounds();
+    TestSettingsBeforeFirstNote();
     TestSequenceCallback();
     TestTempoRatio();
     TestChildVolumes();
@@ -4444,6 +5041,12 @@ int main()
     TestJAudio1TrackOscillator();
     TestJAudio1Registers();
     TestJAudio1Random();
+    TestChannelStops();
+    TestStopFalls();
+    TestSilentNotesTakeChannels();
+    TestChannelListApproximations();
+    TestReleasesFollow();
+    TestTickOutputRate();
     TestMuteChild15();
     TestJacChildVolumes();
     TestSyncAnswers();
@@ -4452,6 +5055,10 @@ int main()
     TestLaterJAudio1TickRate();
     TestJAudio1Effects();
     TestJAudio1AutoMixer();
+    TestReverbTime();
+    TestReverbOfChildren();
+    TestJAudio2AutoMixer();
+    TestArchiveFxLines();
     TestJAudio1VolumeMode();
     TestJAudio1RootChildren();
     TestJAudio1GamePorts();

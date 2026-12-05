@@ -13,46 +13,45 @@
 #include <vector>
 
 #include "seqlib/midi/builder.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
 #include "ntdlib/krawall/walk.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/krawall/convert.h"
 #include "ntdlib/sequence_export/krawall/soundfont.h"
 #include "ntdlib/sequence_export/steps/channel_writer.h"
 #include "ntdlib/sequence_export/steps/module_bars.h"
+#include "ntdlib/sequence_export/steps/module_loop.h"
+#include "ntdlib/sequence_export/steps/module_notes.h"
 #include "ntdlib/sequence_export/steps/pass_comparison.h"
 
 namespace ntdlib::sequence_export::krawall
 {
 
-using ntdlib::MappedBytes;
 using ntdlib::krawall::Channel;
 using ntdlib::krawall::kPlayerChannels;
 using ntdlib::krawall::MixVoice;
 using ntdlib::krawall::ModuleSong;
 using ntdlib::krawall::Player;
 using ntdlib::krawall::PlayerInfo;
+using xsflib::MappedBytes;
 using Plan = ntdlib::krawall::PiecePlan;
 using ntdlib::sequence_export::steps::BarStarts;
 using ntdlib::sequence_export::steps::BarTicks;
-using ntdlib::sequence_export::steps::BendRangeFor;
-using ntdlib::sequence_export::steps::ChannelWriter;
 using ntdlib::sequence_export::steps::ChooseMeter;
+using ntdlib::sequence_export::steps::kMaxBeatRows;
 using ntdlib::sequence_export::steps::kMelodicChannels;
-using ntdlib::sequence_export::steps::kSmallBend;
+using ntdlib::sequence_export::steps::kModuleMaxSeconds;
 using ntdlib::sequence_export::steps::LoopStart;
 using ntdlib::sequence_export::steps::MelodicChannel;
 using ntdlib::sequence_export::steps::Meter;
+using ntdlib::sequence_export::steps::ModuleNote;
+using ntdlib::sequence_export::steps::ModuleSound;
 using ntdlib::sequence_export::steps::ModuleStep;
-using ntdlib::sequence_export::steps::NumberedPreset;
 using ntdlib::sequence_export::steps::OrderRun;
 using ntdlib::sequence_export::steps::OrderRuns;
-using ntdlib::sequence_export::steps::PassComparison;
 using seqlib::midi::LevelsToControllers;
-using MidiFile = seqlib::midi::FileBuilder;
-using MidiTrack = seqlib::midi::TrackBuilder;
 
 namespace
 {
@@ -89,26 +88,12 @@ struct Simulation
     std::vector<std::string> warnings;
 };
 
-// A tick of a note: how far its pitch is from the note's key, in semitones, and its levels.
-struct Sound
-{
-    size_t tick = 0;
-    double bend = 0;
-    double left = 0;
-    double right = 0;
-};
-
 // A note: a sample that a channel's mixer channel plays from the tick a note or an effect starts it until it stops,
-// another starts, or the module ends.
-struct Note
+// another starts, or the module ends. Its steps are the module's ticks.
+struct Note : ModuleNote
 {
-    size_t on = 0;
-    size_t off = 0;
-    int key = 0;
-    int program = 0;
     uint32_t entry = 0;        // the address of the byte of flags of the entry that started it
     bool interpolated = false; // the mixer interpolates its sample's points
-    std::vector<Sound> sounds;
 };
 
 // MIDI timing based on the most common speed. At that speed, and at power-of-two multiples or fractions of it, each

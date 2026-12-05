@@ -8,8 +8,9 @@
 #include <cstdint>
 #include <initializer_list>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/build.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -18,7 +19,7 @@ namespace
 
 // Returns true if a pattern's header is one the player can read: a row count, and an index of every 4th row's data that
 // starts at the data and doesn't go back.
-bool PlausiblePattern(MappedBytes image, Build build, uint32_t at)
+bool PlausiblePattern(xsflib::MappedBytes image, Build build, uint32_t at)
 {
     const uint32_t data = PatternData(build, at);
     if (!image.Contains(at, data - at))
@@ -49,7 +50,7 @@ bool PlausiblePattern(MappedBytes image, Build build, uint32_t at)
 
 } // namespace
 
-bool ReadModuleHeader(MappedBytes image, uint32_t address, ModuleInfo& module)
+bool ReadModuleHeader(xsflib::MappedBytes image, uint32_t address, ModuleInfo& module)
 {
     module = ModuleInfo();
     if (!image.Contains(address, kModulePatterns))
@@ -90,7 +91,7 @@ bool ReadModuleHeader(MappedBytes image, uint32_t address, ModuleInfo& module)
     return true;
 }
 
-bool ReadModule(MappedBytes image, Build build, uint32_t address, ModuleInfo& module)
+bool ReadModule(xsflib::MappedBytes image, Build build, uint32_t address, ModuleInfo& module)
 {
     if (!ReadModuleHeader(image, address, module))
     {
@@ -156,7 +157,7 @@ bool ReadModule(MappedBytes image, Build build, uint32_t address, ModuleInfo& mo
     return true;
 }
 
-uint32_t SampleEnd(MappedBytes image, Build build, uint32_t sample)
+uint32_t SampleEnd(xsflib::MappedBytes image, Build build, uint32_t sample)
 {
     // The modified build's header gives the points' count where the others give the address after them.
     const uint32_t end = image.U32(sample + kSampleEnd);
@@ -199,7 +200,7 @@ const char* BuildName(Build build)
     return "unknown";
 }
 
-uint32_t PatternRows(MappedBytes image, Build build, uint32_t pattern)
+uint32_t PatternRows(xsflib::MappedBytes image, Build build, uint32_t pattern)
 {
     return build < Build::k2004_09_17 ? image.U8(pattern + kPatternRows) : image.U16(pattern + kPatternRows);
 }
@@ -209,7 +210,7 @@ uint32_t PatternData(Build build, uint32_t pattern)
     return pattern + kPatternRows + (build < Build::k2004_09_17 ? 1 : 2);
 }
 
-RowEntry ReadEntry(MappedBytes image, Build build, uint8_t flags, uint32_t& at)
+RowEntry ReadEntry(xsflib::MappedBytes image, Build build, uint8_t flags, uint32_t& at)
 {
     // Up to 2003/09/01, the note is in the first byte's top 7 bits. The second byte contains the instrument's low 8
     // bits, and the first byte's low bit contains its 9th. From 2004/09/17 on, the note is in the first byte's low 7

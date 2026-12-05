@@ -33,6 +33,7 @@
 #include "ntdlib/jac/channel.h"
 #include "ntdlib/jac/track.h"
 #include "ntdlib/jaudio/bank.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/wave_system.h"
 #include "ntdlib/jaudio2/dsp.h"
 #include "ntdlib/jaudio2/track.h"
@@ -40,16 +41,8 @@
 namespace ntdlib::jac
 {
 
-// An FX line as the game's start-up sets it up: its flags (0 for a line that's off), the delay's length in sub-frames,
-// its two sends by their buses' addresses in the DSP's memory, their levels (0x8000 for 1), and the filter.
-struct FxLine
-{
-    uint16_t flags = 0;
-    uint16_t subframes = 0;
-    std::array<uint16_t, 2> buses{};
-    std::array<uint16_t, 2> levels{};
-    std::array<int16_t, 8> filter{};
-};
+// An FX line as the game's start-up sets it up (ntdlib/jaudio/fx_lines.h).
+using FxLine = jaudio::FxLine;
 
 // What the game's start-up sets for all of its sounds. Jac_Start calls Jac_SetMixerLevel(0.8, 1.5): the mixers' level
 // at full volume is 0.8 × 32,767 (Channel_SetMixerLevel), and the DSP's level in 4.12 is 1.5 × 4,096 (DsetMixerLevel).
@@ -57,7 +50,7 @@ struct Settings
 {
     float channel_level = 0.8f;
     uint16_t dsp_level = 6144;
-    std::array<FxLine, 4> fx_lines{};
+    jaudio::FxLines fx_lines{};
 };
 
 // A wave scene: a scene of a wave system, by the system's place in the bank file and the scene's place in the system.

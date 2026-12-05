@@ -17,18 +17,22 @@ namespace ntdlib::rvl::snd
 
 // The SHA-1 of each game's main.dol. A channel's main program is content 1 of the title. Each channel stores it
 // uncompressed. Pokémon Rumble's is content 1 of the WiiWare title after LZ77 decompression.
-inline constexpr char kWiiSportsSha1[] = "8bb422971b88b5551a37de98db69557df7b46637";       // USA, Rev 1
-inline constexpr char kWiiPlaySha1[] = "0da5e7e51135219f580ad011d1b635bc83569bb9";         // USA, Rev 1
-inline constexpr char kWiiPlayEuropeSha1[] = "323de3380c4ed9d26337d1219d46e527f2068d5e";   // Europe
-inline constexpr char kSmoothMovesSha1[] = "ab32545dc32724f1e4eeeecc05189af722b8addd";     // USA
-inline constexpr char kCityFolkSha1[] = "c87967b9ac0a943ba04ac16d875f5f79b4c46516";        // USA
-inline constexpr char kMarioKartSha1[] = "1b367209919fcc225c74a155dc46f29c5d64b9a2";       // USA
-inline constexpr char kMarioKartEuropeSha1[] = "ac7d72448630ade7655fc8bc5fd7a6543cb53a49"; // Europe
-inline constexpr char kWiiMusicSha1[] = "a9ab9a8a8f14aa58d9bf4e05d72d29115ec589ab";        // USA
-inline constexpr char kWiiMusicEuropeSha1[] = "2397197a29365b60d41f82b8f299ca5f2c4f9a2e";  // Europe
-inline constexpr char kWiiShopChannelSha1[] = "aecf1c655b67c6412998cbc71bf58eba2e4edf03";  // World, v20
-inline constexpr char kMiiChannelSha1[] = "5e0325b32438065bbc33fb82b755a250d93a9f9b";      // World, v6
-inline constexpr char kPhotoChannelSha1[] = "b739b39949d3f3baada78171ef2d3bf36d478669";    // 1.1
+inline constexpr char kWiiSportsSha1[] = "8bb422971b88b5551a37de98db69557df7b46637";         // USA, Rev 1
+inline constexpr char kWiiSportsEuropeSha1[] = "0328a87d999995f95592f91c8d948d9995bb06bd";   // Europe
+inline constexpr char kWiiPlaySha1[] = "0da5e7e51135219f580ad011d1b635bc83569bb9";           // USA, Rev 1
+inline constexpr char kWiiPlayEuropeSha1[] = "323de3380c4ed9d26337d1219d46e527f2068d5e";     // Europe
+inline constexpr char kSmoothMovesSha1[] = "ab32545dc32724f1e4eeeecc05189af722b8addd";       // USA
+inline constexpr char kSmoothMovesEuropeSha1[] = "b6317d94b5f25284e1b8e838bf73b51ce8731ed9"; // Europe
+inline constexpr char kSmoothMovesJapanSha1[] = "e1c5224df11613d91982bb55361cb6b8246d8c44";  // Japan
+inline constexpr char kCityFolkSha1[] = "c87967b9ac0a943ba04ac16d875f5f79b4c46516";          // USA
+inline constexpr char kCityFolkEuropeSha1[] = "ea332f76b84bf46e4e0d78786d7cd02bcfb95d11";    // Europe
+inline constexpr char kMarioKartSha1[] = "1b367209919fcc225c74a155dc46f29c5d64b9a2";         // USA
+inline constexpr char kMarioKartEuropeSha1[] = "ac7d72448630ade7655fc8bc5fd7a6543cb53a49";   // Europe
+inline constexpr char kWiiMusicSha1[] = "a9ab9a8a8f14aa58d9bf4e05d72d29115ec589ab";          // USA
+inline constexpr char kWiiMusicEuropeSha1[] = "2397197a29365b60d41f82b8f299ca5f2c4f9a2e";    // Europe
+inline constexpr char kWiiShopChannelSha1[] = "aecf1c655b67c6412998cbc71bf58eba2e4edf03";    // World, v20
+inline constexpr char kMiiChannelSha1[] = "5e0325b32438065bbc33fb82b755a250d93a9f9b";        // World, v6
+inline constexpr char kPhotoChannelSha1[] = "b739b39949d3f3baada78171ef2d3bf36d478669";      // 1.1
 inline constexpr char kForecastChannelSha1[] = "3c3bdec3e81441325e093c49380163e9d744597f";
 inline constexpr char kNewsChannelSha1[] = "1bb643fa5f5e11930849b5efd514f08d30ead975";
 inline constexpr char kPokemonRumbleSha1[] = "fd9a2c00c97e420a42355e2c27f3dc0ebbd3d8f9";

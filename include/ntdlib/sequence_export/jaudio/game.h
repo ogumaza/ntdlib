@@ -69,7 +69,16 @@ struct GameRules
     // (OscillatorState::Release). With 0, such an oscillator stops at once when its note is released.
     uint16_t default_release = 0;
 
-    // The echo that the game's code sets up, or nothing. A sequence that sends to it ends when the echo falls silent.
+    // The FX lines that the game's code sets up, or nothing where they aren't known. They give the MIDI files their
+    // reverb time. A JAudio1 game reads them from its start-up archive (Game::OpenArchive).
+    std::optional<GameFxLines> fx_lines;
+
+    // The game's output of a voice at a volume of 1, as a share of the voice's samples, where it's known
+    // (EchoLine::voice_level).
+    std::optional<float> voice_level;
+
+    // The echo of `fx_lines` at `voice_level`, or nothing without both. A sequence that sends to it ends when the echo
+    // falls silent.
     std::optional<EchoLine> echo;
 
     // The level of the game's mix, against Super Mario Sunshine's. The sound library multiplies each channel's volume
@@ -144,10 +153,22 @@ struct GameRules
     // PerformOptions::seed (SequenceSound::timed_random).
     bool timed_random = false;
 
+    // The channels that a root track takes from the global manager in a game with the C JAudio. Without a free channel
+    // in its track or the tracks above, a note then takes one from the global manager, and the oldest note of its track
+    // stops (ntdlib::jac::ChannelLists). 0 leaves the managers out.
+    uint32_t root_channels = 0;
+
+    // Whether a released note of the game follows its track's settings while its channel belongs to the track.
+    bool releases_follow = false;
+
+    // The output rate that the game's tick rate divides by, or 0 for JAudio2's 32000 * 1.0008897.
+    float tick_output_rate = 0.0f;
+
     // Whether a JAudio1 game's notes play the oscillators that their tracks route to them (oscroute), as
     // JASystem::TTrack does in The Wind Waker (0x802814ac in its main.dol). Pac-Man Vs. and Pikmin 2 have the same
     // commands. Luigi's Mansion's older JASystem keeps the routes as bytes (0x801a87a0). Its simpleadsr puts the last
-    // value in a release table, not in the direct release (0x801aa1a0). The rules leave its routes out.
+    // value in a release table, not in the direct release (0x801aa1a0). The rules leave its routed oscillators out of
+    // the sound. The channel managers still count them.
     bool track_oscillator_routes = true;
 
     // Whether the game's sound table has the first layouts (FirstLayoutOf). Mario Kart: Double Dash!!'s table has them.
@@ -286,7 +307,7 @@ struct GameRules
     bool later_jaudio1 = false;
 
     // The rate at which the game runs its tracks' IIR filters, in Hz.
-    double filter_rate = kOutputRate;
+    double filter_rate = kGameDspRate;
 };
 
 // The volumes that the table `table` gives, by the sounds' names, from its archive `archive` (compressed with Yaz0 or
@@ -318,6 +339,9 @@ struct GameOptions
 // The rules of the game whose start-up archive has the SHA-1 `archive_sha1`, as 40 lowercase hex digits, when the game
 // opens with `options`. A compressed archive's SHA-1 is that of its decoded data (Game::ArchiveSha1).
 GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options = {});
+
+// Sets the FX lines of `rules` to `fx`, and the echo to the echo of those lines where the voice level is known.
+void SetFxLines(GameRules& rules, const GameFxLines& fx);
 
 class Game
 {
@@ -415,8 +439,9 @@ private:
     GameRules rules_;
     GameOptions options_;
     bool jaudio1_ = false;
-    bool jac_ = false;                     // Pikmin's sound library (SequenceSound::jac)
-    std::optional<uint16_t> effects_file_; // a JAudio1 game's effects sequence, where its AAF or rules name one
+    bool jac_ = false;                          // Pikmin's sound library (SequenceSound::jac)
+    std::optional<uint16_t> effects_file_;      // a JAudio1 game's effects sequence, where its AAF or rules name one
+    std::shared_ptr<FxResponses> fx_responses_; // of the game's FX lines, or null where they aren't known
     std::optional<std::vector<uint8_t>> effect_slot_counts_; // the effects sequence's slots (AafEffectSlotCounts)
     std::vector<uint8_t> aaf_; // a JAudio1 game's start-up archive, for its sequence index (ReadAafSequenceFiles)
     std::vector<uint8_t> sequence_index_; // Pikmin's sequence index from its executable (ReadBarcSequenceFiles)

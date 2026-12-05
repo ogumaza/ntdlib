@@ -18,13 +18,13 @@
 #include "xsflib/ascii.h"
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 #include "xsflib/text.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/mixer.h"
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/music_file.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/divider.h"
 #include "ntdlib/ntr/main_memory.h"
@@ -348,7 +348,7 @@ NtrImage BuildNtrImage(const ntdlib::ntr::Rom& rom, const NtrGame& game, std::sp
 
     // The module, unpacked and placed as the game's loader places it.
     MusicFile unpacked;
-    if (!ReadMusicFile(MappedBytes(music, 0), 0, unpacked))
+    if (!ReadMusicFile(xsflib::MappedBytes(music, 0), 0, unpacked))
     {
         throw xsflib::FormatError("the music file can't be unpacked");
     }
@@ -384,7 +384,7 @@ NtrImage BuildNtrImage(const ntdlib::ntr::Rom& rom, const NtrGame& game, std::sp
     return image;
 }
 
-NtrPlayer::NtrPlayer(MappedBytes image, const PlayerInfo& info, const ModuleSong& song)
+NtrPlayer::NtrPlayer(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleSong& song)
     : MixerPlayer(image, info, kNtrMixChannels)
 {
     // The DS's kramStop() stores the ramp's level and its step at the same place (0x0201F4F4 and 0x0201F504), and the

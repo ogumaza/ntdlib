@@ -60,46 +60,15 @@ int32_t Tracks::NoteOn(uint32_t index, uint8_t slot, uint8_t key, uint8_t veloci
         NoteOff(index, slot, 0);
     }
 
+    // The manager that the note plays on: the track's, or its parent's for a track of kind 4.
     const uint32_t parent = track.parent;
-    uint32_t manager = index;
-    uint32_t up = parent;
-    while (channels_.Manager(manager).count == 0 || channels_.Manager(manager).lists[ChannelManager::kFree] == kNone)
+    const uint32_t manager = track.flags == 4 ? parent : index;
+    if (manager == Track::kNone)
     {
-        if (up == Track::kNone)
-        {
-            manager = index;
-            break;
-        }
-
-        manager = up;
-        up = tracks_[up].parent;
+        return -1;
     }
 
-    // The manager that the note plays on: the track's, or its parent's for a track of kind 4. A channel from another
-    // manager goes to the track's free list either way, and counts in the manager that the note plays on.
-    uint32_t target = index;
-    if (track.flags == 4)
-    {
-        if (parent == Track::kNone)
-        {
-            return -1;
-        }
-
-        target = parent;
-    }
-
-    if (manager != target)
-    {
-        const uint32_t channel = channels_.ListGet(manager, ChannelManager::kFree);
-        if (channel != kNone)
-        {
-            channels_.Manager(manager).count--;
-            channels_.ListAdd(index, ChannelManager::kFree, channel);
-            channels_.Manager(target).count++;
-            channels_.At(channel).manager = target;
-        }
-        manager = target;
-    }
+    channels_.Borrow(index, manager, [this](uint32_t t) { return tracks_[t].parent; });
 
     const uint16_t bank_program = ReadRegDirect(index, kRegBank);
     const uint32_t bank = banks_.PhysicalBank(bank_program >> 8) & 0xffu;

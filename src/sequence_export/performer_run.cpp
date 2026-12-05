@@ -19,6 +19,7 @@ Performance Performer::Run()
 
     midi_.OnTempo(*this);
     midi_.RecordTickTime(*this);
+    StartCc91Effects();
     StartCore();
 
     bool finished = false;
@@ -63,12 +64,50 @@ Performance Performer::Run()
 
     midi_.out_.approximations = midi_.rec_.Approximations();
     midi_.out_.warnings = midi_.rec_.Warnings();
+
+    if (AnyCc91Effect())
+    {
+        RecordReverbTimes();
+    }
+
     for (int i = 0; i < 16; i++)
     {
         midi_.out_.globals_read |= static_cast<uint16_t>(variable_readers_[16 + i] != 0 ? 1u << i : 0u);
     }
 
     return midi_.out_;
+}
+
+void Performer::RecordReverbTimes()
+{
+    using ReverbTime = seqlib::midi::Performance::ReverbTime;
+
+    RecordCc91Buses();
+    std::vector<steps::ReverbEffect> effects;
+    for (std::size_t bus = 0; bus < options_.cc91_effects.size(); bus++)
+    {
+        const std::optional<Cc91Effect>& named = options_.cc91_effects[bus];
+        if (!named)
+        {
+            continue;
+        }
+
+        // The effect's times, with those of the presets that the sequence picked.
+        steps::ReverbEffect effect{.name = named->name, .kind = named->kind, .times = named->times};
+        effect.times.insert(effect.times.end(), cc91_picks_[bus].begin(), cc91_picks_[bus].end());
+        std::ranges::stable_sort(effect.times, {}, &ReverbTime::tick);
+
+        const uint8_t bit = static_cast<uint8_t>(1u << bus);
+        const auto sends_here = [&](uint32_t note)
+        {
+            const auto found = midi_.cc91_buses_.find(note);
+            return found != midi_.cc91_buses_.end() && (found->second & bit) != 0;
+        };
+        effect.sends = steps::SendsOf(midi_.out_, sends_here);
+        effects.push_back(std::move(effect));
+    }
+
+    steps::SetReverbTimes(midi_.out_, effects);
 }
 
 bool Performer::EndAtStoppingPass(PassStart& next_pass)

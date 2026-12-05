@@ -464,9 +464,13 @@ void MidiRecorder::OnStop(Performer& engine, int t, Note& n)
     EndMidiNote(engine, t, n);
     if (heard && n.EndMs() > engine.now_ms_)
     {
-        if (!engine.PartSounds(t, n.midi.part, &n))
+        const auto sounds = [&](uint8_t part)
         {
-            Emit(engine, t, {0, EventKind::kSoundOff}, n.midi.part);
+            return engine.PartSounds(t, part, &n);
+        };
+        if (rec_.StopPart(out_, tracks_[t].output, engine.tick_, n.midi.part, sounds))
+        {
+            NoteChange(engine, t, EventKind::kSoundOff);
         }
         else
         {

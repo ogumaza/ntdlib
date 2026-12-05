@@ -517,14 +517,10 @@ void Channels::StopBody(uint32_t channel)
         }
     }
 
-    if (released && ListCut(channel) != -1)
+    if (released && MoveToReleasing(channel) && c.dsp_channel != kNone)
     {
-        ListAddTail(c.manager, ChannelManager::kReleasing, channel);
-        if (c.dsp_channel != kNone)
-        {
-            dsp_channels_[c.dsp_channel].priority =
-                (c.priority & 0xff00) != 0 ? static_cast<uint8_t>(c.priority >> 8) : uint8_t{1};
-        }
+        dsp_channels_[c.dsp_channel].priority =
+            (c.priority & 0xff00) != 0 ? static_cast<uint8_t>(c.priority >> 8) : uint8_t{1};
     }
     c.time = -1;
 }
@@ -598,7 +594,7 @@ void Channels::FlushRelease(uint32_t manager)
     }
 }
 
-void Channels::StopVoices(uint32_t channel)
+void Channels::StopVoices(uint32_t channel, uint32_t manager)
 {
     // StopMonoPolyCheck (in Jesus1Shot_Update): the group's later voices count one fewer. One that drops below the
     // limit, or to one below it in counting mode (bit 29), plays on.
@@ -613,7 +609,7 @@ void Channels::StopVoices(uint32_t channel)
 
     const uint32_t polys = kPolys[polys_class];
     const bool counting = (group & 0x20000000) != 0;
-    for (uint32_t o = managers_[c.manager].lists[ChannelManager::kActive]; o != kNone; o = channels_[o].next)
+    for (uint32_t o = managers_[manager].lists[ChannelManager::kActive]; o != kNone; o = channels_[o].next)
     {
         Channel& other = channels_[o];
         if (other.sound != group || other.voices <= c.voices)
@@ -638,20 +634,10 @@ void Channels::UpdateOneShot(uint32_t channel, CallbackStatus status)
     Channel& c = channels_[channel];
     if (status == kWaveEnd || status == kEnvelopeEnd || status == kStoppedWaiting)
     {
-        const uint32_t allocations = managers_[c.manager].allocations;
-        if (ListCut(channel) != -1)
+        const uint32_t manager = c.manager;
+        if (End(channel))
         {
-            if (allocations != 0)
-            {
-                managers_[c.manager].allocations--;
-                StopVoices(channel);
-                FixRelease(channel);
-            }
-            else
-            {
-                StopVoices(channel);
-                ListAdd(c.manager, ChannelManager::kFree, channel);
-            }
+            StopVoices(channel, manager);
         }
 
         if (status == kStoppedWaiting)

@@ -455,6 +455,8 @@ std::map<uint16_t, std::string> HeaderEffectNames(std::span<const uint8_t> heade
 // An effect that no row plays takes the volume and the pan of its row in its group's table of effects. An effect whose
 // rows all give a volume of 0 makes no sound. Nothing names the effects. An effect is named after its set and its ID,
 // such as "starfoxs-0420".
+//
+// The sound set-up (0x80009BF8) puts a standard MusyX reverb of 3 s on aux A of studio 0, and no effect on aux B.
 Catalogue ReadStarFox(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     constexpr uint16_t kLastGroup = 55;
@@ -476,6 +478,13 @@ Catalogue ReadStarFox(const disc::GameFiles& game, const CatalogueTables& tables
     AddStarFoxSongs(catalogue, game, tables, groups);
     AddStarFoxEffects(catalogue, game, groups, kSetNames);
 
+    catalogue.modules.push_back({.reverb = ReverbSettings{.coloration = 0.5f,
+                                                          .mix = 0.9f,
+                                                          .time = 3.0f,
+                                                          .damping = 0.5f,
+                                                          .pre_delay = 0.033f,
+                                                          .standard = true}});
+
     return catalogue;
 }
 
@@ -496,6 +505,10 @@ Catalogue ReadStarFox(const disc::GameFiles& game, const CatalogueTables& tables
 // effect through sndFXStartEx with a volume of 127, a pan of 64 and studio 0. Every row of the groups' tables of
 // effects gives the same volume and pan. Nothing names the effects. An effect is named after its file and its ID, such
 // as "se-0012".
+//
+// The sound set-up (0x800A2100) gives studio 0 two standard MusyX reverbs: one of 3.6 s on aux A, and one of 1 s on
+// aux B. The game's play function (0x800A0E24) sets the reverb of aux A for each song. A byte of 1 picks the reverb of
+// 3.6 s, and 2 the other reverb, of 2.5 s. With 0, aux A keeps its reverb: the one of 3.6 s from the start-up.
 Catalogue ReadTales(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     constexpr uint8_t kMusicVolume = 0x7f, kEffectVolume = 127, kCentre = 64, kOtherReverb = 2;
@@ -572,6 +585,14 @@ Catalogue ReadTales(const disc::GameFiles& game, const CatalogueTables& tables)
         }
     }
 
+    catalogue.modules.push_back(
+        {.reverb = ReverbSettings{
+             .coloration = 0.8f, .mix = 0.7f, .time = 3.6f, .damping = 0.6f, .pre_delay = 0.08f, .standard = true},
+         .other_reverb = ReverbSettings{
+             .coloration = 0.7f, .mix = 0.7f, .time = 2.5f, .damping = 0.6f, .pre_delay = 0.05f, .standard = true},
+         .aux_b_reverb = ReverbSettings{
+             .coloration = 1.0f, .mix = 0.5f, .time = 1.0f, .damping = 0.8f, .pre_delay = 0.01f, .standard = true}});
+
     return catalogue;
 }
 
@@ -601,6 +622,9 @@ Catalogue ReadTales(const disc::GameFiles& game, const CatalogueTables& tables)
 // pmario.stbl names the records: 32 bytes for each, the song's name, ended by a byte 0, then the song's group at 0x1E
 // and its ID at 0x1F. A song that no row plays takes its name, its group and its ID from there, and plays at MusyX's
 // default volume.
+//
+// The sound set-up (0x800E239C) puts a high-quality MusyX reverb of 3 s on aux A of studio 0, and the MusyX chorus on
+// aux B: a base delay of 10 ms, no variation and a period of 500 ms.
 Catalogue ReadPaperMario(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     const Dol dol = Dol::ParseMain(game.dol);
@@ -610,6 +634,10 @@ Catalogue ReadPaperMario(const disc::GameFiles& game, const CatalogueTables& tab
     catalogue.sets.push_back(ReadFileSet(game, "sound/proj/pmario", kExtensions));
     AddPaperMarioEffects(catalogue, dol, tables);
     AddPaperMarioSongs(catalogue, game, dol, tables);
+
+    catalogue.modules.push_back(
+        {.reverb = ReverbSettings{.coloration = 0.0f, .mix = 0.8f, .time = 3.0f, .damping = 0.3f, .pre_delay = 0.1f},
+         .chorus = ChorusSettings{10, 0, 500}});
 
     return catalogue;
 }
@@ -625,6 +653,9 @@ Catalogue ReadPaperMario(const disc::GameFiles& game, const CatalogueTables& tab
 // through sndFXStartEx (0x80047DD4) with the effect's ID, the volume and the pan that the group's table gives it, and
 // studio 0. The disc's header audio/nddemo.h names the effects (HeaderEffectNames). An effect that it leaves out is
 // named after the project and its ID.
+//
+// The audio set-up (0x80026B00) puts a high-quality MusyX reverb of 5 s on aux A of studio 0, and the MusyX chorus on
+// aux B: a base delay of 15 ms, no variation and a period of 500 ms.
 Catalogue ReadNdDemo(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     constexpr uint8_t kSongVolume = 0x7f;
@@ -658,6 +689,10 @@ Catalogue ReadNdDemo(const disc::GameFiles& game, const CatalogueTables& tables)
         sound.groups = groups;
         catalogue.sounds.push_back(std::move(sound));
     }
+
+    catalogue.modules.push_back(
+        {.reverb = ReverbSettings{.coloration = 0.9f, .mix = 0.5f, .time = 5.0f, .damping = 0.6f, .pre_delay = 0.1f},
+         .chorus = ChorusSettings{15, 0, 500}});
 
     return catalogue;
 }

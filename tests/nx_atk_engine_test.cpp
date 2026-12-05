@@ -335,6 +335,63 @@ void TestRendererEffects()
     XSFLIB_CHECK(std::equal(dry.begin(), dry.end() - kSample, limited.begin() + kSample));
 }
 
+// MakeEffect puts each parameter of a list where the setters put it: each effect renders the same as one built with the
+// setters, with a value other than the default for every parameter. The values of a list differ, so that a swap of two
+// parameters shows. A list of another length is refused, and so is a type that nn::atk doesn't have.
+void TestMakeEffect()
+{
+    const std::vector<uint8_t> kAux = {0xB0, 48, 0xE1, 120, 0x00, 0xDB, 0, 0xD9, 127, 60, 127, 24, 0xFF};
+    auto delay = std::make_unique<atk::EffectDelay>();
+    delay->SetDelayTimeMax(1000000000);
+    delay->SetChannelMode(atk::EffectBase::ChannelMode::k2Channel);
+    delay->SetDelayTime(5000000);
+    delay->SetInGain(0.9f);
+    delay->SetFeedbackGain(0.2f);
+    delay->SetDryGain(0.1f);
+    delay->SetLowPassAmount(0.3f);
+    delay->SetChannelSpread(0.6f);
+    auto limiter = std::make_unique<atk::EffectLightLimiter>();
+    limiter->SetLookAheadTimeMax(2000000);
+    limiter->SetChannelMode(atk::EffectBase::ChannelMode::k2Channel);
+    limiter->SetAttackTime(40000);
+    limiter->SetReleaseTime(100000000);
+    limiter->SetLookAheadTime(1000000);
+    limiter->SetThreshold(0.05f);
+    limiter->SetInputGain(1.5f);
+    limiter->SetOutputGain(0.8f);
+    auto reverb = std::make_unique<atk::EffectReverb>();
+    reverb->SetChannelMode(atk::EffectBase::ChannelMode::k2Channel);
+    reverb->SetEarlyMode(3);
+    reverb->SetEarlyGain(0.5f);
+    reverb->SetPredelayTime(10000000);
+    reverb->SetLateMode(2);
+    reverb->SetLateGain(0.6f);
+    reverb->SetDecayTime(1500000000);
+    reverb->SetHighFrequencyDecayRatio(0.7f);
+    reverb->SetColoration(0.4f);
+    reverb->SetReverbGain(0.3f);
+    reverb->SetOutGain(0.9f);
+    reverb->SetDryGain(0.1f);
+    const std::vector<float> delay_list = {1000000, 5000, 0.9f, 0.2f, 0.1f, 0.3f, 0.6f, 1};
+    const std::vector<float> limiter_list = {2000, 40, 100000, 1000, 0.05f, 1.5f, 0.8f, 1};
+    const std::vector<float> reverb_list = {3, 0.5f, 10000, 2, 0.6f, 1500000, 0.7f, 0.4f, 0.3f, 0.9f, 0.1f, 1};
+
+    const std::vector<int16_t> delayed = RenderWith(kAux, 100, std::move(delay));
+    const std::vector<int16_t> limited = RenderWith(kAux, 100, std::move(limiter));
+    const std::vector<int16_t> reverberant = RenderWith(kAux, 100, std::move(reverb));
+    const std::string short_list =
+        ErrorOf<std::invalid_argument>([&] { atk::MakeEffect(atk::EffectType::kReverb, delay_list); });
+    const std::string unknown_type =
+        ErrorOf<std::invalid_argument>([&] { atk::MakeEffect(static_cast<atk::EffectType>(3), delay_list); });
+
+    XSFLIB_CHECK(Sounds(delayed) && Sounds(limited) && Sounds(reverberant));
+    XSFLIB_CHECK(RenderWith(kAux, 100, atk::MakeEffect(atk::EffectType::kDelay, delay_list)) == delayed);
+    XSFLIB_CHECK(RenderWith(kAux, 100, atk::MakeEffect(atk::EffectType::kLightLimiter, limiter_list)) == limited);
+    XSFLIB_CHECK(RenderWith(kAux, 100, atk::MakeEffect(atk::EffectType::kReverb, reverb_list)) == reverberant);
+    XSFLIB_CHECK(short_list == "An effect of nn::atk has 8 parameters, not 12.");
+    XSFLIB_CHECK(unknown_type == "nn::atk has no effect of type 3.");
+}
+
 // Whether `model` refuses `snapshot` with std::invalid_argument.
 bool Refuses(atk::ArchiveModel& model, const atk::ArchiveModel::Snapshot& snapshot)
 {
@@ -903,6 +960,7 @@ int main()
     TestAuxSend();
     TestAuxReverb();
     TestRendererEffects();
+    TestMakeEffect();
     TestSnapshotRenders();
     TestSnapshotEveryFrame();
     TestSnapshotPlayers();

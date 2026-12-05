@@ -347,9 +347,8 @@ void EndAtLastEvent(PerformanceBase& out, const FrameState& s, double end_ms, do
     if (finished && EndsAtLastSound(end_ms / 1000.0, std::max(s.TickMs(last_event), s.TickMs(s.tick)) / 1000.0))
     {
         const uint32_t end = s.TickAt(end_ms);
-        seqlib::midi::CutAt(out, end);
+        seqlib::midi::EndAt(out, end);
         drop_from(end);
-        std::erase_if(out.tempo, [end](const auto& tempo) { return tempo.tick > end; });
         out.end_tick = end;
         out.seconds = end_ms / 1000.0;
     }

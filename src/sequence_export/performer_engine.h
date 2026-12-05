@@ -673,6 +673,27 @@ private:
     // sound's send (PerformOptions::fx_sends). A voice holds the sum between 0 and 1.
     int EffectSend(int t, int bus) const;
 
+    // Whether the conversion names an effect on any bus whose sends CC91 takes (PerformOptions::cc91_effects).
+    bool AnyCc91Effect() const;
+
+    // The buses with such an effect, on and with a send from track `t`, a bit for each.
+    uint8_t Cc91Buses(int t) const;
+
+    // Track `t`'s CC91: the sum of its sends to the buses with such an effect, while the effect is on, up to 127.
+    int Cc91Send(int t) const;
+
+    // Sets each bus of PerformOptions::cc91_effects as the sound starts (Cc91Effect::start_preset).
+    void StartCc91Effects();
+
+    // The presets of the effects that the sequence picks in the tick that ends (PresetRule).
+    void PickCc91Presets();
+
+    // Records the buses that the notes of the tick that ends send to (MidiRecorder::cc91_buses_).
+    void RecordCc91Buses();
+
+    // Sets the performance's reverb times from the effects whose sends CC91 takes (steps::SetReverbTimes).
+    void RecordReverbTimes();
+
     // Builds channel `n`'s current preset key. The key uses a controller for the filter if track `t` is in
     // `midi_.earlier_.filter_moves`.
     PresetKey NoteKey(int t, const Note& n) const;
@@ -782,6 +803,12 @@ private:
     std::set<std::pair<int, uint32_t>> endless_loops_;
     std::set<std::pair<int, uint32_t>> limit_loops_;
     std::optional<double> stop_ms_; // SetStop
+
+    // For each bus of PerformOptions::cc91_effects: the preset that the bus has, 0 for none and -1 where it isn't known
+    // (Cc91Effect::start_preset), whether the bus is without the effect, and the times of the presets, at their ticks.
+    std::array<int16_t, 3> cc91_presets_{};
+    std::array<bool, 3> cc91_off_{};
+    std::array<std::vector<seqlib::midi::Performance::ReverbTime>, 3> cc91_picks_{};
 };
 
 } // namespace ntdlib::sequence_export

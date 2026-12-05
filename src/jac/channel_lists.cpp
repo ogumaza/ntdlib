@@ -1,120 +1,86 @@
 // SPDX-License-Identifier: MIT
 
-// The channel managers and their lists of channels: free, playing, releasing and waiting (see channel.cpp).
+#include "ntdlib/jac/channel_lists.h"
 
 #include <cstdint>
-
-#include "jac/channel_internal.h"
-#include "ntdlib/jac/channel.h"
 
 namespace ntdlib::jac
 {
 
-// driverinterface: the managers and the lists.
-
-void Channels::InitGlobalChannels()
+ChannelLists::ChannelLists(uint32_t global, const ChannelListRules& rules) : global_(global), rules_(rules)
 {
-    // InitGlobalChannel (0x2748e0 in main): InitJcs on the global manager, then each channel in its free list, the
-    // last channel first.
-    managers_[kGlobal] = ChannelManager{};
-    for (uint32_t i = 0; i < kChannels; i++)
+}
+
+void ChannelLists::FillGlobal(uint32_t channels)
+{
+    for (uint32_t channel = 0; channel < channels; channel++)
     {
-        Channel& c = channels_[i];
-        c.id = c.id == 0xffff ? 1 : static_cast<uint16_t>(c.id + 1);
-        c.wave = nullptr;
-        c.source = 0;
-        c.mix_configs = kDefaultMixConfigs;
-        c.dsp_channel = kNone;
-        c.next = i == 0 ? kNone : i - 1;
-        c.kind = Channel::kWave;
-        c.moved = false;
-        c.priority = kDefaultPriority;
-        c.release_time = kDefaultReleaseTime;
-        c.pan_calcs = kDefaultPanCalcs;
-        c.time = 0;
-        c.countdown = 0;
-        c.pause = false;
-        c.callback = Channel::kNoCallback;
-        c.sweep = Channel::kNoSweep;
-        c.oscillators = {};
-        c.manager = kGlobal;
-        c.list_manager = kGlobal;
-        c.list = ChannelManager::kFree;
+        ListAdd(global_, ManagerLists::kFree, channel);
+        ChannelAt(channel).manager = global_;
     }
-
-    managers_[kGlobal].lists[ChannelManager::kFree] = kChannels - 1;
-    managers_[kGlobal].count = kChannels;
+    ManagerAt(global_).count = channels;
 }
 
-void Channels::InitManager(uint32_t manager)
+void ChannelLists::InitOneShot(uint32_t manager, uint32_t count)
 {
-    // InitJcs (0x274780 in main).
-    managers_[manager] = ChannelManager{};
-}
-
-void Channels::InitOneShot(uint32_t manager, uint32_t count)
-{
-    // Init_1shot (0x2783c0 in main).
-    if (managers_[manager].count != 0)
+    // Init_1shot (0x2783c0 in main, 0x801aa380 in Luigi's Mansion's main.dol).
+    if (ManagerAt(manager).count != 0)
     {
         FixReleaseAll(manager);
     }
     InitManager(manager);
     FixAlloc(manager, count);
-    managers_[manager].stealing = count != 0;
+    ManagerAt(manager).stealing = count != 0 || rules_.every_manager_steals;
 }
 
-uint32_t Channels::FixAlloc(uint32_t manager, uint32_t count)
+uint32_t ChannelLists::FixAlloc(uint32_t manager, uint32_t count)
 {
     // FixAllocChannel (0x274370 in main): up to `count` channels from the global manager's free list.
-    ChannelManager& global = managers_[kGlobal];
     uint32_t moved = 0;
     while (moved < count)
     {
-        const uint32_t channel = global.lists[ChannelManager::kFree];
+        const uint32_t channel = ListGet(global_, ManagerLists::kFree);
         if (channel == kNone)
         {
             break;
         }
 
-        Channel& c = channels_[channel];
-        global.lists[ChannelManager::kFree] = c.next;
-        ListAdd(manager, ChannelManager::kFree, channel);
-        c.manager = manager;
+        ListAdd(manager, ManagerLists::kFree, channel);
+        ChannelAt(channel).manager = manager;
         moved++;
     }
 
-    managers_[manager].count += moved;
-    global.count -= moved;
+    ManagerAt(manager).count += moved;
+    ManagerAt(global_).count -= moved;
 
     return moved;
 }
 
-void Channels::FixRelease(uint32_t channel)
+void ChannelLists::FixRelease(uint32_t channel)
 {
     // FixReleaseChannel (0x2743e0 in main): into the global manager's free list. The game doesn't cut the channel
     // from its list first.
-    Channel& c = channels_[channel];
-    ListAdd(kGlobal, ChannelManager::kFree, channel);
-    managers_[c.manager].count--;
-    managers_[kGlobal].count++;
-    c.manager = kGlobal;
+    ListChannel& c = ChannelAt(channel);
+    ListAdd(global_, ManagerLists::kFree, channel);
+    ManagerAt(c.manager).count--;
+    ManagerAt(global_).count++;
+    c.manager = global_;
 }
 
-void Channels::FixReleaseAll(uint32_t manager)
+void ChannelLists::FixReleaseAll(uint32_t manager)
 {
     // FixReleaseChannelAll (0x274430 in main). The game never ends the move of the global manager onto itself.
-    if (manager == kGlobal)
+    if (manager == global_)
     {
         return;
     }
 
-    FixMove(manager, kGlobal);
-    managers_[kGlobal].count += managers_[manager].count;
-    managers_[manager].count = 0;
+    FixMove(manager, global_);
+    ManagerAt(global_).count += ManagerAt(manager).count;
+    ManagerAt(manager).count = 0;
 }
 
-void Channels::FixMoveAll(uint32_t from, uint32_t to)
+void ChannelLists::FixMoveAll(uint32_t from, uint32_t to)
 {
     // FixMoveChannelAll (0x2745e0 in main).
     if (from == to)
@@ -123,61 +89,41 @@ void Channels::FixMoveAll(uint32_t from, uint32_t to)
     }
 
     FixMove(from, to);
-    managers_[to].count += managers_[from].count;
-    managers_[from].count = 0;
-    managers_[to].allocations += managers_[from].allocations;
-    managers_[from].allocations = 0;
+    ManagerAt(to).count += ManagerAt(from).count;
+    ManagerAt(from).count = 0;
+    if (rules_.move_allocations)
+    {
+        ManagerAt(to).allocations += ManagerAt(from).allocations;
+        ManagerAt(from).allocations = 0;
+    }
 }
 
-void Channels::FixMove(uint32_t from, uint32_t to)
+void ChannelLists::FixMove(uint32_t from, uint32_t to)
 {
     // Each list's channels in turn, each at the head of the same list of `to`. A channel that plays or releases is
     // marked as moved. A waiting channel that holds a slot of the queue loses the slot and goes into the free list.
-    ChannelManager& m = managers_[from];
-    for (const uint8_t list : {ChannelManager::kFree, ChannelManager::kActive, ChannelManager::kReleasing})
+    for (uint8_t list = ManagerLists::kFree; list < ManagerLists::kLists; list++)
     {
-        while (m.lists[list] != kNone)
+        for (uint32_t channel = ListGet(from, list); channel != kNone; channel = ListGet(from, list))
         {
-            const uint32_t channel = m.lists[list];
-            Channel& c = channels_[channel];
-            m.lists[list] = c.next;
-            ListAdd(to, list, channel);
+            ListChannel& c = ChannelAt(channel);
             c.manager = to;
-            if (list != ChannelManager::kFree)
+            if (list == ManagerLists::kActive || list == ManagerLists::kReleasing)
             {
                 c.moved = true;
             }
-        }
-    }
 
-    const uint32_t count = waits_.count;
-    const uint32_t top = waits_.top;
-    while (m.lists[ChannelManager::kWaiting] != kNone)
-    {
-        const uint32_t channel = m.lists[ChannelManager::kWaiting];
-        Channel& c = channels_[channel];
-        m.lists[ChannelManager::kWaiting] = c.next;
-        uint8_t list = ChannelManager::kWaiting;
-        for (uint32_t k = 0; k < count; k++)
-        {
-            const uint32_t slot = (top + k) & (WaitQueue::kSize - 1);
-            if (waits_.channels[slot] == channel)
-            {
-                waits_.channels[slot] = kNone;
-                list = ChannelManager::kFree;
-                break;
-            }
+            const bool queued = list == ManagerLists::kWaiting && LeaveQueue(channel);
+            ListAdd(to, queued ? uint8_t{ManagerLists::kFree} : list, channel);
         }
-        ListAdd(to, list, channel);
-        c.manager = to;
     }
 }
 
-uint32_t Channels::ListCount(uint32_t manager, uint8_t list) const
+uint32_t ChannelLists::ListCount(uint32_t manager, uint8_t list) const
 {
     // List_CountChannel (0x274270 in main).
     uint32_t count = 0;
-    for (uint32_t channel = managers_[manager].lists[list]; channel != kNone; channel = channels_[channel].next)
+    for (uint32_t channel = ManagerAt(manager).lists[list]; channel != kNone; channel = ChannelAt(channel).next)
     {
         count++;
     }
@@ -185,16 +131,16 @@ uint32_t Channels::ListCount(uint32_t manager, uint8_t list) const
     return count;
 }
 
-int32_t Channels::ListCut(uint32_t channel)
+int32_t ChannelLists::ListCut(uint32_t channel)
 {
     // List_CutChannel (0x2742a0 in main). The game reads through a null list and crashes. The model gives -1.
-    Channel& c = channels_[channel];
+    ListChannel& c = ChannelAt(channel);
     if (c.list_manager == kNone)
     {
         return -1;
     }
 
-    uint32_t& head = managers_[c.list_manager].lists[c.list];
+    uint32_t& head = ManagerAt(c.list_manager).lists[c.list];
     if (head == channel)
     {
         head = c.next;
@@ -203,12 +149,12 @@ int32_t Channels::ListCut(uint32_t channel)
     }
 
     int32_t place = 0;
-    for (uint32_t before = head; before != kNone; before = channels_[before].next)
+    for (uint32_t before = head; before != kNone; before = ChannelAt(before).next)
     {
         place++;
-        if (channels_[before].next == channel)
+        if (ChannelAt(before).next == channel)
         {
-            channels_[before].next = c.next;
+            ChannelAt(before).next = c.next;
             c.list_manager = kNone;
             return place;
         }
@@ -217,27 +163,27 @@ int32_t Channels::ListCut(uint32_t channel)
     return -1;
 }
 
-uint32_t Channels::ListGet(uint32_t manager, uint8_t list)
+uint32_t ChannelLists::ListGet(uint32_t manager, uint8_t list)
 {
     // List_GetChannel (0x274300 in main).
-    uint32_t& head = managers_[manager].lists[list];
+    uint32_t& head = ManagerAt(manager).lists[list];
     const uint32_t channel = head;
     if (channel != kNone)
     {
-        head = channels_[channel].next;
-        channels_[channel].list_manager = kNone;
+        head = ChannelAt(channel).next;
+        ChannelAt(channel).list_manager = kNone;
     }
 
     return channel;
 }
 
-void Channels::ListAddTail(uint32_t manager, uint8_t list, uint32_t channel)
+void ChannelLists::ListAddTail(uint32_t manager, uint8_t list, uint32_t channel)
 {
     // List_AddChannelTail (0x274320 in main).
-    Channel& c = channels_[channel];
+    ListChannel& c = ChannelAt(channel);
     c.list_manager = manager;
     c.list = list;
-    uint32_t& head = managers_[manager].lists[list];
+    uint32_t& head = ManagerAt(manager).lists[list];
     if (head == kNone)
     {
         head = channel;
@@ -245,59 +191,118 @@ void Channels::ListAddTail(uint32_t manager, uint8_t list, uint32_t channel)
     else
     {
         uint32_t last = head;
-        while (channels_[last].next != kNone)
+        while (ChannelAt(last).next != kNone)
         {
-            last = channels_[last].next;
+            last = ChannelAt(last).next;
         }
-        channels_[last].next = channel;
+        ChannelAt(last).next = channel;
     }
     c.next = kNone;
 }
 
-void Channels::ListAdd(uint32_t manager, uint8_t list, uint32_t channel)
+void ChannelLists::ListAdd(uint32_t manager, uint8_t list, uint32_t channel)
 {
     // List_AddChannel (0x274350 in main).
-    Channel& c = channels_[channel];
-    uint32_t& head = managers_[manager].lists[list];
+    ListChannel& c = ChannelAt(channel);
+    uint32_t& head = ManagerAt(manager).lists[list];
     c.list_manager = manager;
     c.list = list;
     c.next = head;
     head = channel;
 }
 
-// driverinterface: the channels' levels and their DSP channels.
-
-void Channels::InitChannel(uint32_t channel)
+void ChannelLists::Move(uint32_t from, uint32_t list, uint32_t to)
 {
-    // Channel_Init (0x274800 in main). The settings of the mixers, the priority, the release and the pans' types come
-    // from the manager.
-    Channel& c = channels_[channel];
-    c.kind = Channel::kWave;
-    c.moved = false;
-    c.time = 0;
-    c.countdown = 0;
-    c.wave = nullptr;
-    c.source = 0;
-    c.callback = Channel::kNoCallback;
-    c.sweep = Channel::kNoSweep;
-    if (c.manager != kNone)
+    const uint32_t channel = ListGet(from, ManagerLists::kFree);
+    if (channel == kNone)
     {
-        const ChannelManager& m = managers_[c.manager];
-        c.mix_configs = m.mix_configs;
-        c.priority = m.priority;
-        c.release_time = m.release_time;
-        c.pan_calcs = m.pan_calcs;
+        return;
+    }
+
+    ManagerAt(from).count--;
+    ListAdd(list, ManagerLists::kFree, channel);
+    ManagerAt(to).count++;
+    ChannelAt(channel).manager = to;
+}
+
+void ChannelLists::GiveBack(uint32_t manager, uint32_t parent)
+{
+    if (ManagerAt(manager).count != 0)
+    {
+        Move(manager, parent, parent);
+    }
+}
+
+ChannelLists::Taken ChannelLists::Take(uint32_t manager)
+{
+    // Get_LogicalChannel (0x279330 in main, 0x801ab5a0 in Luigi's Mansion's main.dol).
+    Taken taken{.channel = ListGet(manager, ManagerLists::kFree)};
+    if (taken.channel != kNone || FixAlloc(manager, 1) == 0)
+    {
+        return taken;
+    }
+
+    ManagerLists& m = ManagerAt(manager);
+    m.allocations++;
+    taken.channel = ListGet(manager, ManagerLists::kFree);
+    if (!m.stealing)
+    {
+        return taken;
+    }
+
+    taken.stopped = ListGet(manager, ManagerLists::kReleasing);
+    if (taken.stopped == kNone)
+    {
+        taken.stopped = ListGet(manager, ManagerLists::kActive);
+    }
+    if (taken.stopped != kNone)
+    {
+        ListAdd(manager, ManagerLists::kWaiting, taken.stopped);
+    }
+
+    return taken;
+}
+
+bool ChannelLists::MoveToReleasing(uint32_t channel)
+{
+    if (ListCut(channel) == -1)
+    {
+        return false;
+    }
+
+    ListAddTail(ChannelAt(channel).manager, ManagerLists::kReleasing, channel);
+
+    return true;
+}
+
+void ChannelLists::MoveToFree(uint32_t channel)
+{
+    if (ListCut(channel) != -1)
+    {
+        ListAdd(ChannelAt(channel).manager, ManagerLists::kFree, channel);
+    }
+}
+
+bool ChannelLists::End(uint32_t channel)
+{
+    const uint32_t manager = ChannelAt(channel).manager;
+    if (ListCut(channel) == -1)
+    {
+        return false;
+    }
+
+    ManagerLists& m = ManagerAt(manager);
+    if (m.allocations != 0)
+    {
+        m.allocations--;
+        FixRelease(channel);
     }
     else
     {
-        c.mix_configs = kDefaultMixConfigs;
-        c.release_time = kDefaultReleaseTime;
-        c.priority = kDefaultPriority;
-        c.pan_calcs = kDefaultPanCalcs;
+        ListAdd(manager, ManagerLists::kFree, channel);
     }
-    c.id = c.id == 0xffff ? 1 : static_cast<uint16_t>(c.id + 1);
-    c.oscillators = {};
-    c.pause = false;
+
+    return true;
 }
 
 } // namespace ntdlib::jac

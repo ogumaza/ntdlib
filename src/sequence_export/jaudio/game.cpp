@@ -38,9 +38,11 @@
 #include "ntdlib/jaudio/aaf.h"
 #include "ntdlib/jaudio/barc.h"
 #include "ntdlib/jaudio/chord_files.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/galaxy_states.h"
 #include "ntdlib/jaudio/jac_effects.h"
 #include "ntdlib/jaudio/jmap.h"
+#include "ntdlib/jaudio/jungle_beat_ports.h"
 #include "ntdlib/jaudio/jungle_beat_states.h"
 #include "ntdlib/jaudio/luigis_mansion_states.h"
 #include "ntdlib/jaudio/pikmin2_pieces.h"
@@ -328,6 +330,78 @@ void AddGalaxyStates(std::span<const ntdlib::jaudio::GalaxyState> states, GameRu
             state.child_volumes[static_cast<uint8_t>(galaxy.quiet_child)] = galaxy.quiet_volume;
         }
         rules.arrangements.push_back({galaxy.sound, std::string(galaxy.suffix.substr(1)), state});
+    }
+}
+
+// The filters that several games give their FX lines: one tap, and the two taps of the BGM layer that Super Mario
+// Galaxy and Donkey Kong Jungle Beat share.
+constexpr std::array<int16_t, 8> kOneTapFilter = {0, 0, 0, 0, 0, 0, 0x3fff, 0};
+constexpr std::array<int16_t, 8> kGalaxyFilter = {0, 0x1000, 0, 0, 0, 0, 0x3fff, 0};
+
+// The FX lines of a game whose four lines have one delay and one filter. Lines 0 and 2 go to the left side at `level`,
+// and lines 1 and 3 to the right side.
+GameFxLines LinesBySide(uint16_t subframes, uint16_t level, const std::array<int16_t, 8>& filter)
+{
+    GameFxLines fx;
+    for (std::size_t line = 0; line < fx.lines.size(); line++)
+    {
+        const uint16_t bus = line % 2 == 0 ? ntdlib::jaudio::kLeftBus : ntdlib::jaudio::kRightBus;
+        fx.lines[line] = {.flags = 1, .subframes = subframes, .buses = {bus}, .levels = {level}, .filter = filter};
+    }
+
+    return fx;
+}
+
+// Pikmin's FX lines. At start-up, the function at 0x80017100 in the GameCube's main.dol sets them from the table at
+// 0x802259e8, and the one at 0x8001a260 in the Wii's from 0x80315608. Line 0 delays by 50 sub-frames and goes to the
+// centre. Line 1 is off. Line 2 delays by 40 sub-frames and plays its sends without the filter. On the GameCube it goes
+// to the centre, and line 3 is off. On the Wii, lines 2 and 3 go to the left and the right side.
+GameFxLines PikminFxLines(bool wii)
+{
+    constexpr uint16_t kCenter = ntdlib::jaudio::kFxLineSends[10];
+    constexpr std::array<int16_t, 8> kFilter = {0, 0x78, 0xfa, 0x1f4, 0x3e8, 0xfa0, 0xfa0, 0xfa0};
+
+    GameFxLines fx;
+    fx.lines[0] = {.flags = 1,
+                   .subframes = 50,
+                   .buses = {kCenter},
+                   .levels = {0x6000},
+                   .filter = {0, 0, 0, 0x1f4, 0x3e8, 0xfa0, 0x1b58, 0x1f40}};
+    fx.lines[2] = {.flags = 2, .subframes = 40, .buses = {kCenter}, .levels = {0x3fff}, .filter = kFilter};
+    if (wii)
+    {
+        fx.lines[2].buses = {ntdlib::jaudio::kLeftBus};
+        fx.lines[3] = fx.lines[2];
+        fx.lines[3].buses = {ntdlib::jaudio::kRightBus};
+    }
+
+    return fx;
+}
+
+// Super Mario Galaxy 2's FX lines. Lines 0 and 1 delay by 69 sub-frames, line 2 by 100 and line 3 by 85. Each goes to a
+// side, and at a lower level into the other line of its pair.
+GameFxLines Galaxy2FxLines()
+{
+    constexpr uint16_t kOther = 0x30a1;
+
+    GameFxLines fx = LinesBySide(69, 0x7fff, {0x625, -0x745, 0x625, -0x626, -0x508, 0x1808, 0x28cd, -0xf18});
+    for (std::size_t line = 0; line < fx.lines.size(); line++)
+    {
+        fx.lines[line].buses[1] = ntdlib::jaudio::kFxLineBuses[line ^ 1];
+        fx.lines[line].levels[1] = kOther;
+    }
+    fx.lines[2].subframes = 100;
+    fx.lines[3].subframes = 85;
+
+    return fx;
+}
+
+// Sets the echo of `rules` to that of their FX lines at their voice level, once both are known.
+void DeriveEcho(GameRules& rules)
+{
+    if (rules.fx_lines && rules.voice_level)
+    {
+        rules.echo = EchoLineOf(*rules.fx_lines, *rules.voice_level);
     }
 }
 
@@ -645,6 +719,11 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
 
     if (std::ranges::find(kJungleBeat, archive_sha1) != kJungleBeat.end())
     {
+        // At start-up, the function at 0x802439cc in the USA release's main.dol passes the FX lines in the table at
+        // 0x803b2cf8 to JASDsp::setFXLine (0x80014dc0). The table contains the lines of Super Mario Galaxy. The Wii
+        // release passes the same lines from the table at 0x8045c2d8.
+        rules.fx_lines = LinesBySide(64, 0x7000, kGalaxyFilter);
+
         // The game starts its music through its BGM player (0x80253a7c in the USA release's main.dol). The player gives
         // the piece its first states at once (0x80253d20): the first state of its row of the table at 0x8035223c, then
         // the first of its row of the table at 0x803533bc. The table at 0x80351e58 gives 44 pieces their rows, by the
@@ -717,36 +796,15 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
             rules.category_volumes[8] = 1.5f;
         }
 
-        // Some effects' sequences add a value at port 0xb to a key. The game's code writes the value as it starts the
-        // effect. Most effects start by name with a count (0x8022f968 in the GameCube's main.dol, 0x80260f20 in the
-        // Wii's). The audio manager's start of a sound with a count (0x8023f98c, 0x802678b0 on the Wii) writes the
-        // count to port 0xb of some of them (0x802405ac, 0x802686b0). Some of the game's objects write a value there
-        // after they start an effect (0x8024658c, 0x8026e2b0). The values below are the first that the game's code
-        // gives the effects whose first value isn't 0. In both releases, JA_SE_BEAT_POINT_ADD (0x37) takes the points
-        // added so far + 60 (0x802400c8, 0x80268124). They start at 0 (0x80240064, 0x802680b4). No code sets the
-        // limit below which the points rise. The game therefore never reaches the start.
-        // JA_SE_OBJ_SOUND_BLOCK_DISAPPEAR (0x4000f) takes the entry of a table (8, 4, 1, 0 at 0x803f09a0, 0x80500780)
-        // for the block's step. The step starts at 0 (0x802438cc, 0x8026aa10).
-        rules.ports[0x37] = {{0xb, 60}};
-        rules.ports[0x4000f] = {{0xb, 8}};
-        if (archive_sha1 == kJungleBeat[0])
+        // Some effects' sequences add a value at port 0xb to a key. Each plays the first value that the game's code
+        // writes there (ntdlib/jaudio/jungle_beat_ports.h).
+        const std::span<const ntdlib::jaudio::JungleBeatPortValue> port_values =
+            archive_sha1 == kJungleBeat[1]
+                ? std::span<const ntdlib::jaudio::JungleBeatPortValue>(ntdlib::jaudio::kJungleBeatWiiPortValues)
+                : ntdlib::jaudio::kJungleBeatPortValues;
+        for (const ntdlib::jaudio::JungleBeatPortValue& port_value : port_values)
         {
-            // On the GameCube, JA_SE_PAUSE_MENU_CLAP_PARAM (0x8e) takes the pause menu's setting of the microphone
-            // + 1 after each step of the setting (0x801c8964). A new save gives the setting 6 (0x8021ddf4, 0x801c87f4).
-            // The menu checks a step down first (0x801c8de4), to 5.
-            rules.ports[0x8e] = {{0xb, 6}};
-        }
-        else
-        {
-            // On the Wii, JA_SE_PAUSE_MENU_CLAP_PARAM (0x8e) takes the opening ceremony's count of hits + 1
-            // (0x801cf75c). The count starts at 0 (0x801ced3c). JA_SE_STAGE_RESULT_DEC (0xcc) always takes 7
-            // (0x801d53c0). JA_SE_BLACK_FAIRY_REFLECT (0x169) takes (the reflections + 1) * 2 (0x8013c4a0). They start
-            // at 0 (0x8013a5b8). JA_SE_MOOSHIN_CONTINUOUS_JUMP_H (0x18a) takes a count of jumps from 8 (0x802123dc).
-            // The count starts at 0 (0x801e4db4) and rises by 1 after each jump's effect (0x801e5370).
-            rules.ports[0x8e] = {{0xb, 1}};
-            rules.ports[0xcc] = {{0xb, 7}};
-            rules.ports[0x169] = {{0xb, 2}};
-            rules.ports[0x18a] = {{0xb, 8}};
+            rules.ports[port_value.effect] = {{ntdlib::jaudio::kJungleBeatEffectPort, port_value.value}};
         }
     }
 
@@ -812,7 +870,8 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // time. A voice at a volume of 1 gets a mixer volume of 12000: JASDriver::getChannelLevel_dsp (0x8002c328)
         // returns the halfword at 0x80539bd0. The game mixes each voice at twice its samples times the mixer volume in
         // 32768ths.
-        rules.echo = EchoLine{64, 0x3fff / 32768.0f, 0x6000 / 32768.0f, 2.0f * 12000.0f / 32768.0f};
+        rules.fx_lines = LinesBySide(64, 0x6000, kOneTapFilter);
+        rules.voice_level = 2.0f * 12000.0f / 32768.0f;
 
         // When the game starts JA_BGM_SELECT (0x0100001a) as its music, the function at 0x80459674 in the USA
         // release's main.dol calls JASTrack::mute (0x80037f1c) on the children of the piece's track 0 just after
@@ -895,8 +954,21 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // moves the generator's state. A number therefore depends on the time at which the game draws it.
         rules.timed_random = true;
 
+        // A root track's channel manager takes 24 channels (0x801a9960), and any other track's takes none (0x801a9b70).
+        // A note of a track without a free channel stops the oldest note of the track (0x801ab5a0).
+        rules.root_channels = 24;
+
+        // A channel takes its manager's settings at each update, released or not, until it moves to another manager
+        // (UpdateEffecterParam, 0x801a00e0 to 0x801a0150).
+        rules.releases_follow = true;
+
+        // The tick rate is the tempo times the timebase over 60 times 32028.5 / 80 (0x801a71a0 to 0x801a71ec, with the
+        // rate at 0x804d7900).
+        rules.tick_output_rate = 32028.5f;
+
         // The game's oscroute (0x801a87a0) and simpleadsr (0x801aa1a0) differ from The Wind Waker's. Nobody has read
-        // how its notes take the routes.
+        // how its notes take the routes. The sound leaves the routed oscillators out. The channel managers still count
+        // a routed oscillator, as the game's code does (Channel::routed_osc).
         rules.track_oscillator_routes = false;
     }
 
@@ -949,8 +1021,7 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // mixer's levels through JASDriver::setMixerLevel (0x800a4808) at 0x803386cc: 0.9 for the channels and 3.9 for
         // the DSP. The Wii's release does the same at 0x803b8974. The levels become 14745 and 15974 (0x800aa860). A
         // voice at a volume of 1 then reaches the output at 14745/65536 times 15974/4096 of its samples.
-        rules.echo = EchoLine{48, 24075 / 32768.0f, 0x1000 / 32768.0f * (1.0f + 2.0f * 0x6784 / 32768.0f),
-                              14745.0f / 65536.0f * 15974.0f / 4096.0f};
+        rules.voice_level = 14745.0f / 65536.0f * 15974.0f / 4096.0f;
 
         // The other pieces' roots wait between polls for as many ticks as call 0x2e00 gives
         // (SeqTrackRoot::beatUpdate, 0x803428c8). The time is 60 ticks (0x80342368). PikSceneMgr::initMainBgm halves
@@ -1049,6 +1120,8 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
 
     if (std::ranges::find(kPikmin, archive_sha1) != kPikmin.end())
     {
+        rules.fx_lines = PikminFxLines(archive_sha1 == kPikmin[1]);
+
         // New Play Control! Pikmin on the Wii has the GameCube release's sound code at other addresses. The Wii's
         // main.dol names the same 17 sequences. Jac_PlayBgm is at 0x8001c200, Jac_ChangeBgmTrackVol at 0x8001c7c0, and
         // Jac_Orima_Formation at 0x8001b8c0. The tables of children's masks and volumes (0x80315d50 and 0x80315da0)
@@ -1169,6 +1242,13 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
 
     if (archive_sha1 == kDoubleDash)
     {
+        // At start-up, the function at 0x80122d58 in the USA release's main.dol passes the first of four sets of FX
+        // lines to JASDsp::setFXLine (0x80095384), from 0x8034a098. Lines 2 and 3 have no level there. The other sets
+        // have the same lines 0 and 1.
+        rules.fx_lines = LinesBySide(64, 0x6000, kOneTapFilter);
+        rules.fx_lines->lines[2].levels = {};
+        rules.fx_lines->lines[3].levels = {};
+
         // The game reads its sound table by the first layouts. The function at 0x80120080 in the USA release's main.dol
         // compares an entry's type with 0x10 (an effect of the sequence collection), 0x20 (a sequence block) and 0x30
         // (a stream). For each, it divides the entry's ninth byte by 255 for the sound's volume.
@@ -1266,11 +1346,11 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // HD mixes on the CPU at 48 kHz, in sub-frames of 80 samples. Its reader of the FX configurations (0x02c11398
         // in HD's executable, version 81) scales each length by 10/7. The delay of 64 becomes 91 sub-frames, 151.7 ms.
         // At start-up, HD's setFXLine (0x02b0c5ec) sets its six lines from the first configuration, with the Wii's tap
-        // and output. Its mixer (0x02b08928) mixes them. HD's level (0x1012b72c) holds 12000. In these rules'
-        // sub-frames, 151.7 ms is 61.
+        // and output. Its mixer (0x02b08928) mixes them. HD's level (0x1012b72c) holds 12000.
         const float level = archive_sha1 == kTwilightPrincessGameCube ? 16225.0f : 12000.0f;
-        const uint32_t delay = options.wii_u ? 61 : 64;
-        rules.echo = EchoLine{delay, 0x3fff / 32768.0f, 0x6000 / 32768.0f, 2.0f * level / 32768.0f};
+        rules.fx_lines = LinesBySide(options.wii_u ? 91 : 64, 0x6000, kOneTapFilter);
+        rules.fx_lines->rate = options.wii_u ? 48000.0 : kGameDspRate;
+        rules.voice_level = 2.0f * level / 32768.0f;
     }
 
     if (std::ranges::find(kCrossbowTraining, archive_sha1) != kCrossbowTraining.end())
@@ -1306,7 +1386,8 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // Z2FxLineMgr::initDataArc (0x8015da80) passes the archive's first FX configuration to JASDsp::setFXLine
         // (0x801442fc) for all four FX lines, from 0x8015df98 and 0x8015e030. The lines are the same as in Twilight
         // Princess. JASDriver::getChannelLevel_dsp (0x8014494c) returns 12000.
-        rules.echo = EchoLine{64, 0x3fff / 32768.0f, 0x6000 / 32768.0f, 2.0f * 12000.0f / 32768.0f};
+        rules.fx_lines = LinesBySide(64, 0x6000, kOneTapFilter);
+        rules.voice_level = 2.0f * 12000.0f / 32768.0f;
     }
 
     if (archive_sha1 == kGalaxy || archive_sha1 == kGalaxy2)
@@ -1390,20 +1471,13 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         rules.unplayed_groups.insert(0x0101);
 
         // At start-up, AudEffector::initFxLine (0x80030ae0 in Galaxy's main.dol) passes the four FX lines in the
-        // table at 0x80551b58 to JASDsp::setFXLine (0x804957b4). Galaxy 2 does the same at 0x80084254 with the table at
-        // 0x8066b930 (setFXLine at 0x80592110). A line delays an effect send and passes it through a filter of eight
-        // taps. The filter's output feeds back into the line and goes to the mix. Galaxy's lines delay by 64
-        // sub-frames. Their filter has two taps, 0x1000 and 0x3fff. Each line goes to one side at 0x7000. Galaxy 2's
-        // lines 0 and 1 delay by 69 sub-frames, and lines 2 and 3 by 100 and 85. Their filter's taps are 0x0625,
-        // -0x0745, 0x0625, -0x0626, -0x0508, 0x1808, 0x28cd and -0x0f18. Lines 0 and 1 go to the two sides at 0x7fff,
-        // and to two other buses at 0x30a1. The performer plays lines 0 and 1 as the left and the right line. It keeps
-        // one gain for a filter: the filter's largest gain over the frequencies. That gain is 0.625 for Galaxy's, at
-        // 0 Hz, and 0.514 for Galaxy 2's, at 10 kHz. No frequency of the game's echo then falls silent later than the
-        // performer's echo. JASDriver::getChannelLevel_dsp (0x80495c9c, 0x80592680) gives a voice at a volume of 1 a
-        // mixer volume of 12000 in both games.
-        rules.echo = archive_sha1 == kGalaxy
-                         ? EchoLine{64, 0x4fff / 32768.0f, 0x7000 / 32768.0f, 2.0f * 12000.0f / 32768.0f}
-                         : EchoLine{69, 0.5135f, 0x7fff / 32768.0f, 2.0f * 12000.0f / 32768.0f};
+        // table at 0x80551b58 to JASDsp::setFXLine (0x804957b4). Galaxy 2 does the same at 0x80084250 with the table at
+        // 0x8066b930 (setFXLine at 0x80592110). The static constructor at 0x80084410 fills that table. About 19 of the
+        // stages use a second table (0x8066b9b0, through 0x80084280) with other filters.
+        // JASDriver::getChannelLevel_dsp (0x80495c9c, 0x80592680) gives a voice at a volume of 1 a mixer volume of
+        // 12000 in both games.
+        rules.fx_lines = archive_sha1 == kGalaxy ? LinesBySide(64, 0x7000, kGalaxyFilter) : Galaxy2FxLines();
+        rules.voice_level = 2.0f * 12000.0f / 32768.0f;
 
         // When the player plays as Luigi, AudSceneMgr::setPlayerModeLuigi (0x80031fc8 in Galaxy's main.dol, 0x800858d0
         // in Galaxy 2's) sets the scene manager's player mode to 2. Once AudSystem::startSound (0x80026d54, 0x80078cc0)
@@ -1435,7 +1509,15 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         rules.volume_table = GameRules::VolumeTable{"Info/BgmParam.arc", "BgmParam.bcsv", "SoundIdName", "Volume"};
     }
 
+    DeriveEcho(rules);
+
     return rules;
+}
+
+void SetFxLines(GameRules& rules, const GameFxLines& fx)
+{
+    rules.fx_lines = fx;
+    DeriveEcho(rules);
 }
 
 Game Game::FromFolder(const fs::path& baa, const std::string& program, const GameOptions& options)
@@ -1716,6 +1798,16 @@ void Game::OpenArchive(std::vector<uint8_t> bytes)
     archive_sha1_ = xsflib::Sha1::Hex(xsflib::Sha1::Of(bytes));
     rules_ = RulesOf(archive_sha1_, options_);
 
+    // The reader of the FX scenes in a port can change them. The one of Twilight Princess HD does.
+    if (ntdlib::jaudio::IsAaf(bytes) && !options_.wii_u)
+    {
+        if (const std::optional<ntdlib::jaudio::FxLines> lines = ntdlib::jaudio::ReadAafFxLines(bytes))
+        {
+            SetFxLines(rules_, GameFxLines{*lines});
+        }
+    }
+    fx_responses_ = rules_.fx_lines ? std::make_shared<FxResponses>(*rules_.fx_lines) : nullptr;
+
     if (!ntdlib::jaudio::IsAaf(bytes))
     {
         ntdlib::jaudio::BaaOptions layouts;
@@ -1738,6 +1830,7 @@ void Game::OpenBankFile(std::vector<uint8_t> bytes)
 {
     archive_sha1_ = xsflib::Sha1::Hex(xsflib::Sha1::Of(bytes));
     rules_ = RulesOf(archive_sha1_);
+    fx_responses_ = rules_.fx_lines ? std::make_shared<FxResponses>(*rules_.fx_lines) : nullptr;
     jaudio1_ = true;
     jac_ = true;
     rules_.default_release = 0x10;
@@ -1818,14 +1911,20 @@ bool Game::ListsEffects() const
 namespace
 {
 
-// Give `seq` the rules of the game's sound library that each of its sequences plays by.
-void SetLibraryRules(SequenceSound& seq, const GameRules& rules, bool jaudio1, bool jac)
+// Give `seq` the rules of the game's sound library that each of its sequences plays by, and the responses of its FX
+// lines.
+void SetLibraryRules(SequenceSound& seq, const GameRules& rules, const std::shared_ptr<FxResponses>& fx_responses,
+                     bool jaudio1, bool jac)
 {
     seq.default_release = rules.default_release;
     seq.echo = rules.echo;
+    seq.fx_responses = fx_responses;
     seq.jaudio1 = jaudio1;
     seq.squared_track_volume = rules.squared_track_volume;
     seq.timed_random = rules.timed_random;
+    seq.root_channels = rules.root_channels;
+    seq.releases_follow = rules.releases_follow;
+    seq.tick_output_rate = rules.tick_output_rate;
     seq.track_oscillator_routes = rules.track_oscillator_routes;
     seq.callback = rules.callback;
     seq.jac = jac;
@@ -2049,7 +2148,7 @@ void Game::FindSequences()
         const bool from_table = table_volume != table_volumes_.end() && (s.type & 0x40) != 0;
         seq.volume =
             static_cast<float>(from_table ? table_volume->second : s.volume) / (rules_.first_layouts ? 255.0f : 127.0f);
-        SetLibraryRules(seq, rules_, jaudio1_, jac_);
+        SetLibraryRules(seq, rules_, fx_responses_, jaudio1_, jac_);
         const auto start_state = rules_.start_states.find(s.Id());
         if (start_state != rules_.start_states.end())
         {
@@ -2222,7 +2321,7 @@ void Game::FindSequences()
         const std::string name =
             file.name.empty() ? "SEQUENCE_" + std::to_string(file.id) : file.name.substr(0, file.name.rfind('.'));
         SequenceSound seq{name, file.data};
-        SetLibraryRules(seq, rules_, jaudio1_, jac_);
+        SetLibraryRules(seq, rules_, fx_responses_, jaudio1_, jac_);
         seq.zone_filters = true;
         const auto volumes = rules_.child_volumes.find(file.name);
         if (volumes != rules_.child_volumes.end())
@@ -2336,9 +2435,7 @@ std::vector<SequenceSound> Game::JacEffectSounds()
         SequenceSound seq;
         seq.name = std::move(name);
         seq.data = event ? events->data : effects->data;
-        seq.default_release = rules_.default_release;
-        seq.jaudio1 = true;
-        seq.jac = true;
+        SetLibraryRules(seq, rules_, fx_responses_, true, true);
         seq.effect = EffectStart{.slot = track, .number = number, .request = EffectRequest::kPort, .port = port};
         seq.ports = std::move(ports);
         sounds.push_back(std::move(seq));
@@ -2457,7 +2554,7 @@ SequenceSound Game::EffectSound(const SoundEntry& s, std::span<const uint8_t> se
         seq.volume *= volume->second;
     }
     seq.pitch = rules_.effect_parameters ? s.pitch : 1.0f;
-    SetLibraryRules(seq, rules_, true, jac_);
+    SetLibraryRules(seq, rules_, fx_responses_, true, jac_);
     seq.tracks.fill(0);
     seq.tracks[slot >> 4] = static_cast<uint16_t>(1u << (slot & 15));
     seq.effect = EffectStart{.slot = slot, .number = static_cast<uint16_t>(s.resource)};

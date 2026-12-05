@@ -50,6 +50,15 @@ Layout Cut(std::span<const uint8_t> archive, const SndBuild& build, const sar::K
 std::vector<uint8_t> Join(const SndBuild& build, std::span<const commands::Sequence> sequences,
                           std::span<const sar::Piece> pieces, std::span<const sar::Field> fields);
 
+// `sequence` encoded for the joins of an archive whose sequences encode by the rules of `build`. Throws as
+// sar::EncodeSequence does.
+sar::EncodedSequence EncodeSequence(const SndBuild& build, const commands::Sequence& sequence);
+
+// The archive's bytes as Join gives them, with the encodings of the sequences in place of the sequences. Throws as
+// sar::Join with encodings does.
+std::vector<uint8_t> Join(const SndBuild& build, sar::EncodedSequences sequences, std::span<const sar::Piece> pieces,
+                          std::span<const sar::Field> fields);
+
 // Where each of `pieces` starts in `archive`, the bytes that Join made from them, and then where the last one ends.
 // Throws the exceptions of sar::Starts.
 std::vector<std::size_t> Starts(std::span<const uint8_t> archive, std::span<const sar::Piece> pieces);
@@ -67,11 +76,24 @@ std::vector<sar::Piece> ReplaceFile(const SndBuild& build, std::span<const comma
                                     uint32_t file, std::span<const uint8_t> bytes,
                                     std::optional<std::span<const uint8_t>> wave_data = std::nullopt);
 
+// The same, with the encodings of the sequences. Throws as sar::Join with encodings does, and the exceptions of
+// ReplaceFile.
+std::vector<sar::Piece> ReplaceFile(const SndBuild& build, sar::EncodedSequences sequences,
+                                    std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
+                                    uint32_t file, std::span<const uint8_t> bytes,
+                                    std::optional<std::span<const uint8_t>> wave_data = std::nullopt);
+
 // The copies of file `file` in the archive's groups, or of its wave data with `wave_data`, in the order of their
 // starts. `pieces`, with `sequences` and `fields`, join to the archive by the rules of `build`. A copy names no group's
 // file: an RSAR's groups have none. Empty for a file that no group holds, and for a file without wave data. Throws
 // xsflib::FormatError if the tables can't be read.
 std::vector<sar::FileCopy> FileCopies(const SndBuild& build, std::span<const commands::Sequence> sequences,
+                                      std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
+                                      uint32_t file, bool wave_data = false);
+
+// The same, with the encodings of the sequences. Throws as sar::Join with encodings does, and the exceptions of
+// FileCopies.
+std::vector<sar::FileCopy> FileCopies(const SndBuild& build, sar::EncodedSequences sequences,
                                       std::span<const sar::Piece> pieces, std::span<const sar::Field> fields,
                                       uint32_t file, bool wave_data = false);
 

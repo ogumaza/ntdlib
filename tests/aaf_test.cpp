@@ -5,6 +5,7 @@
 #include "ntdlib/jaudio/aaf.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xsflib/bytes.h"
@@ -20,6 +22,7 @@
 #include "jaudio_describe.h"
 #include "ntdlib/jaudio/archive.h"
 #include "ntdlib/jaudio/bank.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/rarc.h"
 #include "ntdlib/jaudio/wave_system.h"
 #include "ntdlib/testing/jaudio_files.h"
@@ -401,9 +404,8 @@ std::string Describe(std::span<const uint8_t> aaf)
     return text;
 }
 
-// `aaf` with a table of scenes (type 6) in place of the chunk that the sound library skips. Both take four words. The
-// table goes at the archive's end. Scene n's row gives each category of `rows[n]` its count of slots, and a limit of 1.
-// A little-endian table widens the scenes' offsets to 64 bits.
+// `aaf` with a table of scenes (type 6, WithAafBlock). Scene n's row gives each category of `rows[n]` its count of
+// slots, and a limit of 1. A little-endian table widens the scenes' offsets to 64 bits.
 std::vector<uint8_t> WithScenes(std::vector<uint8_t> aaf, const std::vector<std::vector<uint8_t>>& rows,
                                 bool big_endian = true)
 {
@@ -432,22 +434,7 @@ std::vector<uint8_t> WithScenes(std::vector<uint8_t> aaf, const std::vector<std:
         }
     }
 
-    // The skipped chunk's words: its type 0x10, then 5, 6 and the 0 that ends it.
-    std::vector<uint8_t> skipped;
-    for (const uint32_t word : {0x10u, 5u, 6u, 0u})
-    {
-        put32(skipped, skipped.size(), word);
-    }
-
-    const auto found = std::ranges::search(aaf, skipped);
-    const auto at = static_cast<std::size_t>(found.begin() - aaf.begin());
-    put32(aaf, at, 6);
-    put32(aaf, at + 4, static_cast<uint32_t>(aaf.size()));
-    put32(aaf, at + 8, static_cast<uint32_t>(table.size()));
-    put32(aaf, at + 12, 0);
-    aaf.insert(aaf.end(), table.begin(), table.end());
-
-    return aaf;
+    return files::WithAafBlock(std::move(aaf), 6, table, big_endian);
 }
 
 // The message with which AafEffectSlotCounts rejects the archive, or an empty one.
@@ -484,6 +471,43 @@ void TestEffectSlots()
     XSFLIB_CHECK(SlotRefusal(past) == "the AAF archive is damaged");
 }
 
+// The FX lines of an archive's first FX scene. A line without a buffer is off. The delay is no longer than the buffer.
+// The buses come from JASDsp's table. A bus past the table's end is refused.
+void TestFxLines()
+{
+    // Without FX scenes, and with a block of no scenes, the archive sets up no lines.
+    const std::vector<uint8_t> plain = files::AafFile(kSounds, {});
+    XSFLIB_CHECK(!jaudio::ReadAafFxLines(plain));
+    XSFLIB_CHECK(!jaudio::ReadAafFxLines(files::WithAafBlock(plain, 7, {0, 0, 0, 0})));
+    XSFLIB_CHECK(!jaudio::ReadAafFxLines(files::WithAafBlock(plain, 7, {})));
+
+    std::array<files::AafFxLineSpec, 4> specs;
+    specs[0] = {32, 1, 24, {0, 7}, {0x2000, 0x8000}, {1, -2, 3, -4, 5, -6, 0x3fff, -0x8000}};
+    specs[1] = {16, 3, 80, {1, 11}, {1, 2}, {}};
+    specs[2] = {0, 1, 8, {2, 3}, {3, 4}, {1}};
+    specs[3] = {8, 0, 8, {4, 10}, {5, 6}, {}};
+    for (const bool big_endian : {true, false})
+    {
+        const std::vector<uint8_t> aaf = files::AafFile(kSounds, {}, 5, {}, big_endian);
+        const std::optional<jaudio::FxLines> lines =
+            jaudio::ReadAafFxLines(files::WithAafBlock(aaf, 7, files::AafFxScenes(specs, big_endian), big_endian));
+        XSFLIB_CHECK(lines.has_value());
+        if (!lines)
+        {
+            return;
+        }
+        XSFLIB_CHECK((*lines)[0] == (jaudio::FxLine{1, 24, {0x0d00, 0x0f40}, {0x2000, 0x8000}, specs[0].filter}));
+        XSFLIB_CHECK((*lines)[1] == (jaudio::FxLine{3, 16, {0x0d60, 0}, {1, 2}, {}}));
+        XSFLIB_CHECK((*lines)[2] == jaudio::FxLine{});
+        XSFLIB_CHECK((*lines)[3] == (jaudio::FxLine{0, 8, {0x0e80, 0x09a0}, {5, 6}, {}}));
+    }
+
+    specs[0].sends[1] = 12;
+    const std::vector<uint8_t> past = files::WithAafBlock(plain, 7, files::AafFxScenes(specs));
+    XSFLIB_CHECK(ErrorOf([&] { jaudio::ReadAafFxLines(past); }) ==
+                 "an FX line sends to a bus past the end of the table of buses");
+}
+
 // A little-endian archive in the layout of the Switch's release of Pikmin 2 gives what the big-endian one gives. Its
 // block of type 5 comes before the lists. A reader that took the block as 12 bytes would miss the lists.
 void TestLittleEndian()
@@ -515,6 +539,7 @@ int main()
     TestDamaged();
     TestEffectsSequence();
     TestEffectSlots();
+    TestFxLines();
     TestSequenceFormat();
     TestEffectFormat();
     TestSequenceIndex();

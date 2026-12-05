@@ -13,8 +13,9 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -45,7 +46,7 @@ constexpr int32_t kAmigaClock = 14317456;
 
 // Return the period of `note`, from C-0, for a sample whose fine tune is `fine_tune`. AmigaPeriod() gives the note's
 // entry in the table of periods, scaled by the fine tune. LinearPeriod() gives a linear period, of 64 steps a note.
-uint32_t AmigaPeriod(MappedBytes image, const PlayerInfo& info, uint32_t note, int fine_tune);
+uint32_t AmigaPeriod(xsflib::MappedBytes image, const PlayerInfo& info, uint32_t note, int fine_tune);
 int LinearPeriod(uint32_t note, int fine_tune);
 
 // Returns the mode in which krapPlay() plays `song`: the mode of the game's table, or else the jingle mode for a
@@ -285,7 +286,7 @@ public:
 protected:
     // Keeps `image`, the bytes that the player reads, and a reference to `info`. Both have to outlive the player. The
     // derived class sets up its mixer and then calls Start().
-    Player(MappedBytes image, const PlayerInfo& info);
+    Player(xsflib::MappedBytes image, const PlayerInfo& info);
 
     // A console's player is copied whole. The base can't be assigned: it keeps a reference.
     Player(const Player&) = default;
@@ -329,7 +330,7 @@ protected:
 
     // What the mixer reads of the player: the bytes, the tables and settings, the module, the channels, the player's
     // status (0 stopped, 2 playing) and the music volume.
-    MappedBytes image_;
+    xsflib::MappedBytes image_;
     const PlayerInfo& info_;
     ModuleInfo module_;
     std::array<Channel, kPlayerChannels> channels_;

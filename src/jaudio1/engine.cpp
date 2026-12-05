@@ -238,7 +238,7 @@ std::optional<std::string> Engine::StartSequence(const SoundFiles::SequenceFile&
     for (std::size_t line = 0; line < files_.FxLines().size(); line++)
     {
         const FxLine& fx = files_.FxLines()[line];
-        if (fx.buffer_subframes == 0)
+        if (fx.flags == 0)
         {
             continue;
         }

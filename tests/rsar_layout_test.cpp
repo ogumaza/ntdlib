@@ -17,13 +17,16 @@
 #include "seqlib/testing/check.h"
 #include "xsflib/binary.h"
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/kind_of.h"
 
+#include "layout_encodings.h"
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/commands/units.h"
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/rsar/layout.h"
 #include "ntdlib/rsar/sequence_file.h"
 #include "ntdlib/sar/layout.h"
+#include "ntdlib/sar/refused_file.h"
 #include "ntdlib/sound_build.h"
 #include "ntdlib/testing/layout_edits.h"
 #include "ntdlib/testing/rsar_tools.h"
@@ -31,15 +34,21 @@
 namespace
 {
 
+using layout_encodings::CheckedFileCopies;
+using layout_encodings::CheckedJoin;
+using layout_encodings::CheckedReplaceFile;
+
 namespace rsar_tools = ntdlib::testing::rsar_tools;
 using ntdlib::SndBuild;
 using ntdlib::commands::kOne;
 using ntdlib::rsar::Layout;
 using ntdlib::rsar::SequenceFile;
 using ntdlib::sar::Piece;
+using ntdlib::sar::RefusedFile;
 using ntdlib::sar::SequencePiece;
 using ntdlib::testing::layout_edits::Insert;
 using seqlib::testing::Throws;
+using xsflib::testing::KindOf;
 using Bytes = std::vector<uint8_t>;
 
 // The build of 2007 and the build of June 2008, whose sequences take time prefixes.
@@ -136,7 +145,7 @@ std::vector<uint32_t> SequencesOfPieces(const Layout& layout)
 
 Bytes Join(const Layout& layout, const SndBuild& build = kBuild2008)
 {
-    return ntdlib::rsar::Join(build, layout.sequences, layout.pieces, layout.fields);
+    return CheckedJoin(build, layout.sequences, layout.pieces, layout.fields);
 }
 
 void TestSequenceFile()
@@ -346,9 +355,9 @@ void TestReplaceFile()
     {
         const std::optional<std::span<const uint8_t>> waves =
             wave_data ? std::optional<std::span<const uint8_t>>(*wave_data) : std::nullopt;
-        return ntdlib::rsar::Join(
+        return CheckedJoin(
             kBuild2008, layout.sequences,
-            ntdlib::rsar::ReplaceFile(kBuild2008, layout.sequences, layout.pieces, layout.fields, file, bytes, waves),
+            CheckedReplaceFile(kBuild2008, layout.sequences, layout.pieces, layout.fields, file, bytes, waves),
             layout.fields);
     };
 
@@ -368,7 +377,7 @@ void TestReplaceFile()
     XSFLIB_CHECK(grown == laid);
     const Layout grown_layout = ntdlib::rsar::Cut(grown, kBuild2008);
     const std::vector<ntdlib::sar::FileCopy> copies =
-        ntdlib::rsar::FileCopies(kBuild2008, grown_layout.sequences, grown_layout.pieces, grown_layout.fields, 2);
+        CheckedFileCopies(kBuild2008, grown_layout.sequences, grown_layout.pieces, grown_layout.fields, 2);
     XSFLIB_CHECK(copies.size() == 2 && copies[0].bytes == padded && copies[1].bytes == padded);
     XSFLIB_CHECK(copies[0].start < copies[1].start);
 
@@ -378,7 +387,7 @@ void TestReplaceFile()
     XSFLIB_CHECK(shrunk.size() == archive.size() - 2 * 0x20);
     XSFLIB_CHECK(WaveDataOf(shrunk_tables, 2) == Other(0x20, 3) && FileOf(shrunk_tables, 2) == FileOf(tables, 2));
     const std::vector<ntdlib::sar::FileCopy> waves =
-        ntdlib::rsar::FileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 2, true);
+        CheckedFileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 2, true);
     XSFLIB_CHECK(waves.size() == 2 && waves[0].bytes == WaveDataOf(tables, 2));
 
     // Both parts change at once.
@@ -388,10 +397,62 @@ void TestReplaceFile()
     XSFLIB_CHECK(FileOf(both_tables, 1) == FileOf(tables, 1));
 
     // A sequence file is no run of its own, and the second song has no wave data.
-    XSFLIB_CHECK(Throws<std::invalid_argument>([&replace] { replace(0, Other(0x20, 1), std::nullopt); }));
-    XSFLIB_CHECK(Throws<std::invalid_argument>([&replace, &tables] { replace(1, FileOf(tables, 1), Other(0x20, 1)); }));
-    XSFLIB_CHECK(
-        (ntdlib::rsar::FileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 1, true).empty()));
+    XSFLIB_CHECK(KindOf<RefusedFile>([&replace] { replace(0, Other(0x20, 1), std::nullopt); }) ==
+                 ntdlib::sar::FileRefusal::kNotAPiece);
+    XSFLIB_CHECK(KindOf<RefusedFile>([&replace, &tables] { replace(1, FileOf(tables, 1), Other(0x20, 1)); }) ==
+                 ntdlib::sar::FileRefusal::kNotAPiece);
+    XSFLIB_CHECK((CheckedFileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 1, true).empty()));
+
+    // A file with no wave data takes none, and a file that no group holds takes no bytes.
+    const Bytes more =
+        rsar_tools::MakeArchive(0x0104,
+                                {{FileOf(tables, 0)},
+                                 {FileOf(tables, 1)},
+                                 {Other(0x60, 1), Other(0x40, 7)},
+                                 {Other(0x20, 2)},
+                                 {Other(0x20, 3)}},
+                                {{"SEQ_A", 0, 0}, {"SEQ_A_WAIT", 0, 5}, {"SEQ_B", 1, 0}}, {{0, 2, 3}, {1, 0}, {2}});
+    const Layout more_layout = ntdlib::rsar::Cut(more, kBuild2008);
+    const auto refusal = [&more_layout](uint32_t file, std::optional<Bytes> wave_data)
+    {
+        const Bytes bytes = Other(0x20, 4);
+        return KindOf<RefusedFile>(
+            [&]
+            {
+                const std::optional<std::span<const uint8_t>> waves =
+                    wave_data ? std::optional<std::span<const uint8_t>>(*wave_data) : std::nullopt;
+                CheckedReplaceFile(kBuild2008, more_layout.sequences, more_layout.pieces, more_layout.fields, file,
+                                   bytes, waves);
+            });
+    };
+    XSFLIB_CHECK(refusal(3, std::nullopt) == std::nullopt);
+    XSFLIB_CHECK(refusal(3, Other(0x20, 5)) == ntdlib::sar::FileRefusal::kNoGroupForWaves);
+    XSFLIB_CHECK(refusal(4, std::nullopt) == ntdlib::sar::FileRefusal::kNoGroup);
+}
+
+// A join with the encodings of the sequences gives the archive. It refuses an encoding of another kind of archive. A
+// sequence that can't be encoded and that nothing names leaves a join of the sequences alone.
+void TestEncodings()
+{
+    const Bytes archive = Archive();
+    const Layout layout = ntdlib::rsar::Cut(archive, kBuild2008);
+    const layout_encodings::Encodings encodings(kBuild2008, layout.sequences);
+    const std::vector<const ntdlib::sar::EncodedSequence*>& given = encodings.Given();
+    XSFLIB_CHECK(ntdlib::rsar::Join(kBuild2008, given, layout.pieces, layout.fields) == archive);
+
+    // The 3DS's sequences take little-endian arguments, and the Wii's big-endian ones.
+    const ntdlib::sar::EncodedSequence other =
+        ntdlib::sar::EncodeSequence(ntdlib::sar::Flavor::kCtr, layout.sequences[0]);
+    std::vector<const ntdlib::sar::EncodedSequence*> with_other = given;
+    with_other[0] = &other;
+    XSFLIB_CHECK(Throws<std::invalid_argument>(
+        [&] { ntdlib::rsar::Join(kBuild2008, with_other, layout.pieces, layout.fields); }));
+
+    ntdlib::commands::Sequence past_end;
+    past_end.labels.push_back({"Past", 1});
+    Layout unnamed = layout;
+    unnamed.sequences.push_back(past_end);
+    XSFLIB_CHECK(Join(unnamed) == archive);
 }
 
 } // namespace
@@ -406,6 +467,7 @@ int main()
     TestStaysInBytes();
     TestBuilds();
     TestReplaceFile();
+    TestEncodings();
 
     return xsflib::testing::Summary("RSAR layout");
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 // The variants of pieces of music in a ripper's list of sounds: the starts of Twilight Princess's pieces
-// (jaudio/z2_starts.h), the states of its pieces (jaudio/z2_states.h) and the states that other JAudio games give a
-// piece during play. Each variant comes after its piece and shares the piece's number.
+// (jaudio/z2_starts.h), the states of its pieces (jaudio/z2_states.h), the states that other JAudio games give a piece
+// during play, and the chord effects that Donkey Kong Jungle Beat plays beside a piece (jaudio/jungle_beat_states.h).
+// Each variant comes after its piece and shares the piece's number.
 //
 // The functions take the ripper's sound type, with the fields `id`, `stream`, `shares_number` and `piece_state` (a
 // z2::PieceState). `variant_of(sound, suffix)` makes a variant: a copy of the sound with `suffix` on its label and
@@ -11,12 +12,15 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "ntdlib/flipper/z2_params.h"
+#include "ntdlib/jaudio/jungle_beat_states.h"
 #include "ntdlib/jaudio/z2_starts.h"
 #include "ntdlib/jaudio/z2_states.h"
 
@@ -138,6 +142,64 @@ void AddPieceStates(std::span<const jaudio::MusicState> states, std::vector<Soun
         return variants;
     };
     AddPieceVariants(sounds, states_of);
+}
+
+// Puts after each piece of `sounds` a variant for each entry of `entries` whose `piece` is the piece's ID. The
+// variant's label is the piece's, "_" and the entry's `suffix`. `id_of(entry, index)` gives its ID from the entry and
+// its index in `entries`.
+template <typename Entry, typename Sound, typename VariantOf, typename IdOf>
+void AddEntriesOfPieces(std::span<const Entry> entries, std::vector<Sound>& sounds, const VariantOf& variant_of,
+                        const IdOf& id_of)
+{
+    if (entries.empty())
+    {
+        return;
+    }
+
+    const auto variants_of = [entries, &variant_of, &id_of](const Sound& piece)
+    {
+        std::vector<Sound> variants;
+        for (std::size_t i = 0; i < entries.size(); i++)
+        {
+            if (entries[i].piece != piece.id)
+            {
+                continue;
+            }
+
+            Sound variant = variant_of(piece, std::string("_") + entries[i].suffix);
+            variant.id = id_of(entries[i], static_cast<uint32_t>(i));
+            variants.push_back(std::move(variant));
+        }
+
+        return variants;
+    };
+    AddVariantsAfterEach(sounds, variants_of);
+}
+
+// Puts after each piece of `sounds` the states that Donkey Kong Jungle Beat's code sets for it during play (`states`),
+// such as "JA_BGM_MAIN_01_combo1". A state's ID is the piece's with the state's bits.
+template <typename Sound, typename VariantOf>
+void AddLayerStates(std::span<const jaudio::JungleBeatState> states, std::vector<Sound>& sounds,
+                    const VariantOf& variant_of)
+{
+    const auto id_of = [](const jaudio::JungleBeatState& state, uint32_t)
+    {
+        return state.piece | state.bits;
+    };
+    AddEntriesOfPieces(states, sounds, variant_of, id_of);
+}
+
+// Puts after each piece of `sounds` the chord effects that Donkey Kong Jungle Beat plays beside it (`layers`), such as
+// "JA_BGM_MAIN_01_enemy_sleeping". A layer's ID gives its index in `layers` (jaudio::ChordLayerId).
+template <typename Sound, typename VariantOf>
+void AddChordLayers(std::span<const jaudio::JungleBeatChordLayer> layers, std::vector<Sound>& sounds,
+                    const VariantOf& variant_of)
+{
+    const auto id_of = [](const jaudio::JungleBeatChordLayer& layer, uint32_t index)
+    {
+        return jaudio::ChordLayerId(layer.piece, index);
+    };
+    AddEntriesOfPieces(layers, sounds, variant_of, id_of);
 }
 
 } // namespace ntdlib::flipper

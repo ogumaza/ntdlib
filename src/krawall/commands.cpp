@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/commands/data_items.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/rounding.h"
 
 namespace ntdlib::krawall
@@ -662,7 +662,7 @@ int SequenceOfSong(const PlayerInfo& info, int song)
     return int(at - info.modules.begin());
 }
 
-uint32_t SequenceAddress(MappedBytes image, const PlayerInfo& info, int sequence)
+uint32_t SequenceAddress(xsflib::MappedBytes image, const PlayerInfo& info, int sequence)
 {
     if (sequence < 0 || sequence >= SequenceCount(info))
     {
@@ -678,7 +678,7 @@ uint32_t SequenceAddress(MappedBytes image, const PlayerInfo& info, int sequence
     return module.patterns[0];
 }
 
-Decoded DecodeModuleSequence(MappedBytes image, const PlayerInfo& info, int sequence)
+Decoded DecodeModuleSequence(xsflib::MappedBytes image, const PlayerInfo& info, int sequence)
 {
     if (sequence < 0 || sequence >= SequenceCount(info))
     {

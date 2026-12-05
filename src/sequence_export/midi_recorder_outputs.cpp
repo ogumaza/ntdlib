@@ -108,8 +108,13 @@ void MidiRecorder::SetSends(const Performer& engine, int t, PartControllers& c) 
     // The games put an effect on bus A. Bus A becomes the synth's reverb. Bus B usually has none, and CC93 stays at 0.
     // A synth's default chorus send therefore adds nothing either.
     c.reverb = engine.settings_.sends == Sends::kNone ? 0 : engine.EffectSend(t, 0);
-    if (engine.settings_.sends == Sends::kReverbDry &&
-        (engine.options_.bus_reverbs[1] || engine.options_.bus_reverbs[2]))
+    if (engine.settings_.sends != Sends::kNone && engine.AnyCc91Effect())
+    {
+        // CC91 takes the sends to the buses whose effects the conversion names (PerformOptions::cc91_effects).
+        c.reverb = engine.Cc91Send(t);
+    }
+    else if (engine.settings_.sends == Sends::kReverbDry &&
+             (engine.options_.bus_reverbs[1] || engine.options_.bus_reverbs[2]))
     {
         // A reverb on bus B or C takes that bus's send too (PerformOptions::bus_reverbs). CC91 stands in for every
         // reverb. A delay on bus A then leaves CC91 (PerformOptions::bus_a_delay).

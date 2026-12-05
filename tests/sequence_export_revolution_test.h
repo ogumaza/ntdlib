@@ -67,6 +67,7 @@ using ntdlib::rsar::Wave;
 using ntdlib::sequence_export::AttackMs;
 using ntdlib::sequence_export::BankConversion;
 using ntdlib::sequence_export::BankSoundFont;
+using ntdlib::sequence_export::Cc91Effect;
 using ntdlib::sequence_export::ChannelPan;
 using ntdlib::sequence_export::Conversion;
 using ntdlib::sequence_export::EnvelopeValues;
@@ -82,6 +83,7 @@ using ntdlib::sequence_export::LowPassHz;
 using ntdlib::sequence_export::LowPassIndex;
 using ntdlib::sequence_export::Performance;
 using ntdlib::sequence_export::PresetKey;
+using ntdlib::sequence_export::PresetRule;
 using ntdlib::sequence_export::RegionEnvelope;
 using ntdlib::sequence_export::RegionRanges;
 using ntdlib::sequence_export::RsarBankSet;
@@ -220,7 +222,7 @@ inline std::vector<ArchiveFile> LoopingWaveFiles(const std::vector<uint8_t>& com
     std::vector<ArchiveFile> files(2);
     files[0].data = MakeSequence(commands, {});
     files[1].data = Rbnk({TestInstrument{{region}}});
-    files[1].wave_data = Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 1, true)});
+    files[1].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true)});
 
     return files;
 }
@@ -264,7 +266,7 @@ inline SoundArchive SequenceArchive(const std::vector<std::vector<uint8_t>>& seq
     }
 
     const std::vector<uint8_t> wave =
-        options.wave.empty() ? Rwav(64, std::vector<int16_t>(64, 1000), 1, true) : options.wave;
+        options.wave.empty() ? MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true) : options.wave;
     const TestInstrument instrument =
         options.upper_velocities.empty()
             ? TestInstrument{{options.region}}

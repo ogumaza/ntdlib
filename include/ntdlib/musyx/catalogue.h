@@ -20,6 +20,7 @@
 
 #include "ntdlib/disc/game.h"
 #include "ntdlib/dol.h"
+#include "ntdlib/musyx/reverb.h"
 
 namespace ntdlib::musyx
 {
@@ -50,13 +51,6 @@ struct Control
     uint8_t channel = 0;
 };
 
-// The settings of MusyX's high-quality reverb (SND_AUX_REVERBHI) in the order of its block: the coloration, the mix,
-// the time, the damping, the pre-delay and the crosstalk.
-struct ReverbSettings
-{
-    float coloration = 0, mix = 0, time = 0, damping = 0, pre_delay = 0, crosstalk = 0;
-};
-
 // The settings of MusyX's chorus (SND_AUX_CHORUS): its base delay, its variation and its period, in ms.
 using ChorusSettings = std::array<uint32_t, 3>;
 
@@ -67,12 +61,15 @@ struct VoiceLimits
     uint32_t effects = 0;
 };
 
-// How a module of a game's code sets up studio 0 and MusyX's voices for its sounds. Aux A takes the game's
-// high-quality reverb, or with `standard_reverb` the game's standard reverb (SND_AUX_REVERBSTD). Aux B takes a chorus
-// with `chorus`, or no effect. With `voices`, the module limits MusyX's voices.
+// How a module of a game's code sets up studio 0 and MusyX's voices for its sounds. Aux A takes the reverb `reverb`.
+// A sound can pick the game's other reverb, `other_reverb`, in its place (Sound::other_reverb). Aux B takes the reverb
+// `aux_b_reverb` or the chorus `chorus`. An effect left out is one that the module doesn't set up, or one that nothing
+// has read. With `voices`, the module limits MusyX's voices.
 struct Module
 {
-    bool standard_reverb = false;
+    std::optional<ReverbSettings> reverb;
+    std::optional<ReverbSettings> other_reverb;
+    std::optional<ReverbSettings> aux_b_reverb;
     std::optional<ChorusSettings> chorus;
     std::optional<VoiceLimits> voices;
 };
@@ -129,8 +126,8 @@ struct Sound
     std::size_t module = 0;
 };
 
-// A game's sounds, gathered from its files: the file sets, the songs' SNG files, the sounds, and the modules of a game
-// whose modules of code play its sounds.
+// A game's sounds, gathered from its files: the file sets, the songs' SNG files, the sounds, and the modules of code
+// that play them. A game without modules of code has one module, or none where nothing has read its aux effects.
 struct Catalogue
 {
     std::vector<FileSet> sets;
@@ -180,6 +177,11 @@ struct CatalogueTables
 // The catalogue of the game whose files `game` holds, in `layout`, with its tables at `tables`. Throws FormatError if a
 // file is missing or damaged, or if a table is outside the game's code.
 Catalogue ReadCatalogue(CatalogueLayout layout, const disc::GameFiles& game, const CatalogueTables& tables);
+
+// The settings of the reverb on aux A while `sound` of `catalogue` plays: the settings that the game gives the sound,
+// the module's other reverb where the sound picks it, or the module's reverb. None where the module sets up no reverb
+// there, or where nothing has read it.
+std::optional<ReverbSettings> AuxReverb(const Catalogue& catalogue, const Sound& sound);
 
 // The name of an effect that nothing names: `prefix`, a hyphen and the effect's ID in four digits, such as
 // "snd_se-0857".

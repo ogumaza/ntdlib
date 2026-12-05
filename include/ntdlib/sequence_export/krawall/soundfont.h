@@ -4,15 +4,15 @@
 
 #pragma once
 
+#include <compare>
 #include <cstdint>
-#include <map>
-#include <utility>
 #include <vector>
 
 #include "seqlib/sf2/soundfont.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
+#include "ntdlib/sequence_export/steps/module_instruments.h"
 
 namespace ntdlib::sequence_export::krawall
 {
@@ -34,21 +34,24 @@ public:
     std::vector<int> Samples() const;
 
     // Returns the SoundFont of the instruments, with the samples from `image`, the bytes that the player reads.
-    seqlib::sf2::SoundFont Build(ntdlib::MappedBytes image, const ntdlib::krawall::PlayerInfo& info) const;
+    seqlib::sf2::SoundFont Build(xsflib::MappedBytes image, const ntdlib::krawall::PlayerInfo& info) const;
 
 private:
-    struct Instrument
+    // A sample played from a point: the address of its header, and the point.
+    struct Played
     {
-        int index = 0;
-        int program = 0;
+        auto operator<=>(const Played&) const = default;
+
+        uint32_t sample = 0;
+        uint32_t offset = 0;
     };
 
-    std::map<std::pair<uint32_t, uint32_t>, Instrument> programs_;
+    ntdlib::sequence_export::steps::ModuleInstruments<Played> instruments_{3};
 };
 
 // Returns the rate in Hz at which the hardware plays a sample's C-4: the player's rate at kLibraryMixRate, times the
 // mix rate of `info` over it, to the nearest Hz. The SoundFont sample gets that rate, on key 60, and each note's key
 // comes from it.
-uint32_t SampleRate(ntdlib::MappedBytes image, const ntdlib::krawall::PlayerInfo& info, uint32_t sample);
+uint32_t SampleRate(xsflib::MappedBytes image, const ntdlib::krawall::PlayerInfo& info, uint32_t sample);
 
 } // namespace ntdlib::sequence_export::krawall

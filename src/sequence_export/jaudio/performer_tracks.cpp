@@ -31,6 +31,7 @@ Track FreshTrack(int parent)
     tr.parent = parent;
     tr.children.fill(-1);
     tr.slots.fill(-1);
+    tr.list_slots.fill(-1);
     tr.move[0].value = 1.0f; // volume
     tr.move[3].value = 0.5f; // pan
     for (MoveParam& m : tr.move)
@@ -72,9 +73,9 @@ int Performer::NewTrack(int parent, int number)
     }
 
     // The sound's handle reaches the root's children in JAudio1, and child m of the root's child n, as 16 * n + m, in
-    // JAudio2 (SequenceSound::child_volumes). A track at 0 is silent. A silent track starts no notes, and its
-    // controllers stay as they are at full volume. In a sequence of Pikmin's library, the volumes go to the root's
-    // children through their external buffers instead (OpenChild).
+    // JAudio2 (SequenceSound::child_volumes). A track at 0 is silent. A silent track starts no notes, or notes that
+    // record nothing with the channel managers (Muted). Its controllers stay as they are at full volume. In a sequence
+    // of Pikmin's library, the volumes go to the root's children through their external buffers instead (OpenChild).
     if (tr.voice < 0 && sound_.jaudio1 && !sound_.jac && parent >= 0 && TrackAt(parent).parent < 0)
     {
         handle_index = static_cast<std::size_t>(number);
@@ -120,7 +121,20 @@ bool Performer::Muted(int t) const
 {
     for (int u = t; u >= 0; u = TrackAt(u).parent)
     {
-        if (TrackAt(u).muted || TrackAt(u).silent)
+        if (TrackAt(u).muted || (TrackAt(u).silent && !lists_))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Performer::Silent(int t) const
+{
+    for (int u = t; u >= 0; u = TrackAt(u).parent)
+    {
+        if (TrackAt(u).silent)
         {
             return true;
         }
@@ -188,10 +202,18 @@ int Performer::OpenChild(int t, uint32_t number, uint32_t start)
     c.skip_samples = p.skip_samples;
     c.iir = p.iir;
     c.filter_entry = p.filter_entry;
+    if (!sound_.jaudio1)
+    {
+        c.mix_configs = p.mix_configs;
+    }
     c.opened = tick_;
     c.pc = start;
     c.open = true;
     c.dirty = true;
+    if (lists_)
+    {
+        lists_->OpenTrack(child, false);
+    }
 
     return child;
 }
@@ -208,14 +230,29 @@ void Performer::CloseTrack(int t)
         }
     }
 
-    for (int& slot : TrackAt(t).slots)
+    for (uint32_t id = 0; id < kNoteIds; id++)
     {
+        ReleaseSlotInLists(t, id);
+        int& slot = TrackAt(t).slots[id];
         if (slot >= 0)
         {
             ReleaseChannel(static_cast<std::size_t>(slot), 0);
             Detach(static_cast<std::size_t>(slot));
             slot = -1;
         }
+    }
+
+    // The track's channels move to another manager. They keep the settings they have.
+    for (const int c : voices_)
+    {
+        if (c >= 0 && channels_[static_cast<std::size_t>(c)].follows == t)
+        {
+            channels_[static_cast<std::size_t>(c)].follows = -1;
+        }
+    }
+    if (lists_)
+    {
+        lists_->CloseTrack(t, TrackAt(t).parent);
     }
 
     TrackAt(t).open = false;
@@ -244,6 +281,11 @@ int Performer::TickProc(int t)
             return 0;
         }
         tr.tempo_count -= 1.0f;
+    }
+
+    if (lists_ && TrackAt(t).parent >= 0)
+    {
+        lists_->Tick(t, TrackAt(t).parent);
     }
 
     // JASTrack::tickProc: run the track's tick, move its timed parameters, then its children's ticks.
@@ -1065,7 +1107,7 @@ void Performer::UpdateTrack(int t, float pan_scale)
 
 float Performer::TicksPerSubFrame() const
 {
-    return TickRate(tempo_, timebase_, tempo_rate_);
+    return TickRate(tempo_, timebase_, tempo_rate_, sound_.tick_output_rate);
 }
 
 int Performer::TransposeTotal(int t) const

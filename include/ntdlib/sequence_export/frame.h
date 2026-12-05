@@ -31,6 +31,7 @@
 #include "seqlib/file_name.h"
 #include "xsflib/ascii.h"
 #include "xsflib/console.h"
+#include "xsflib/elapsed.h"
 #include "xsflib/files.h"
 #include "xsflib/known_bugs.h"
 #include "xsflib/text.h"
@@ -384,7 +385,7 @@ int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::pat
 
     if (!quiet)
     {
-        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double secs = xsflib::SecondsSince(start);
         const std::size_t converted = selected.size() - static_cast<std::size_t>(failed + not_converted);
         if (not_converted == 0)
         {

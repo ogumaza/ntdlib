@@ -11,18 +11,13 @@
 #include <functional>
 
 #include "ntdlib/krawall/player.h"
+#include "ntdlib/sequence_export/steps/module_loop.h"
 
 namespace ntdlib::krawall
 {
 
 // The stretch of a piece that a walk covers, in the player's ticks from the piece's first.
-struct PiecePlan
-{
-    bool loops = false;
-    size_t loop_start = 0; // the first row whose place in the module comes back
-    size_t loop_end = 0;   // where it comes back
-    size_t end = 0;        // the last tick
-};
+using PiecePlan = ntdlib::sequence_export::steps::ModulePlan;
 
 // How far a walk goes.
 struct WalkOptions

@@ -10,10 +10,11 @@
 #include <string>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "converted_notes.h"
 #include "ntdlib/krawall/commands.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/sequence_export/krawall/convert.h"
 #include "ntdlib/sequence_export/performance_base.h"
 #include "ntdlib/sequence_export/steps/performance_events.h"
@@ -21,9 +22,9 @@
 namespace ntdlib::sequence_export::krawall
 {
 
-using ntdlib::MappedBytes;
 using ntdlib::krawall::ModuleSong;
 using ntdlib::krawall::PlayerInfo;
+using xsflib::MappedBytes;
 
 namespace
 {

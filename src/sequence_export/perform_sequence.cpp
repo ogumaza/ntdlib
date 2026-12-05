@@ -110,8 +110,9 @@ SarSequence ReadSarSequence(const SoundArchive& archive, uint32_t sound_index, c
     }
     if (file.empty())
     {
-        throw xsflib::FormatError(archive.Truncated() ? "sequence extends past the truncated archive"
-                                                      : "sequence extends past the archive");
+        throw SequenceOutsideArchive(
+            archive.Truncated() ? "sequence extends past the truncated archive" : "sequence extends past the archive",
+            archive.Truncated());
     }
 
     return {sound, Sequence::Parse(file, settings.archive)};
@@ -127,8 +128,9 @@ SarSequence ReadWiiSequence(const rsar::SoundArchive& archive, uint32_t sound_in
     }
     if (file.empty())
     {
-        throw xsflib::FormatError(archive.Truncated() ? "sequence extends past the truncated archive"
-                                                      : "sequence extends past the archive");
+        throw SequenceOutsideArchive(
+            archive.Truncated() ? "sequence extends past the truncated archive" : "sequence extends past the archive",
+            archive.Truncated());
     }
 
     SarSequence wii;

@@ -340,6 +340,8 @@ void Performer::TakeCorePlayer(Core& core)
 void Performer::FinishTick()
 {
     WithCore([&](auto& core) { core.GetPlayer().EndTick(core, core_open_); });
+    PickCc91Presets();
+    RecordCc91Buses();
 
     for (int t = 0; t < kTrackCount; t++)
     {
@@ -368,6 +370,105 @@ void Performer::FinishTick()
             }
         }
     }
+}
+
+bool Performer::AnyCc91Effect() const
+{
+    return std::ranges::any_of(options_.cc91_effects, [](const auto& effect) { return effect.has_value(); });
+}
+
+uint8_t Performer::Cc91Buses(int t) const
+{
+    uint8_t buses = 0;
+    for (std::size_t bus = 0; bus < options_.cc91_effects.size(); bus++)
+    {
+        if (options_.cc91_effects[bus] && !cc91_off_[bus] && EffectSend(t, static_cast<int>(bus)) > 0)
+        {
+            buses = static_cast<uint8_t>(buses | 1u << bus);
+        }
+    }
+
+    return buses;
+}
+
+int Performer::Cc91Send(int t) const
+{
+    int send = 0;
+    for (std::size_t bus = 0; bus < options_.cc91_effects.size(); bus++)
+    {
+        if (options_.cc91_effects[bus] && !cc91_off_[bus])
+        {
+            send += EffectSend(t, static_cast<int>(bus));
+        }
+    }
+
+    return std::min(send, 127);
+}
+
+void Performer::StartCc91Effects()
+{
+    for (std::size_t bus = 0; bus < options_.cc91_effects.size(); bus++)
+    {
+        const std::optional<Cc91Effect>& effect = options_.cc91_effects[bus];
+        if (!effect)
+        {
+            continue;
+        }
+
+        const int16_t preset = effect->start_preset;
+        cc91_presets_[bus] = preset;
+        cc91_off_[bus] = preset == 0;
+        if (preset > 0 && static_cast<std::size_t>(preset) <= effect->presets.size())
+        {
+            if (const std::optional<double> seconds = effect->presets[static_cast<std::size_t>(preset - 1)])
+            {
+                cc91_picks_[bus].push_back({.tick = 0, .seconds = *seconds});
+            }
+        }
+    }
+}
+
+void Performer::PickCc91Presets()
+{
+    for (std::size_t bus = 0; bus < options_.cc91_effects.size(); bus++)
+    {
+        const std::optional<Cc91Effect>& effect = options_.cc91_effects[bus];
+        if (!effect || effect->presets.empty() || effect->preset_rule != PresetRule::kLocalVariables)
+        {
+            continue;
+        }
+
+        std::array<int16_t, 16> local{};
+        WithCore([&](auto& core) { local = core.GetPlayer().LocalVariables(); });
+        for (const int16_t value : {local[0], local[1]})
+        {
+            int16_t& preset = cc91_presets_[bus];
+            const int16_t picked = rvl::snd::PickedPreset(value, effect->presets.size(), preset);
+            if (picked == preset)
+            {
+                continue;
+            }
+
+            preset = picked;
+            cc91_off_[bus] = picked == 0;
+            const std::optional<double> seconds =
+                picked == 0 ? std::nullopt : effect->presets[static_cast<std::size_t>(picked - 1)];
+            if (seconds)
+            {
+                cc91_picks_[bus].push_back({.tick = tick_, .seconds = *seconds});
+            }
+        }
+    }
+}
+
+void Performer::RecordCc91Buses()
+{
+    for (const auto& [note, t] : midi_.cc91_new_notes_)
+    {
+        midi_.cc91_buses_[note] = Cc91Buses(t);
+    }
+
+    midi_.cc91_new_notes_.clear();
 }
 
 void Performer::ReleasePending(const TickTime& next)

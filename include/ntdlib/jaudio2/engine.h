@@ -21,6 +21,8 @@
 #include <vector>
 
 #include "ntdlib/jaudio/archive.h"
+#include "ntdlib/jaudio/calc.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/sequence_walk.h"
 #include "ntdlib/jaudio/wave_system.h"
 #include "ntdlib/jaudio2/channel.h"
@@ -31,21 +33,8 @@
 namespace ntdlib::jaudio2
 {
 
-// An FX line's settings as the game hands them to JASDsp::setFXLine (its FxlineConfig_), with the buses' numbers looked
-// up in JASDsp's table of buses.
-struct FxLineSettings
-{
-    // The longest delay: the games give each line a buffer of 0x5000 bytes.
-    static constexpr uint16_t kMaxSubframes = 128;
-
-    uint16_t flags = 0;     // 0 for an FX line that's off. Bit 0 filters the delayed sends, bit 1 the line's output
-    uint16_t subframes = 0; // the delay's length in sub-frames of 80 samples, at most kMaxSubframes
-    std::array<uint16_t, 2> buses{};  // the DSP's addresses of the two buses that the line feeds
-    std::array<uint16_t, 2> levels{}; // the line's level into each, 0x8000 for 1
-    std::array<int16_t, 8> filter{};  // the filter's 8 coefficients
-
-    bool operator==(const FxLineSettings&) const = default;
-};
+// An FX line's settings (ntdlib/jaudio/fx_lines.h).
+using FxLineSettings = jaudio::FxLine;
 
 // What the game's code sets up for its sounds: the DSP's level, the FX lines, the volumes of its sound managers, and
 // the volumes that it writes into the sound table. The level is the value from JASDriver::setDSPLevel that
@@ -57,7 +46,7 @@ struct Settings
     static constexpr std::size_t kCategories = 16;
 
     uint16_t dsp_level = 0x4000;
-    std::array<FxLineSettings, 4> fx_lines{};
+    jaudio::FxLines fx_lines{};
     float music_volume = 1.0f;
     float effect_volume = 1.0f;
     std::array<float, kCategories> category_volumes{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
@@ -231,9 +220,9 @@ class Engine
 public:
     static constexpr int kSubframesPerFrame = 7;
 
-    // The DSP's rate as JAudio2's start-up sets it (initAI): 32,000 Hz times 1.0008897. The oscillators' and the
-    // channels' pitches follow it. Hagi's audio interface plays the DSP's output at 32,000 Hz.
-    static constexpr float kDacRate = 32028.46875f;
+    // The DSP's rate as JAudio2's start-up sets it (initAI, jaudio::kDacRate). The oscillators' and the channels'
+    // pitches follow it. Hagi's audio interface plays the DSP's output at 32,000 Hz.
+    static constexpr float kDacRate = jaudio::kDacRate;
 
     // A loop of a track: its index, the command that its jump goes to, and whether the track started a note since
     // its last such jump or since it opened.

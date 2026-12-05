@@ -181,6 +181,7 @@ BesideMerge StartBesideMerge(const Performance& lead, const std::string& lead_la
     Performance& piece = merge.performance;
     piece.timebase = lead.timebase;
     piece.tempo = lead.tempo;
+    piece.reverb_times = lead.reverb_times;
     piece.frame_ticks = lead.frame_ticks;
     piece.loop = lead.loop;
     piece.loops = lead.loops;

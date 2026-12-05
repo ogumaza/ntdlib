@@ -26,6 +26,7 @@
 
 #include "ntdlib/jaudio/archive.h"
 #include "ntdlib/jaudio/bank.h"
+#include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio/rarc.h"
 #include "ntdlib/jaudio/wave_system.h"
 
@@ -86,6 +87,12 @@ uint16_t AafEffectsSequenceFile(std::span<const uint8_t> aaf);
 // changes it. Without the table, each category has four slots (JAInter::Const::sCInfos_0). Throws FormatError if the
 // archive or its table of scenes is damaged.
 std::optional<std::vector<uint8_t>> AafEffectSlotCounts(std::span<const uint8_t> aaf);
+
+// The FX lines that the sound library sets up at start-up (JAInter::Fx::init), from the AAF's first FX scene (type 7),
+// or nothing if the AAF has no FX scenes. The block gives the number of scenes, each line's buffer in sub-frames and
+// each scene's offset in the block. A scene gives the four lines' settings (ReadFxLine). A line whose buffer is 0 stays
+// off. Throws FormatError if the archive or its FX scenes are damaged.
+std::optional<FxLines> ReadAafFxLines(std::span<const uint8_t> aaf);
 
 // The sequences of a sequence archive that the AAF's sequence index divides, as ReadRarc gives a RARC's files: each
 // sequence's number in the index as its id, its name, its data in `archive`, and the number of the sequence whose data

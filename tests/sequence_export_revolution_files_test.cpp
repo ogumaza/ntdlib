@@ -150,7 +150,7 @@ void TestBalanceModeAttenuatesTheZonesOfStereoWaves()
     files[1].data =
         Rbnk({TestInstrument{.regions = {TestRegion{.pan = 64}, TestRegion{.pan = 1}, TestRegion{.pan = 127}},
                              .upper_keys = {41, 84, 127}}});
-    files[1].wave_data = Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
+    files[1].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
     const SoundArchive archive =
         SoundArchive::Load(Rsar(files, {.sequences = {{.pan_mode = 1}, {.pan_mode = 0}}, .banks = {1}}));
 
@@ -450,7 +450,7 @@ void TestPieceRequiresOneBankAndPanMode()
     const std::vector<ArchiveFile> files = {
         {MakeSequence({0x3c, 0x64, 0x30, 0xff}, {})},
         {MakeSequence({0x3c, 0x64, 0x30, 0xff}, {})},
-        {Rbnk({TestInstrument{{TestRegion{}}}}), Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 1, true)})},
+        {Rbnk({TestInstrument{{TestRegion{}}}}), Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 1, true)})},
     };
     const SoundArchive archive = SoundArchive::Load(
         Rsar(files, {.sequences = {{.file_id = 0}, {.file_id = 1, .pan_mode = 1}}, .banks = {2}, .names = {"A", "B"}}));
@@ -543,7 +543,7 @@ void TestBankStereoWavesFollowThePanMode()
 {
     std::vector<ArchiveFile> files(1);
     files[0].data = Rbnk({TestInstrument{}});
-    files[0].wave_data = Rwar({Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
+    files[0].wave_data = Rwar({MakePcm16Rwav(64, std::vector<int16_t>(64, 1000), 2, true)});
     const SoundArchive archive = SoundArchive::Load(Rsar(files, {.banks = {0}}));
 
     const BankConversion balance = WiiConvertBank(archive, 0, 1);

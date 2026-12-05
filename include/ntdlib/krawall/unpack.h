@@ -8,13 +8,13 @@
 #include <cstdint>
 #include <vector>
 
-#include "ntdlib/mapped_bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
 
 // Unpacks the data at `at`: a 3-byte size, then the compressed stream. Returns false if the stream is broken, runs
 // past the end of `image` or makes more bytes than the size gives.
-bool Unpack(MappedBytes image, uint32_t at, std::vector<uint8_t>& out);
+bool Unpack(xsflib::MappedBytes image, uint32_t at, std::vector<uint8_t>& out);
 
 } // namespace ntdlib::krawall

@@ -27,20 +27,28 @@
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/kind_of.h"
 
+#include "layout_encodings.h"
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/commands/units.h"
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sar/groups.h"
 #include "ntdlib/sar/layout.h"
+#include "ntdlib/sar/refused_file.h"
 #include "ntdlib/testing/layout_edits.h"
 #include "ntdlib/testing/sar_files.h"
 #include "ntdlib/testing/sar_tools.h"
 
 using xsflib::testing::ErrorOf;
+using xsflib::testing::KindOf;
 
 namespace
 {
+
+using layout_encodings::CheckedFileCopies;
+using layout_encodings::CheckedJoin;
+using layout_encodings::CheckedReplaceFile;
 
 namespace sar_files = ntdlib::testing::sar_files;
 namespace sar_tools = ntdlib::testing::sar_tools;
@@ -53,6 +61,7 @@ using ntdlib::sar::GroupFileLayout;
 using ntdlib::sar::Layout;
 using ntdlib::sar::Padding;
 using ntdlib::sar::Piece;
+using ntdlib::sar::RefusedFile;
 using ntdlib::sar::SequencePiece;
 using ntdlib::testing::layout_edits::Insert;
 
@@ -126,7 +135,7 @@ std::vector<uint32_t> SequencesOfPieces(const Layout& layout)
 
 std::vector<uint8_t> Join(const Layout& layout)
 {
-    return ntdlib::sar::Join(layout.flavor, layout.sequences, layout.pieces, layout.fields);
+    return CheckedJoin(layout.flavor, layout.sequences, layout.pieces, layout.fields);
 }
 
 // Whether `cut` holds the commands, the copies and the fields of `layout`. The runs differ in the fields' values.
@@ -171,7 +180,7 @@ std::optional<std::size_t> RunOf(const std::vector<uint8_t>& archive, Flavor fla
 // The pieces of `layout` in which file `id` holds `bytes`.
 std::vector<Piece> Replace(const Layout& layout, uint32_t id, const std::vector<uint8_t>& bytes)
 {
-    return ntdlib::sar::ReplaceFile(layout.flavor, layout.sequences, layout.pieces, layout.fields, id, bytes);
+    return CheckedReplaceFile(layout.flavor, layout.sequences, layout.pieces, layout.fields, id, bytes);
 }
 
 // A position rounded up to a multiple of 8 bytes. Archive() starts each file 8 bytes past a multiple of 32. The cut
@@ -674,11 +683,11 @@ void TestFiles(Flavor flavor)
     const Layout short_layout = Cut(short_archive, flavor);
 
     const std::vector<uint8_t> grown =
-        ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields);
+        CheckedJoin(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields);
     const std::vector<uint8_t> shrunk =
-        ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 3, kShorter), layout.fields);
+        CheckedJoin(flavor, layout.sequences, Replace(layout, 3, kShorter), layout.fields);
     const std::vector<uint8_t> short_grown =
-        ntdlib::sar::Join(flavor, short_layout.sequences, Replace(short_layout, 1, kLonger), short_layout.fields);
+        CheckedJoin(flavor, short_layout.sequences, Replace(short_layout, 1, kLonger), short_layout.fields);
     Layout unfollowed = layout;
     unfollowed.fields.clear();
     const std::string lost = ErrorOf<std::invalid_argument>([&] { Replace(unfollowed, 3, kShorter); });
@@ -728,9 +737,9 @@ void TestFilesInGroups(Flavor flavor)
     const std::vector<uint8_t> kLongest(50, 0xA5);
 
     const ntdlib::sar::SoundArchive both =
-        Read(ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields), flavor);
+        Read(CheckedJoin(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields), flavor);
     const ntdlib::sar::SoundArchive grouped =
-        Read(ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 3, kLongest), layout.fields), flavor);
+        Read(CheckedJoin(flavor, layout.sequences, Replace(layout, 3, kLongest), layout.fields), flavor);
     const std::string refusal = ErrorOf<std::invalid_argument>([&] { Replace(layout, 2, kLonger); });
 
     const std::vector<uint8_t> group = FileOf(both, 2);
@@ -763,7 +772,7 @@ void TestFileCopies(Flavor flavor)
     const Layout layout = Cut(archive, flavor);
     const auto copies_of = [&](uint32_t file)
     {
-        return ntdlib::sar::FileCopies(flavor, layout.sequences, layout.pieces, layout.fields, file);
+        return CheckedFileCopies(flavor, layout.sequences, layout.pieces, layout.fields, file);
     };
 
     const std::vector<FileCopy> copies = copies_of(1);
@@ -807,12 +816,11 @@ void TestCopyBytes(Flavor flavor)
                                      return copy.group ? kGroupLonger : kLonger;
                                  });
     std::ranges::sort(seen, {}, &FileCopy::start);
-    const std::vector<FileCopy> copies =
-        ntdlib::sar::FileCopies(flavor, layout.sequences, pieces.pieces, layout.fields, 1);
+    const std::vector<FileCopy> copies = CheckedFileCopies(flavor, layout.sequences, pieces.pieces, layout.fields, 1);
     const ntdlib::sar::SoundArchive read =
-        Read(ntdlib::sar::Join(flavor, layout.sequences, pieces.pieces, layout.fields), flavor);
+        Read(CheckedJoin(flavor, layout.sequences, pieces.pieces, layout.fields), flavor);
 
-    XSFLIB_CHECK(seen == ntdlib::sar::FileCopies(flavor, layout.sequences, layout.pieces, layout.fields, 1));
+    XSFLIB_CHECK(seen == CheckedFileCopies(flavor, layout.sequences, layout.pieces, layout.fields, 1));
     XSFLIB_CHECK(copies.size() == 2 && FileOf(read, 1) == kLonger && read.GroupErrors().empty());
     if (copies.size() == 2)
     {
@@ -878,6 +886,14 @@ void TestFileRefusals(Flavor flavor)
     XSFLIB_CHECK(refusal(unfollowed, 2) == "the archive's tables don't follow the new bytes of file 2");
     XSFLIB_CHECK(refusal(inside, 1) == "a copy of file 1 isn't a piece of its own");
     XSFLIB_CHECK(refusal(sized, 1) == "the archive's tables don't follow the new bytes of file 1");
+
+    const auto why = [&](const Layout& cut, uint32_t id)
+    {
+        return KindOf<RefusedFile>([&] { Replace(cut, id, kLonger); });
+    };
+    XSFLIB_CHECK(why(layout, 4) == ntdlib::sar::FileRefusal::kNoFile);
+    XSFLIB_CHECK(why(layout, 3) == ntdlib::sar::FileRefusal::kNotAPiece);
+    XSFLIB_CHECK(why(shared_layout, 1) == ntdlib::sar::FileRefusal::kSharedBytes);
     XSFLIB_CHECK(refusal(layout, 1).empty());
 }
 
@@ -915,9 +931,9 @@ void TestLastFiles(Flavor flavor)
     Layout song_layout = Cut(song_last, flavor);
 
     const std::vector<uint8_t> grown =
-        ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields);
+        CheckedJoin(flavor, layout.sequences, Replace(layout, 1, kLonger), layout.fields);
     const std::vector<uint8_t> shrunk =
-        ntdlib::sar::Join(flavor, layout.sequences, Replace(layout, 1, kShorter), layout.fields);
+        CheckedJoin(flavor, layout.sequences, Replace(layout, 1, kShorter), layout.fields);
     const std::vector<uint8_t> song_joined = Join(song_layout);
     Insert(song_layout, 0, 1, 20, 0);
     const std::vector<uint8_t> song_grown = Join(song_layout);
@@ -973,7 +989,7 @@ std::vector<std::vector<uint8_t>> JoinGroupFiles(const Layout& layout)
     std::vector<std::vector<uint8_t>> joined;
     for (const GroupFileLayout& group_file : layout.group_files)
     {
-        joined.push_back(ntdlib::sar::Join(layout.flavor, layout.sequences, group_file.pieces, group_file.fields));
+        joined.push_back(CheckedJoin(layout.flavor, layout.sequences, group_file.pieces, group_file.fields));
     }
 
     return joined;
@@ -1032,7 +1048,7 @@ void TestGroupFiles(Flavor flavor)
     Insert(longer, 1, 1, 10, 0);
     const ntdlib::sar::SoundArchive read = ReadWithGroupFiles(longer);
     const std::vector<FileCopy> copies =
-        ntdlib::sar::FileCopies(flavor, longer.sequences, longer.pieces, longer.fields, longer.group_files, 0);
+        CheckedFileCopies(flavor, longer.sequences, longer.pieces, longer.fields, longer.group_files, 0);
     XSFLIB_CHECK(copies.size() == 2 && read.GroupErrors().empty());
     if (copies.size() == 2)
     {
@@ -1060,8 +1076,8 @@ void TestGroupFileReplacement(Flavor flavor)
     const std::vector<uint8_t> kLonger(40, 0x5A);
     const auto replaced = [&](uint32_t file, const std::vector<uint8_t>& bytes)
     {
-        const ntdlib::sar::ReplacedPieces pieces = ntdlib::sar::ReplaceFile(
-            flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, file, bytes);
+        const ntdlib::sar::ReplacedPieces pieces =
+            CheckedReplaceFile(flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, file, bytes);
         Layout with = layout;
         with.pieces = pieces.pieces;
         for (std::size_t g = 0; g < with.group_files.size() && g < pieces.group_files.size(); ++g)
@@ -1073,7 +1089,7 @@ void TestGroupFileReplacement(Flavor flavor)
     };
     const auto copies_of = [flavor](const Layout& with, uint32_t file)
     {
-        return ntdlib::sar::FileCopies(flavor, with.sequences, with.pieces, with.fields, with.group_files, file);
+        return CheckedFileCopies(flavor, with.sequences, with.pieces, with.fields, with.group_files, file);
     };
 
     const Layout both = replaced(1, kLonger);
@@ -1082,8 +1098,8 @@ void TestGroupFileReplacement(Flavor flavor)
     // With the bytes of each copy, the copy in the group's file takes other bytes than the archive's.
     const std::vector<uint8_t> kShorter = {4, 3};
     const ntdlib::sar::ReplacedPieces by_copy =
-        ntdlib::sar::ReplaceFile(flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, 1,
-                                 [&](const FileCopy& copy) { return copy.group_file ? kShorter : kLonger; });
+        CheckedReplaceFile(flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, 1,
+                           [&](const FileCopy& copy) { return copy.group_file ? kShorter : kLonger; });
     Layout each = layout;
     each.pieces = by_copy.pieces;
     each.group_files[0].pieces = by_copy.group_files.at(0);
@@ -1115,8 +1131,8 @@ void TestGroupFileReplacement(Flavor flavor)
     unfollowed.group_files[0].fields.clear();
     const auto replace = [&]
     {
-        ntdlib::sar::ReplaceFile(flavor, unfollowed.sequences, unfollowed.pieces, unfollowed.fields,
-                                 unfollowed.group_files, 2, kLonger);
+        CheckedReplaceFile(flavor, unfollowed.sequences, unfollowed.pieces, unfollowed.fields, unfollowed.group_files,
+                           2, kLonger);
     };
     XSFLIB_CHECK(ErrorOf<std::invalid_argument>(replace) ==
                  "the tables of group file 0 don't follow the new bytes of file 2");
@@ -1243,7 +1259,7 @@ void TestGroupFileSequences(Flavor flavor)
     Insert(longer, 1, 1, 10, 0);
     const ntdlib::sar::SoundArchive read = ReadWithGroupFiles(longer);
     const std::vector<FileCopy> copies =
-        ntdlib::sar::FileCopies(flavor, longer.sequences, longer.pieces, longer.fields, longer.group_files, 1);
+        CheckedFileCopies(flavor, longer.sequences, longer.pieces, longer.fields, longer.group_files, 1);
     std::vector<uint8_t> longer_song;
     for (int i = 0; i < 11; ++i)
     {
@@ -1387,8 +1403,8 @@ void TestGroupFileCopiesOn64(Flavor flavor, uint32_t version)
     // The last copy's file takes 100 bytes. The archive's pieces stay.
     const uint32_t file = copies.back().file;
     const std::vector<uint8_t> kLonger(100, 0x44);
-    const ntdlib::sar::ReplacedPieces replaced = ntdlib::sar::ReplaceFile(
-        flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, file, kLonger);
+    const ntdlib::sar::ReplacedPieces replaced =
+        CheckedReplaceFile(flavor, layout.sequences, layout.pieces, layout.fields, layout.group_files, file, kLonger);
     Layout with = layout;
     with.pieces = replaced.pieces;
     with.group_files[0].pieces = replaced.group_files.at(0);
@@ -1429,6 +1445,49 @@ void TestOneRun(Flavor flavor)
     XSFLIB_CHECK(Join(layout) == archive && JoinGroupFiles(layout) == group_files);
 }
 
+// A join with the encodings of the sequences gives the archive. It refuses an encoding of another kind of archive, and
+// a missing one. A sequence that can't be encoded and that nothing names leaves a join of the sequences alone.
+// EncodeSequence refuses it.
+void TestEncodings(Flavor flavor)
+{
+    const std::vector<uint8_t> archive = Archive(flavor);
+    const Layout layout = Cut(archive, flavor);
+    const layout_encodings::Encodings encodings(flavor, layout.sequences);
+    const std::vector<const ntdlib::sar::EncodedSequence*>& given = encodings.Given();
+    XSFLIB_CHECK(ntdlib::sar::Join(flavor, given, layout.pieces, layout.fields) == archive);
+
+    // The Wii U's sequences take big-endian arguments, and the 3DS's and the Switch's little-endian ones.
+    const Flavor other = flavor == Flavor::kCafe ? Flavor::kCtr : Flavor::kCafe;
+    const ntdlib::sar::EncodedSequence other_encoding = ntdlib::sar::EncodeSequence(other, layout.sequences[0]);
+    std::vector<const ntdlib::sar::EncodedSequence*> with_other = given;
+    with_other[0] = &other_encoding;
+    XSFLIB_CHECK(
+        ErrorOf<std::invalid_argument>([&] { ntdlib::sar::Join(flavor, with_other, layout.pieces, layout.fields); }) ==
+        "sequence 0 is encoded for another kind of archive than the join's");
+    std::vector<const ntdlib::sar::EncodedSequence*> missing = given;
+    missing[1] = nullptr;
+    XSFLIB_CHECK(ErrorOf<std::invalid_argument>(
+                     [&] { ntdlib::sar::FileCopies(flavor, missing, layout.pieces, layout.fields, 1); }) ==
+                 "sequence 1 has no encoding");
+
+    ntdlib::commands::Sequence past_end;
+    past_end.labels.push_back({"Past", 1});
+    Layout unnamed = layout;
+    unnamed.sequences.push_back(past_end);
+    XSFLIB_CHECK(Join(unnamed) == archive);
+    XSFLIB_CHECK(ErrorOf<std::invalid_argument>([&] { ntdlib::sar::EncodeSequence(flavor, past_end); }) ==
+                 "label Past is past the end");
+
+    // A sequence that a piece names refuses a label past the end, with a name or without one.
+    Layout named = layout;
+    named.sequences[0].labels = {{"Past", 99}};
+    XSFLIB_CHECK(ErrorOf<std::invalid_argument>([&] { Join(named); }) == "sequence 0: label Past is past the end");
+    named.sequences[0].labels = {{"", 99}, {"B", 0}};
+    XSFLIB_CHECK(ErrorOf<std::invalid_argument>([&] { Join(named); }) == "sequence 0: label  is past the end");
+    XSFLIB_CHECK(ErrorOf<std::invalid_argument>([&] { ntdlib::sar::EncodeSequence(flavor, named.sequences[0]); }) ==
+                 "label  is past the end");
+}
+
 } // namespace
 
 int main()
@@ -1455,6 +1514,7 @@ int main()
         TestOtherGroupFiles(flavor);
         TestGroupFileSequences(flavor);
         TestOneRun(flavor);
+        TestEncodings(flavor);
     }
     TestGroupFilePadding();
     TestGroupFileCopiesOn64(Flavor::kCafe, 0x00010000);

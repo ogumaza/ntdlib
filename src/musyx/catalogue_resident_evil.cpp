@@ -584,6 +584,9 @@ void AddResidentEvilMixes(Catalogue& catalogue)
 // cutscene plays no effects as songs. The effects of each cutscene whose group the table names follow the other
 // effects, in the order of the cutscenes' paths in lower case. Each is named after the cutscene and its song ID, such
 // as "dd01-0413".
+//
+// The sound set-up (0x80148DCC) puts a high-quality MusyX reverb on each aux bus of studio 0: one of 1.5 s on aux A,
+// and one of 1 s on aux B.
 Catalogue ReadResidentEvilZero(const disc::GameFiles& game, const CatalogueTables& tables)
 {
     const Dol dol = Dol::ParseMain(game.dol);
@@ -595,6 +598,10 @@ Catalogue ReadResidentEvilZero(const disc::GameFiles& game, const CatalogueTable
     AddResidentEvilZeroSongs(catalogue, sets, files, dol, tables, cutscenes.songs);
     AddArchiveEffects(catalogue, sets, files);
     AddCutsceneEffects(catalogue, dol, tables, cutscenes.effects);
+
+    catalogue.modules.push_back(
+        {.reverb = ReverbSettings{.coloration = 0.5f, .mix = 0.8f, .time = 1.5f, .damping = 0.5f},
+         .aux_b_reverb = ReverbSettings{.coloration = 0.5f, .mix = 0.8f, .time = 1.0f, .damping = 1.0f}});
 
     return catalogue;
 }
@@ -614,6 +621,9 @@ Catalogue ReadResidentEvilZero(const disc::GameFiles& game, const CatalogueTable
 //
 // The game's se/ holds the effects, in files of the same form. The catalogue leaves them out. The game plays each one
 // through a table in its file. The table gives the effect's level and sends.
+//
+// The sound driver's command 45 (0x800662C4) puts a high-quality MusyX reverb of 4.2 s on aux A of studio 0, and a
+// standard one of 0.9 s on aux B.
 Catalogue ReadResidentEvil(const disc::GameFiles& game)
 {
     constexpr std::size_t kHeader = 0x40;
@@ -666,6 +676,11 @@ Catalogue ReadResidentEvil(const disc::GameFiles& game)
         AddSong(catalogue, std::move(sound), std::move(song));
         AddResidentEvilMixes(catalogue);
     }
+
+    catalogue.modules.push_back(
+        {.reverb = ReverbSettings{.coloration = 0.5f, .mix = 0.8f, .time = 4.2f, .damping = 0.5f},
+         .aux_b_reverb = ReverbSettings{
+             .coloration = 0.5f, .mix = 0.8f, .time = 0.9f, .damping = 0.5f, .pre_delay = 0.03f, .standard = true}});
 
     return catalogue;
 }

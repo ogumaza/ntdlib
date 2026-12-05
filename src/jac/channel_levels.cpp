@@ -309,7 +309,7 @@ void Channels::UpdateEffecterParam(uint32_t channel)
     const float volume = c.unheard ? 0.0f : ClampUnit(volume_level);
     const auto max = static_cast<float>(mixer_level_);
 
-    if (c.mix_configs[0] == 0xffff)
+    if (c.mix_configs[0] == jaudio::kAutoMixConfig)
     {
         // The auto mixer.
         if (c.dsp_channel != kNone)
@@ -366,7 +366,7 @@ void Channels::UpdateToDspInit(uint32_t channel)
     const Channel& c = channels_[channel];
     const ChannelManager& m = managers_[c.manager];
     DspBlock block = Block(dsp_channels_[c.dsp_channel].block);
-    if (static_cast<int16_t>(c.mix_configs[0]) == -1)
+    if (c.mix_configs[0] == jaudio::kAutoMixConfig)
     {
         block.InitAutoMixer();
     }

@@ -5,9 +5,10 @@
 #include <cstdint>
 #include <optional>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -18,7 +19,7 @@ namespace
 constexpr uint32_t kC4 = 48;
 
 // The header of sample `number` of the game's table, or 0.
-uint32_t SampleHeader(MappedBytes image, const PlayerInfo& info, int number)
+uint32_t SampleHeader(xsflib::MappedBytes image, const PlayerInfo& info, int number)
 {
     if (!info.samples || number < 0 || !image.Contains(info.samples + 4 * uint32_t(number), 4))
     {
@@ -30,7 +31,8 @@ uint32_t SampleHeader(MappedBytes image, const PlayerInfo& info, int number)
 }
 
 // The address of XM instrument `instrument`, from 1, of `module`, or 0.
-uint32_t InstrumentAddress(MappedBytes image, const PlayerInfo& info, const ModuleInfo& module, uint16_t instrument)
+uint32_t InstrumentAddress(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
+                           uint16_t instrument)
 {
     const uint32_t index = uint16_t(instrument - 1);
     uint32_t address = 0;
@@ -48,7 +50,7 @@ uint32_t InstrumentAddress(MappedBytes image, const PlayerInfo& info, const Modu
 
 } // namespace
 
-std::optional<Sample> ReadSample(MappedBytes image, const PlayerInfo& info, int number)
+std::optional<Sample> ReadSample(xsflib::MappedBytes image, const PlayerInfo& info, int number)
 {
     const uint32_t header = SampleHeader(image, info, number);
     if (!header)
@@ -77,7 +79,7 @@ std::optional<Sample> ReadSample(MappedBytes image, const PlayerInfo& info, int 
     return s;
 }
 
-std::optional<Instrument> ReadInstrument(MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
+std::optional<Instrument> ReadInstrument(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
                                          uint16_t instrument)
 {
     if (instrument == 0)
@@ -119,7 +121,7 @@ std::optional<Instrument> ReadInstrument(MappedBytes image, const PlayerInfo& in
     return out;
 }
 
-std::optional<Lookup> LookUpInstrument(MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
+std::optional<Lookup> LookUpInstrument(xsflib::MappedBytes image, const PlayerInfo& info, const ModuleInfo& module,
                                        uint16_t instrument, uint8_t note)
 {
     if (instrument == 0 || note == 0 || note > kInstrumentNotes)

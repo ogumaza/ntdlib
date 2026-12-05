@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <vector>
@@ -83,6 +85,19 @@ constexpr int EffectParamWords(EffectType type)
 
 using EffectParams = std::array<uint32_t, kEffectParamWords>;
 
+// The parameters of an effect whose parameter structure contains only floats, `values` in order, as their bits.
+inline EffectParams FloatParams(std::initializer_list<float> values)
+{
+    EffectParams params{};
+    std::size_t i = 0;
+    for (const float value : values)
+    {
+        params.at(i++) = std::bit_cast<uint32_t>(value);
+    }
+
+    return params;
+}
+
 // The word of each parameter of a 2008 reverb whose place differs between FxReverbHi and FxReverbStd. Both classes
 // start with preDelayTime, fusedTime, coloration and damping.
 struct Reverb2008Words
@@ -118,6 +133,14 @@ struct EffectSetup
     std::vector<EffectParams> presets;
     std::vector<uint32_t> sounds; // indices in the archive's sound table
 };
+
+// WarioWare: Smooth Moves, 0x80100e40: the preset that an effect with `count` presets has after `value`, from a local
+// variable of the music, while it has `current`, 0 for none. A value from 1 to `count` picks that preset, and 0 takes
+// the effects of the bus away. Other values change nothing.
+inline int16_t PickedPreset(int16_t value, std::size_t count, int16_t current)
+{
+    return value >= 0 && static_cast<std::size_t>(value) <= count ? value : current;
+}
 
 // A sound index that no effect lists. A sound that no effect lists gets the effects that EffectsFor gives for it.
 constexpr uint32_t kUnlistedSound = 0xffffffff;

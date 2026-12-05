@@ -7,11 +7,11 @@
 #include <cstdint>
 #include <string>
 
+#include "xsflib/mapped_bytes.h"
 #include "xsflib/text.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/warnings.h"
 #include "player_shared.h"
 
@@ -32,7 +32,7 @@ int PlayMode(const ModuleSong& song)
     return song.song >= 0 ? kModeLoop | kModeSong : kModeLoop;
 }
 
-uint32_t AmigaPeriod(MappedBytes image, const PlayerInfo& info, uint32_t note, int fine_tune)
+uint32_t AmigaPeriod(xsflib::MappedBytes image, const PlayerInfo& info, uint32_t note, int fine_tune)
 {
     const uint32_t factor = image.U16(info.fine_tunes + 2 * uint32_t(32 + (fine_tune >> 2)));
     return (image.U16(info.periods + 2 * note) * factor) >> 15;
@@ -43,7 +43,7 @@ int LinearPeriod(uint32_t note, int fine_tune)
     return (fine_tune >> 1) + int(note << 6) + 0x600;
 }
 
-Player::Player(MappedBytes image, const PlayerInfo& info) : image_(image), info_(info)
+Player::Player(xsflib::MappedBytes image, const PlayerInfo& info) : image_(image), info_(info)
 {
 }
 

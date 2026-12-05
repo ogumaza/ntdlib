@@ -92,6 +92,26 @@ void TestPieceBank()
     Check(!short_bank.has_value(), "a piece that ends inside the bank's number names no bank");
 }
 
+// A piece's header byte 9 names the row of the driver's table of reverbs that aux A takes, from 1. A byte of 0 names
+// none, and the driver keeps the byte's low three bits after it subtracts 1.
+void TestPieceReverb()
+{
+    const auto piece = [](uint8_t row)
+    {
+        return std::vector<uint8_t>{'B', 'G', 'M', ' ', 0, 0, 0x01, 0x02, 3, row};
+    };
+    const std::vector<uint8_t> short_piece = {'B', 'G', 'M', ' ', 0, 0, 0x01, 0x02, 3};
+    const std::vector<uint8_t> other = {'S', 'E', 'P', ' ', 0, 0, 0x01, 0x02, 3, 1};
+
+    Check(red::PieceReverb(piece(1)) == red::kReverbRows[0], "byte 1 names the first row");
+    Check(red::PieceReverb(piece(3)) == red::kReverbRows[2], "byte 3 names the third row");
+    Check(red::PieceReverb(piece(3))->time == 2.4f, "the third row's time is 2.4 s");
+    Check(red::PieceReverb(piece(10)) == red::kReverbRows[1], "byte 10 names the second row");
+    Check(!red::PieceReverb(piece(0)).has_value(), "byte 0 names no row");
+    Check(!red::PieceReverb(short_piece).has_value(), "a piece that ends before byte 9 names no row");
+    Check(!red::PieceReverb(other).has_value(), "a file without the magic names no row");
+}
+
 } // namespace
 
 int main()
@@ -99,6 +119,7 @@ int main()
     TestFilesByNumber();
     TestLabel();
     TestPieceBank();
+    TestPieceReverb();
 
     return xsflib::testing::Summary("red_files");
 }

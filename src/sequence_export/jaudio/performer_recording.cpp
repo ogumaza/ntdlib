@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -157,7 +158,7 @@ void Performer::EmitTempo()
 
 bool Performer::Audible(const Channel& ch) const
 {
-    if (ch.ended)
+    if (ch.ended || ch.cut)
     {
         return false;
     }
@@ -172,13 +173,14 @@ bool Performer::Audible(const Channel& ch) const
 bool Performer::TailsOnPart(int slot, uint8_t part) const
 {
     // A note on the part that its track has detached, and that can still be heard. Its MIDI note has started. The
-    // release's note-off has usually ended it before the track detaches the channel.
+    // release's note-off has usually ended it before the track detaches the channel. A note that follows its track's
+    // settings isn't one.
     for (const int c : voices_)
     {
         if (c >= 0)
         {
             const Channel& ch = channels_[static_cast<std::size_t>(c)];
-            if (ch.midi_id != 0 && ch.track < 0 && ch.slot == slot && ch.part == part && Audible(ch))
+            if (ch.midi_id != 0 && ch.track < 0 && ch.follows < 0 && ch.slot == slot && ch.part == part && Audible(ch))
             {
                 return true;
             }
@@ -374,7 +376,7 @@ double Performer::TrackLevel(int t) const
     const Track& tr = TrackAt(t);
     float above = (tr.parent < 0 ? SoundVolume(tr) : TrackAt(tr.parent).params.volume) * tr.handle_volume *
                   tr.ext_volume * sound_.mix_level;
-    if (TrackAt(ChannelsTrack(t)).auto_mixer)
+    if (AutoMixer(t))
     {
         above *= kAutoMixerLevel;
     }
@@ -396,6 +398,69 @@ int Performer::ChannelsTrack(int t) const
     // lines with them. Any other track starts them on its channels.
     const Track& tr = TrackAt(t);
     return tr.open_mode == 4 && tr.parent >= 0 ? tr.parent : t;
+}
+
+bool Performer::AutoMixer(int t) const
+{
+    return sound_.jaudio1 && TrackAt(ChannelsTrack(t)).mix_configs[0] == ntdlib::jaudio::kAutoMixConfig;
+}
+
+const Performer::FxRoute& Performer::RouteOf(int t)
+{
+    const ntdlib::jaudio::MixConfigs& configs = TrackAt(ChannelsTrack(t)).mix_configs;
+    const auto known = fx_routes_.find(configs);
+    if (known != fx_routes_.end())
+    {
+        return known->second;
+    }
+
+    FxRoute route{.sends = FxSendsOf(configs)};
+    route.heard = std::ranges::any_of(route.sends, [](float level) { return level > 0.0f; }) &&
+                  (sound_.fx_responses == nullptr || !sound_.fx_responses->Of(route.sends).silent);
+
+    return fx_routes_.emplace(configs, route).first->second;
+}
+
+int Performer::ReverbSend(int t)
+{
+    if (!RouteOf(t).heard)
+    {
+        return 0;
+    }
+
+    // A JAudio1 note weights the track's effect send by its rules (NoteWeights).
+    double send = static_cast<double>(TrackAt(t).params.fx_mix);
+    if (sound_.jaudio1)
+    {
+        send *= static_cast<double>(NoteWeights(t, 1)[2]);
+    }
+
+    return std::clamp(static_cast<int>(std::lround(127.0 * std::clamp(send, 0.0, 1.0))), 0, 127);
+}
+
+void Performer::RecordReverbTimes()
+{
+    std::set<FxSends> routes;
+    for (const auto& [note, sends] : note_sends_)
+    {
+        routes.insert(sends);
+    }
+
+    std::vector<steps::ReverbEffect> effects;
+    for (const FxSends& sends : routes)
+    {
+        steps::ReverbEffect effect{.name = FxSendsName(sends), .kind = steps::ReverbKind::kEcho};
+        effect.sends = steps::SendsOf(out_, [&](uint32_t note) { return note_sends_.at(note) == sends; });
+        if (sound_.fx_responses != nullptr)
+        {
+            if (const std::optional<double> seconds = sound_.fx_responses->Of(sends).time)
+            {
+                effect.times = {{.tick = 0, .seconds = *seconds}};
+            }
+        }
+        effects.push_back(std::move(effect));
+    }
+    steps::SetReverbTimes(out_, effects);
 }
 
 void Performer::RecordOutputs(int t)
@@ -422,13 +487,11 @@ void Performer::RecordOutputs(int t)
     const double cc7 = SquaresVolume(tr) ? track_volume : std::sqrt(track_volume);
     const int volume = std::clamp(static_cast<int>(std::lround(127.0 * cc7)), 0, 127);
     const int expression = recorder_.Expression(level);
-    // A JAudio1 note weights the track's pan and effect send by its rules (NoteWeights).
+    // A JAudio1 note weights the track's pan by its rules (NoteWeights).
     double track_pan = static_cast<double>(tr.params.pan);
-    double send = static_cast<double>(tr.params.fx_mix);
     if (sound_.jaudio1)
     {
         track_pan = 0.5 + static_cast<double>(NoteWeights(t, 0)[2]) * (track_pan - 0.5);
-        send *= static_cast<double>(NoteWeights(t, 1)[2]);
     }
     const int pan = std::clamp(static_cast<int>(std::lround(127.0 * std::clamp(track_pan, 0.0, 1.0))), 0, 127);
     const double vibrato_cents = 1200.0 * std::abs(tr.vib_depth);
@@ -439,7 +502,6 @@ void Performer::RecordOutputs(int t)
     // CC1 holds 128 times the depth over kVibratoRangeCents. The SoundFont's and SFZ's modulators read it that way.
     const int modulation =
         std::clamp(static_cast<int>(std::lround(128.0 * vibrato_cents / kVibratoRangeCents)), 0, 127);
-    const int reverb = std::clamp(static_cast<int>(std::lround(127.0 * std::clamp(send, 0.0, 1.0))), 0, 127);
     if (tr.trem_depth != 0.0f)
     {
         Approximate("tremolo omitted");
@@ -453,7 +515,7 @@ void Performer::RecordOutputs(int t)
     SendSetting(t, EventKind::kExpression, expression);
     SendSetting(t, EventKind::kPan, pan);
     SendSetting(t, EventKind::kModulation, modulation);
-    SendSetting(t, EventKind::kReverb, reverb);
+    SendSetting(t, EventKind::kReverb, ReverbSend(t));
     SendPitch(t, 12.0f * tr.params.bend + GatePitch(t));
 }
 
@@ -461,7 +523,7 @@ void Performer::MidiNoteOn(std::size_t c)
 {
     Channel& ch = channels_[c];
     const int t = ch.track;
-    if (ch.velocity == 0)
+    if (ch.velocity == 0 || ch.silent)
     {
         return; // the game plays it silently
     }
@@ -481,8 +543,20 @@ void Performer::MidiNoteOn(std::size_t c)
         SwitchPart(t);
     }
 
-    // The settings go before the note. The note then starts with them.
-    RecordOutputs(t);
+    // The settings go before the note. The note then starts with them. A track that has recorded nothing yet gets its
+    // MIDI track first: without one, RecordOutputs records nothing. Its settings can be those of a track that the
+    // sub-frame hasn't updated since it opened (UpdateSeq). The settings at the end of the tick then take their place,
+    // and don't count as a change after the note (SwitchPart).
+    if (TrackAt(t).slot < 0)
+    {
+        seqlib::midi::TrackOutput& output = Output(t);
+        RecordOutputs(t);
+        output.sent.clear();
+    }
+    else
+    {
+        RecordOutputs(t);
+    }
     recorder_.SendPreset(out_, Output(t), tick_, preset);
 
     ch.midi_on = true;
@@ -495,6 +569,7 @@ void Performer::MidiNoteOn(std::size_t c)
     PlanTieVelocity(ch);
     ch.part = TrackAt(t).output.part;
     recorder_.NoteOn(out_, Output(t), tick_, ch.key, ch.midi_velocity);
+    note_sends_[ch.midi_id] = RouteOf(t).sends;
     Changed(t);
 }
 
@@ -612,6 +687,10 @@ void Performer::RecordTickTime()
     const double per_tick = kSubFrameSeconds / static_cast<double>(TicksPerSubFrame());
     tick_seconds_.push_back(tick_seconds_.empty() ? 0.0 : tick_seconds_.back() + per_tick);
     tick_subframes_.push_back(subframe_);
+    if (lists_)
+    {
+        out_.tick_subframes.push_back(subframe_);
+    }
     const double start = static_cast<double>(subframe_ > 0 ? subframe_ - 1 : 0) * kSubFrameSeconds;
     recorder_.RecordFrameStart(out_, tick_seconds_, tick_, start);
 }

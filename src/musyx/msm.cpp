@@ -57,6 +57,18 @@ constexpr uint16_t kNoEffect = 0xffff;
 // groups' samples.
 constexpr std::size_t kGroupEntrySize = 0x20;
 
+// Words 6 and 7 of the header give the offset and the size of the table of aux effects, in entries of 0x28 bytes. An
+// entry's first byte gives the effect's kind: 0 for MusyX's high-quality reverb, 1 for its standard reverb, 2 for its
+// chorus and 3 for its delay. A reverb's settings follow from +8 in floats, in the order of ReverbSettings. The
+// standard reverb has no crosstalk. The settings' byte 0xE gives aux A's preset, and a value below 0 stands for none
+// (msmSysInit at 0x80117254 and the aux set-up at 0x80115514 in main.dol).
+constexpr std::size_t kAuxTable = 0x18;
+constexpr std::size_t kAuxEntrySize = 0x28;
+constexpr std::size_t kAuxSettings = 8;
+constexpr std::size_t kAuxAPreset = 0xe;
+constexpr uint8_t kAuxReverbHigh = 0;
+constexpr uint8_t kAuxReverbStandard = 1;
+
 // An entry of the table of songs starts with two halfwords: the MusyX group that plays the song and the song's ID. The
 // words at 4 and 8 give the offset and the size of its SNG file. The byte at 12 gives the table's group whose data
 // holds the file. A value below 0 stands for none. The byte at 13 gives the volume.
@@ -350,6 +362,46 @@ std::vector<std::size_t> MsmFile::BaseGroupIndexes() const
     }
 
     return indexes;
+}
+
+std::optional<ReverbSettings> MsmFile::AuxAReverb() const
+{
+    const xsflib::Reader r = Reader();
+    const auto preset = static_cast<int8_t>(r.U8(r.U32(kSettings) + kAuxAPreset));
+    if (preset < 0)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t index = static_cast<std::size_t>(preset);
+    if (index >= r.U32(kAuxTable + 4) / kAuxEntrySize)
+    {
+        throw FormatError(path_ + " has no aux effect " + std::to_string(index));
+    }
+
+    const std::size_t entry = r.U32(kAuxTable) + kAuxEntrySize * index;
+    const uint8_t kind = r.U8(entry);
+    if (kind != kAuxReverbHigh && kind != kAuxReverbStandard)
+    {
+        return std::nullopt;
+    }
+
+    const auto setting = [&r, entry](std::size_t i)
+    {
+        return r.F32(entry + kAuxSettings + 4 * i);
+    };
+    ReverbSettings settings{.coloration = setting(0),
+                            .mix = setting(1),
+                            .time = setting(2),
+                            .damping = setting(3),
+                            .pre_delay = setting(4),
+                            .standard = kind == kAuxReverbStandard};
+    if (!settings.standard)
+    {
+        settings.crosstalk = setting(5);
+    }
+
+    return settings;
 }
 
 std::vector<MsmGroup> MsmFile::BaseGroups() const

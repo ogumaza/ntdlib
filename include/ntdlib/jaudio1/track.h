@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/jaudio/mix_configs.h"
 #include "ntdlib/jaudio1/channel.h"
 #include "ntdlib/jaudio1/instruments.h"
 #include "ntdlib/jaudio1/oscillator.h"
@@ -99,7 +100,7 @@ struct ChannelUpdater
     std::array<int16_t, 8> fir{0x7fff, 0, 0, 0, 0, 0, 0, 0};
     std::array<int16_t, 4> iir{0x7fff, 0, 0, 0};
     int16_t distortion = 0;
-    std::array<uint16_t, 6> mix_configs{0x150, 0x210, 0x352, 0x412, 0, 0};
+    jaudio::MixConfigs mix_configs = jaudio::kDefaultMixConfigs;
     std::array<uint8_t, 6> delays{};
     uint8_t delay_max = 0;
     uint8_t filter_mode = 0;

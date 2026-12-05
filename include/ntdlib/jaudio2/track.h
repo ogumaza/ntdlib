@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/jaudio/mix_configs.h"
 #include "ntdlib/jaudio2/channel.h"
 #include "ntdlib/jaudio2/instruments.h"
 #include "ntdlib/jaudio2/oscillator.h"
@@ -223,7 +224,7 @@ struct Track
     uint8_t note_on_priority = 0x40;
     uint8_t release_priority = 0;
     uint8_t gate_rate = 100;
-    std::array<uint16_t, 6> mix_configs{};
+    jaudio::MixConfigs mix_configs{};
     uint32_t status = kFree;
     uint8_t flags = 0;
 };

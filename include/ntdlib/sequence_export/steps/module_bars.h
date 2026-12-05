@@ -15,6 +15,9 @@
 namespace ntdlib::sequence_export::steps
 {
 
+// The most rows that a beat, or an eighth note in 12/8, can have.
+constexpr uint32_t kMaxBeatRows = 64;
+
 // A step of a module's playback that a conversion gives a MIDI tick: a tick of the player's, or a row.
 struct ModuleStep
 {

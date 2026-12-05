@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "ntdlib/mapped_bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -33,7 +33,7 @@ constexpr uint32_t kMaxModuleData = 0x40000;
 constexpr uint32_t kModuleDataCounts = 2;
 
 // Unpacks the music file at `file`. Returns false if it isn't one that the game's loader reads.
-bool ReadMusicFile(MappedBytes image, uint32_t file, MusicFile& music);
+bool ReadMusicFile(xsflib::MappedBytes image, uint32_t file, MusicFile& music);
 
 // Lays out the module of `music` at `base`. The game's loader does the same at the address that its malloc() gives.
 // The patterns' offsets become addresses, and the header gets the address of the instruments.

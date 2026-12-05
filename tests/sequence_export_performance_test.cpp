@@ -815,7 +815,7 @@ void TestBlockOnTheNearProbe()
 
 // LengthsRepeat compares each note's length with its twin's in the next pass, within the tolerance, from its strike's
 // frame to its end's. A note without an end counts as alike. Another key, velocity or offset doesn't repeat, and nor
-// does a note more.
+// does a note more, unless its twin never started.
 void TestLengthsRepeat()
 {
     const auto two_passes = [](uint8_t next_key, uint32_t next_offset, double next_end, double next_after = 0.0)
@@ -851,6 +851,24 @@ void TestLengthsRepeat()
     extra.tracks[0].push_back({.tick = 160, .kind = EventKind::kNoteOn, .key = 64, .value = 90, .note = 5});
 
     XSFLIB_CHECK(!LengthsRepeat(extra, 0, 100, 6.0));
+
+    // A note without a twin counts as no note where the twin never started, in the pass and in the next.
+    Performance extra_first = two_passes(60, 10, 130.0);
+    extra_first.tracks[0].insert(extra_first.tracks[0].begin(),
+                                 {.tick = 5, .kind = EventKind::kNoteOn, .key = 64, .value = 90, .note = 5});
+    const auto unstarted = [](int track, uint32_t tick, uint8_t key)
+    {
+        return track == 0 && key == 64 && (tick == 60 || tick == 105);
+    };
+    const auto other_track = [](int track, uint32_t tick, uint8_t key)
+    {
+        return track == 1 && key == 64 && (tick == 60 || tick == 105);
+    };
+
+    XSFLIB_CHECK(LengthsRepeat(extra, 0, 100, 6.0, unstarted));
+    XSFLIB_CHECK(LengthsRepeat(extra_first, 0, 100, 6.0, unstarted));
+    XSFLIB_CHECK(!LengthsRepeat(extra, 0, 100, 6.0, other_track));
+    XSFLIB_CHECK(!LengthsRepeat(two_passes(60, 10, 136.5), 0, 100, 6.0, unstarted));
 }
 
 // A check on fewer parts never makes a block shorter. The first run marks the block of passes 1 and 2: no single pass

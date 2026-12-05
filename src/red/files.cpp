@@ -20,6 +20,15 @@ namespace
 constexpr std::string_view kPieceMagic = "BGM ";
 constexpr std::size_t kPieceBankOffset = 6;
 
+// The place of the byte that picks a piece's reverb (PieceReverb).
+constexpr std::size_t kPieceReverbOffset = 9;
+
+// Whether `piece` starts with the magic and contains `size` bytes or more.
+bool IsPiece(std::span<const uint8_t> piece, std::size_t size)
+{
+    return piece.size() >= size && std::equal(kPieceMagic.begin(), kPieceMagic.end(), piece.begin());
+}
+
 } // namespace
 
 std::map<uint32_t, std::string> Files(const disc::GameFiles& game, std::string_view folder, const FileName& name)
@@ -71,12 +80,28 @@ std::string Label(const std::string& path, const FileName& name)
 
 std::optional<uint32_t> PieceBank(std::span<const uint8_t> piece)
 {
-    if (piece.size() < kPieceBankOffset + 2 || !std::equal(kPieceMagic.begin(), kPieceMagic.end(), piece.begin()))
+    if (!IsPiece(piece, kPieceBankOffset + 2))
     {
         return std::nullopt;
     }
 
     return xsflib::LoadBe16(piece.data() + kPieceBankOffset);
+}
+
+std::optional<musyx::ReverbSettings> PieceReverb(std::span<const uint8_t> piece)
+{
+    if (!IsPiece(piece, kPieceReverbOffset + 1))
+    {
+        return std::nullopt;
+    }
+
+    const uint8_t row = piece[kPieceReverbOffset];
+    if (row == 0)
+    {
+        return std::nullopt;
+    }
+
+    return kReverbRows[(row - 1u) % kReverbRows.size()];
 }
 
 } // namespace ntdlib::red

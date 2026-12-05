@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "ntdlib/nx/atk/util.h"
@@ -16,6 +18,71 @@
 
 namespace ntdlib::nx::atk
 {
+namespace
+{
+
+// The nanoseconds that nn::atk's setters take for a time given in whole microseconds.
+int64_t Nanoseconds(float microseconds)
+{
+    return static_cast<int64_t>(microseconds) * 1000;
+}
+
+// nn::atk's channel mode for a parameter from 0 to 3.
+EffectBase::ChannelMode ChannelModeOf(float mode)
+{
+    return static_cast<EffectBase::ChannelMode>(static_cast<uint8_t>(mode));
+}
+
+std::unique_ptr<EffectBase> MakeDelay(std::span<const float> p)
+{
+    auto delay = std::make_unique<EffectDelay>();
+    delay->SetDelayTimeMax(Nanoseconds(p[kDelayTimeMax]));
+    delay->SetChannelMode(ChannelModeOf(p[kDelayChannelMode]));
+    delay->SetDelayTime(Nanoseconds(p[kDelayTime]));
+    delay->SetInGain(p[kDelayInGain]);
+    delay->SetFeedbackGain(p[kDelayFeedbackGain]);
+    delay->SetDryGain(p[kDelayDryGain]);
+    delay->SetLowPassAmount(p[kDelayLowPassAmount]);
+    delay->SetChannelSpread(p[kDelayChannelSpread]);
+
+    return delay;
+}
+
+std::unique_ptr<EffectBase> MakeLightLimiter(std::span<const float> p)
+{
+    auto limiter = std::make_unique<EffectLightLimiter>();
+    limiter->SetLookAheadTimeMax(Nanoseconds(p[kLimiterLookAheadTimeMax]));
+    limiter->SetChannelMode(ChannelModeOf(p[kLimiterChannelMode]));
+    limiter->SetAttackTime(Nanoseconds(p[kLimiterAttackTime]));
+    limiter->SetReleaseTime(Nanoseconds(p[kLimiterReleaseTime]));
+    limiter->SetLookAheadTime(Nanoseconds(p[kLimiterLookAheadTime]));
+    limiter->SetThreshold(p[kLimiterThreshold]);
+    limiter->SetInputGain(p[kLimiterInputGain]);
+    limiter->SetOutputGain(p[kLimiterOutputGain]);
+
+    return limiter;
+}
+
+std::unique_ptr<EffectBase> MakeReverb(std::span<const float> p)
+{
+    auto reverb = std::make_unique<EffectReverb>();
+    reverb->SetChannelMode(ChannelModeOf(p[kReverbChannelMode]));
+    reverb->SetEarlyMode(static_cast<int>(p[kReverbEarlyMode]));
+    reverb->SetEarlyGain(p[kReverbEarlyGain]);
+    reverb->SetPredelayTime(Nanoseconds(p[kReverbPredelay]));
+    reverb->SetLateMode(static_cast<int>(p[kReverbLateMode]));
+    reverb->SetLateGain(p[kReverbLateGain]);
+    reverb->SetDecayTime(Nanoseconds(p[kReverbDecay]));
+    reverb->SetHighFrequencyDecayRatio(p[kReverbHighFrequencyDecayRatio]);
+    reverb->SetColoration(p[kReverbColoration]);
+    reverb->SetReverbGain(p[kReverbGain]);
+    reverb->SetOutGain(p[kReverbOutGain]);
+    reverb->SetDryGain(p[kReverbDryGain]);
+
+    return reverb;
+}
+
+} // namespace
 
 I3dl2AuxEffect::I3dl2AuxEffect(const audio::I3dl2ReverbParameterSet& parameters) : reverb_(48000)
 {
@@ -506,6 +573,33 @@ std::unique_ptr<EffectBase> EffectLightLimiter::Clone() const
 int64_t EffectLightLimiter::InputDelay() const
 {
     return HeldTime(look_ahead_, max_look_ahead_);
+}
+
+std::size_t ParameterCount(EffectType type)
+{
+    return type == EffectType::kReverb ? 12 : 8;
+}
+
+std::unique_ptr<EffectBase> MakeEffect(EffectType type, std::span<const float> parameters)
+{
+    const std::size_t count = ParameterCount(type);
+    if (parameters.size() != count)
+    {
+        throw std::invalid_argument("An effect of nn::atk has " + std::to_string(parameters.size()) +
+                                    " parameters, not " + std::to_string(count) + ".");
+    }
+
+    switch (type)
+    {
+    case EffectType::kDelay:
+        return MakeDelay(parameters);
+    case EffectType::kLightLimiter:
+        return MakeLightLimiter(parameters);
+    case EffectType::kReverb:
+        return MakeReverb(parameters);
+    }
+
+    throw std::invalid_argument("nn::atk has no effect of type " + std::to_string(static_cast<int>(type)) + ".");
 }
 
 } // namespace ntdlib::nx::atk

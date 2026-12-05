@@ -2,6 +2,7 @@
 
 #include "ntdlib/cafe/snd/effects.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -131,6 +132,59 @@ axfx::DelayExp::Params DelayParams(std::span<const uint32_t> words)
     return p;
 }
 
+bool BusEffects::Append(const EffectSetup& setup, uint32_t rate)
+{
+    if (setup.params.size() < EffectParamWords(setup.type))
+    {
+        return false;
+    }
+
+    Model model;
+    bool initialized = false;
+    switch (setup.type)
+    {
+    case EffectType::kReverbHi:
+        initialized = model.emplace<axfx::ReverbHiExp>().Init(ReverbHiParams(setup.params), rate);
+        break;
+    case EffectType::kReverbStd:
+        initialized = model.emplace<axfx::ReverbStdExp>().Init(ReverbStdParams(setup.params), rate);
+        break;
+    case EffectType::kChorus:
+        initialized = model.emplace<axfx::ChorusExp>().Init(ChorusParams(setup.params), rate);
+        break;
+    case EffectType::kDelay:
+        initialized = model.emplace<axfx::DelayExp>().Init(DelayParams(setup.params), rate);
+        break;
+    case EffectType::kNintendoLandReverb:
+        initialized = model.emplace<nintendo_land::Reverb>().Init(setup.params);
+        break;
+    case EffectType::kNintendoLandDelay:
+        initialized = model.emplace<nintendo_land::Delay>().Init(setup.params);
+        break;
+    }
+    if (initialized)
+    {
+        models_.push_back(std::move(model));
+    }
+
+    return initialized;
+}
+
+void BusEffects::Process(const axfx::Buffers& frame, uint32_t samples, bool skip_dpl2)
+{
+    for (Model& model : models_)
+    {
+        const auto process = [&frame, samples, skip_dpl2]<typename Effect>(Effect& effect)
+        {
+            if (!skip_dpl2 || !kSkipsDpl2<Effect>)
+            {
+                effect.Process(frame, samples);
+            }
+        };
+        std::visit(process, model);
+    }
+}
+
 Effects::Effects(ax::System& system, const std::vector<EffectSetup>& setups, const std::array<OutputMode, 2>& modes)
     : system_(&system)
 {
@@ -139,58 +193,23 @@ Effects::Effects(ax::System& system, const std::vector<EffectSetup>& setups, con
     const auto rate = static_cast<uint32_t>(system.AuxSamplesPerFrame() * 1000 / 3);
     for (const EffectSetup& setup : setups)
     {
-        if (setup.device > kEffectDeviceDrc || setup.bus > 2 || setup.params.size() < EffectParamWords(setup.type))
-        {
-            continue;
-        }
-
-        // The class's Initialize: the library's Init with the parameters that SetParam converted. AppendEffect skips
-        // an effect whose Init fails.
-        Model model;
-        bool initialized = false;
-        switch (setup.type)
-        {
-        case EffectType::kReverbHi:
-            initialized = model.emplace<axfx::ReverbHiExp>().Init(ReverbHiParams(setup.params), rate);
-            break;
-        case EffectType::kReverbStd:
-            initialized = model.emplace<axfx::ReverbStdExp>().Init(ReverbStdParams(setup.params), rate);
-            break;
-        case EffectType::kChorus:
-            initialized = model.emplace<axfx::ChorusExp>().Init(ChorusParams(setup.params), rate);
-            break;
-        case EffectType::kDelay:
-            initialized = model.emplace<axfx::DelayExp>().Init(DelayParams(setup.params), rate);
-            break;
-        case EffectType::kNintendoLandReverb:
-            initialized = model.emplace<nintendo_land::Reverb>().Init(setup.params);
-            break;
-        case EffectType::kNintendoLandDelay:
-            initialized = model.emplace<nintendo_land::Delay>().Init(setup.params);
-            break;
-        }
-        if (!initialized)
+        if (setup.device > kEffectDeviceDrc || setup.bus > 2)
         {
             continue;
         }
 
         const auto device = setup.device == kEffectDeviceTv ? ax::System::Device::kTv : ax::System::Device::kDrc;
-        Bus* found = nullptr;
-        for (Bus& bus : buses_)
+        const auto on_bus = [device, &setup](const Bus& bus)
         {
-            if (bus.device == device && bus.bus == setup.bus)
-            {
-                found = &bus;
-            }
-        }
-        if (found == nullptr)
+            return bus.device == device && bus.bus == setup.bus;
+        };
+        auto found = std::ranges::find_if(buses_, on_bus);
+        Bus appended{.device = device, .bus = setup.bus, .skip = modes[setup.device] == OutputMode::kDpl2};
+        Bus& bus = found != buses_.end() ? *found : appended;
+        if (bus.effects.Append(setup, rate) && found == buses_.end())
         {
-            found = &buses_.emplace_back();
-            found->device = device;
-            found->bus = setup.bus;
-            found->skip = modes[setup.device] == OutputMode::kDpl2;
+            buses_.push_back(std::move(appended));
         }
-        found->models.push_back(std::move(model));
     }
 
     // The buses' callbacks, once the list of buses no longer moves.
@@ -219,7 +238,7 @@ Effects::Snapshot Effects::Save() const
     Snapshot snapshot;
     for (const Bus& bus : buses_)
     {
-        snapshot.models.push_back(bus.models);
+        snapshot.buses.push_back(bus.effects);
     }
 
     return snapshot;
@@ -228,9 +247,9 @@ Effects::Snapshot Effects::Save() const
 void Effects::Restore(const Snapshot& snapshot)
 {
     // The buses stay in their places. Their callbacks point to them.
-    for (std::size_t i = 0; i < buses_.size() && i < snapshot.models.size(); ++i)
+    for (std::size_t i = 0; i < buses_.size() && i < snapshot.buses.size(); ++i)
     {
-        buses_[i].models = snapshot.models[i];
+        buses_[i].effects = snapshot.buses[i];
     }
 }
 
@@ -241,19 +260,7 @@ void Effects::Run(Bus& bus, std::span<int32_t* const> channels, uint32_t samples
         return;
     }
 
-    const axfx::Buffers frame{channels[0], channels[1], channels[2]};
-    const bool skip = bus.skip;
-    for (Model& model : bus.models)
-    {
-        const auto process = [&frame, samples, skip]<typename Effect>(Effect& effect)
-        {
-            if (!skip || !kSkipsDpl2<Effect>)
-            {
-                effect.Process(frame, samples);
-            }
-        };
-        std::visit(process, model);
-    }
+    bus.effects.Process({channels[0], channels[1], channels[2]}, samples, bus.skip);
 }
 
 } // namespace ntdlib::cafe::snd

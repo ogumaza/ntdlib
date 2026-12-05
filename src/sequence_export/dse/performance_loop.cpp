@@ -2,6 +2,9 @@
 
 // DSE's performer: the main loop's passes, the end of the performance and the runs (see performance.cpp).
 
+#include <span>
+
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 #include "performance_internal.h"
 
 namespace ntdlib::sequence_export::dse
@@ -12,7 +15,7 @@ namespace
 
 namespace detail = ntdlib::sequence_export::detail;
 
-// The approximation of the strikes that the excuse of the marked pass left out (PassTest::kExcused).
+// The approximation of the strikes that the test of the marked pass left out (LoopRules::unstarted).
 constexpr char kExcusedStrike[] = "note that the driver starts in only one of two passes (repeats play the loop's)";
 
 // Ends the last pass of a looping performance at tick `end`. The driver's tick that runs tick `end` starts the next
@@ -81,7 +84,21 @@ FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
         }
     }
     BendChanges probe_bends = std::move(s_.bend_changes);
-    std::set<std::tuple<int, uint32_t, uint8_t>> probe_strikes = std::move(s_.unstarted_strikes);
+    UnstartedStrikes probe_strikes = std::move(s_.unstarted_strikes);
+
+    // A second note of the key that starts in the same tick of the sequence is the twin there.
+    for (std::size_t t = 0; t < probe_out.tracks.size(); t++)
+    {
+        for (const TrackEvent& e : probe_out.tracks[t])
+        {
+            if (e.kind == EventKind::kNoteOn)
+            {
+                probe_strikes.released.erase({static_cast<int>(t), e.tick, e.key});
+                probe_strikes.voiceless.erase({static_cast<int>(t), e.tick, e.key});
+            }
+        }
+    }
+
     if (player_)
     {
         player_->Restore(*snapshot);
@@ -93,23 +110,27 @@ FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
     s_ = std::move(saved);
 
     // Two pitches that differ repeat only through the timer's departure from one bend (SamePitch). A pass can play a
-    // note alone where the next doesn't. The excuse leaves out a strike whose twin in the other pass the driver never
-    // started (ListUnstarted).
+    // note alone where the next doesn't. Each test leaves out a strike whose twin in the other pass was released in the
+    // driver's tick that started it, and the excuse also one whose twin got no voice, or whose voices other notes took
+    // or the driver freed in that tick (ListUnstarted).
     auto repeats = [played = std::move(probe_out), switches = std::move(part_switches), bends = std::move(probe_bends),
                     strikes = std::move(probe_strikes), tolerance,
                     excused = &excused_](uint32_t start, uint32_t end, ntdlib::sequence_export::PassTest kind)
     {
         ntdlib::sequence_export::LoopRules rules = kFrameLoopRules;
-        std::size_t left_out = 0;
-        if (kind == ntdlib::sequence_export::PassTest::kExcused)
+        const bool excuse = kind == ntdlib::sequence_export::PassTest::kExcused;
+        const auto unstarted = [&strikes, excuse](int track, uint32_t tick, uint8_t key)
         {
-            rules.unstarted = [&strikes, &left_out](int track, uint32_t tick, uint8_t key)
-            {
-                const bool dropped = strikes.contains({track, tick, key});
-                left_out += dropped ? 1 : 0;
-                return dropped;
-            };
-        }
+            const std::tuple strike(track, tick, key);
+            return strikes.released.contains(strike) || (excuse && strikes.voiceless.contains(strike));
+        };
+        std::size_t left_out = 0;
+        rules.unstarted = [&unstarted, &left_out](int track, uint32_t tick, uint8_t key)
+        {
+            const bool dropped = unstarted(track, tick, key);
+            left_out += dropped ? 1 : 0;
+            return dropped;
+        };
         rules.same_pitch = [&bends](int track, const TrackEvent& a, const TrackEvent& b)
         {
             return ntdlib::sequence_export::SamePitch(bends, track, a, b);
@@ -117,7 +138,7 @@ FrameProbe Performer::PlayOn(uint32_t until, std::size_t enough)
 
         const bool repeat = ntdlib::sequence_export::RepeatsAsTheGame(played, switches, start, end, rules) &&
                             (kind != ntdlib::sequence_export::PassTest::kSettled ||
-                             ntdlib::sequence_export::LengthsRepeat(played, start, end, tolerance));
+                             ntdlib::sequence_export::LengthsRepeat(played, start, end, tolerance, unstarted));
         if (repeat)
         {
             (*excused)[{start, end}] = left_out;
@@ -373,6 +394,14 @@ Performance Performer::Run()
         {
             s_.out.mix[t] = s_.channel_mix[track_channels_[t]];
         }
+    }
+
+    // The revolution build: CC91 takes the sends to bus A. No model gives the time of the effect that the title starts
+    // on the bus (rvl::snd::SsdSetupOf), and the file gets none.
+    if (options_.build == ntdlib::dse::Build::kRevolution && options_.bus_levels[0] > 0)
+    {
+        const steps::ReverbEffect bus_a{.name = "the effect on bus A", .sends = steps::SendsOf(s_.out)};
+        steps::SetReverbTimes(s_.out, std::span(&bus_a, 1));
     }
 
     return std::move(s_.out);

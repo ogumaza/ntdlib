@@ -21,16 +21,19 @@
 
 #include "xsflib/binary.h"
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/kind_of.h"
 
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sar/groups.h"
 #include "ntdlib/sar/info_block.h"
+#include "ntdlib/sar/refused_file.h"
 #include "ntdlib/sar/string_block.h"
 #include "ntdlib/sar/tables.h"
 #include "ntdlib/testing/sar_files.h"
 #include "ntdlib/testing/sar_tools.h"
 
 using xsflib::testing::ErrorOf;
+using xsflib::testing::KindOf;
 
 namespace
 {
@@ -42,6 +45,7 @@ using sar::Flavor;
 using sar::GroupItem;
 using sar::GroupMember;
 using sar::ItemId;
+using sar::RefusedFile;
 
 constexpr uint32_t kAll = 0xFFFFFFFF;
 constexpr uint32_t kCtrFirst = 0x01000000; // the 3DS's version of a group's file without INFX
@@ -409,6 +413,11 @@ void TestMembers(Flavor flavor, uint32_t version = kCtrFirst)
     XSFLIB_CHECK(ErrorOf<xsflib::FormatError>([&] { sar::WithGroupMembers(padded_archive, flavor, 0, {}, {}); }) ==
                  "an archive whose file table gives the file of group 0 another size than the tools give it");
     XSFLIB_CHECK(refusal(1, {{5, std::nullopt}}) == "a link to file 5: the archive's FILE block doesn't hold it");
+    const auto link_outside = [&]
+    {
+        sar::WithGroupMembers(archive, flavor, 1, std::vector<GroupMember>{{5, std::nullopt}}, {});
+    };
+    XSFLIB_CHECK(KindOf<RefusedFile>(link_outside) == sar::FileRefusal::kLinkOutsideArchive);
     XSFLIB_CHECK(refusal(0, {{1, kBank}}) == "the group holds file 1 already");
 }
 
@@ -512,6 +521,8 @@ void TestCtr()
     XSFLIB_CHECK(
         ErrorOf<std::invalid_argument>([&] { sar::WithGroupLists(archive, Flavor::kCtr, 0, {{{9, kOther}}}); }) ==
         "the archive holds no file 9");
+    XSFLIB_CHECK(KindOf<RefusedFile>([&] { sar::WithGroupLists(archive, Flavor::kCtr, 0, {{{9, kOther}}}); }) ==
+                 sar::FileRefusal::kNoFile);
     XSFLIB_CHECK(!sar::GroupOfFile(archive, Flavor::kCtr, copy));
     XSFLIB_CHECK(ErrorOf<xsflib::FormatError>(
                      [] { sar::ReadGroupFile(sar_tools::Group(Flavor::kNx, Copies()), Flavor::kCtr); }) ==

@@ -50,11 +50,12 @@ struct ReadOptions
     // one stays empty, and a damaged name table fails the archive.
     bool printable_names = true;
 
-    // Read the fields that only playback uses: players, the sounds' player, priorities, remote filter and user
-    // parameters, wave sounds' details, the INFO block's size, groups' sizes and items, channels' mix volumes, the
-    // whole ADPCM context of every channel that has one, regions' wave data location and surround pan, and sequences'
-    // labels. A sequence sound without details then has bank 0 and allocates no track. An archive also counts as
-    // truncated when one of its groups ends past it.
+    // Read the fields that only playback uses: the sounds' priorities and remote filter, wave sounds' details, the INFO
+    // block's size, groups' sizes and items, channels' mix volumes, the whole ADPCM context of every channel that has
+    // one, regions' wave data location and surround pan, and sequences' labels. A sequence sound without details then
+    // has bank 0 and allocates no track. An archive also counts as truncated when one of its groups ends past it. Every
+    // read gets the players and each sound's player and user parameters. The games' tables of effects pick sounds by
+    // them (rvl/snd/game_effects.h).
     bool playback_fields = false;
 
     // Before version 1.1, take a sound's type from its detail reference's data type, not from the reference to the
@@ -350,11 +351,11 @@ struct SoundInfo
 {
     std::string name;
     uint32_t file_id = 0;
-    uint32_t player_id = 0; // playback_fields
+    uint32_t player_id = 0;
     uint8_t volume = 127;
     uint8_t player_priority = 64; // playback_fields
     uint8_t remote_filter = 0;    // playback_fields
-    uint32_t user_params[2] = {}; // playback_fields
+    uint32_t user_params[2] = {};
     uint8_t pan_mode = 1;  // 0 dual (pan stereo channels from their sides), 1 balance (the only mode before RSAR 1.2)
     uint8_t pan_curve = 0; // 0 is the default square-root law
     SoundType type = SoundType::kUnknown;
@@ -442,7 +443,7 @@ public:
         return banks_;
     }
 
-    // The players (playback_fields).
+    // The players.
     const std::vector<PlayerInfo>& Players() const
     {
         return players_;

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 
+#include "ntdlib/jaudio/mix_configs.h"
 #include "ntdlib/jaudio1/oscillator.h"
 #include "ntdlib/jaudio2/channel.h"
 #include "ntdlib/jaudio2/dsp.h"
@@ -81,10 +82,8 @@ struct Channel
     uint32_t update_timer = 0;
     std::array<Oscillator, 4> oscillators{};
 
-    // Each mixer's bus in the high byte, and in each of the low two nibbles a level that scales it, the high nibble
-    // first: 1 the pan, 2 the effect send, 3 the surround level, 5 to 7 the same subtracted from 1. 0xffff in the
-    // first switches to the auto mixer of Dolby mode.
-    std::array<uint16_t, 6> mix_configs = {0x150, 0x210, 0x352, 0x412, 0, 0};
+    // The mixers. The level of a mixer's high nibble comes first.
+    jaudio::MixConfigs mix_configs = jaudio::kDefaultMixConfigs;
     uint16_t priority = 0x13f; // the low byte while the channel plays, the high byte from its release
 
     float target_pitch = 1.0f; // the key sweep's target
@@ -120,7 +119,7 @@ struct Channel
 
     bool DolbyMode() const
     {
-        return mix_configs[0] == 0xffff;
+        return mix_configs[0] == jaudio::kAutoMixConfig;
     }
 };
 

@@ -11,15 +11,13 @@
 //
 //     ntdlib_dse_driver_test [--write FOLDER]
 //
-// With --write, the test also writes its files into FOLDER: song.smd, bank.swd, main.swd, effects.sed and
-// song_earlier.smd, the song of the test of the earlier build.
+// With --write, the test writes its files into FOLDER in place of the checks: song.smd, bank.swd, main.swd,
+// effects.sed and song_earlier.smd, the song of the test of the earlier build.
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
@@ -29,6 +27,7 @@
 #include <vector>
 
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/write_mode.h"
 #include "xsflib/text.h"
 
 #include "dse_driver_test_earlier.h"
@@ -509,16 +508,6 @@ void TestDamperOverEndedNote()
     XSFLIB_CHECK(error.find("damper") != std::string::npos);
 }
 
-void Write(const std::filesystem::path& path, const Bytes& bytes)
-{
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!out)
-    {
-        throw std::runtime_error("can't write " + path.string());
-    }
-}
-
 // Code 0xCB sets one of a channel's three send levels in the revolution build (0x8014DDA0 in Line Attack Heroes' main
 // program): send 1 to 0x50, then send 2 to 0x7F. A send of 3 changes nothing. The later build skips the two bytes.
 // Both builds read the volume event after them.
@@ -739,16 +728,16 @@ void TestHang()
 
 int main(int argc, char** argv)
 {
-    if (argc == 3 && std::string(argv[1]) == "--write")
+    if (const auto folder = xsflib::testing::WriteFolder(argc, argv))
     {
-        const std::filesystem::path folder = argv[2];
-        Write(folder / "song.smd", SongFile());
-        Write(folder / "bank.swd", BankFile());
-        Write(folder / "main.swd", MainBankFile());
-        Write(folder / "effects.sed", EffectsFile());
-        Write(folder / "song_earlier.smd", SongFile(EarlierTracks()));
-        return 0;
+        return xsflib::testing::WriteFiles("dse_driver_test", *folder,
+                                           {{"song.smd", SongFile()},
+                                            {"bank.swd", BankFile()},
+                                            {"main.swd", MainBankFile()},
+                                            {"effects.sed", EffectsFile()},
+                                            {"song_earlier.smd", SongFile(EarlierTracks())}});
     }
+
     TestFilesRead();
     TestPlaceWaves();
     TestViewsWithoutSong();

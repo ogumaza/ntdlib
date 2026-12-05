@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <span>
 
+#include "xsflib/bytes.h"
+
 namespace ntdlib::ntr
 {
 
@@ -24,13 +26,14 @@ inline constexpr uint32_t kMainMemoryAreaEnd = 0x03000000;
 // Whether `memory`, a copy of main memory, has the byte at `address`.
 inline bool InMainMemory(std::span<const uint8_t> memory, uint32_t address)
 {
-    return address >= kMainMemory && address - kMainMemory < memory.size();
+    return xsflib::Holds(memory.size(), kMainMemory, address, 1);
 }
 
-// Whether `memory`, a copy of main memory, has the byte at `address` and the `bytes` bytes from it.
+// Whether `memory`, a copy of main memory, has the byte at `address` and the `bytes` bytes from it. With 0 bytes, the
+// byte at `address` must still be there.
 inline bool InMainMemory(std::span<const uint8_t> memory, uint32_t address, std::size_t bytes)
 {
-    return InMainMemory(memory, address) && memory.size() - (address - kMainMemory) >= bytes;
+    return xsflib::Holds(memory.size(), kMainMemory, address, std::max<std::size_t>(bytes, 1));
 }
 
 // Whether `memory`, a copy of main memory, contains `data` at `address`.

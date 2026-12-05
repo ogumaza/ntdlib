@@ -26,6 +26,8 @@
 #include "ntdlib/sequence_export/jaudio/instruments.h"
 #include "ntdlib/sequence_export/jaudio/performance.h"
 #include "ntdlib/sequence_export/passes.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
+#include "sequence_export/jaudio/performer_lists.h"
 #include "sequence_export/jaudio/performer_records.h"
 
 namespace ntdlib::sequence_export::jaudio
@@ -113,8 +115,12 @@ private:
     int NewTrack(int parent, int number);
 
     // True if track `t` or a track above it is muted (JASTrack::isMute, 0x800385ac), or is at a volume of 0 through the
-    // sound's handle (SequenceSound::child_volumes).
+    // sound's handle (SequenceSound::child_volumes). With the channel managers, a track at a volume of 0 isn't muted:
+    // its notes start silent channels (Silent).
     bool Muted(int t) const;
+
+    // True if track `t` or a track above it is at a volume of 0 through the sound's handle.
+    bool Silent(int t) const;
 
     void CloseTrack(int t);
     int OpenChild(int t, uint32_t number, uint32_t start);
@@ -205,6 +211,9 @@ private:
     // 0xdc: a byte, 16 bits, 24 bits or 32 bits from a table in the sequence, at an index or a byte offset, into a
     // register.
     void LoadFromTable(int t, const Arguments& a);
+
+    // The bus connection of a track (TTrack::connectBus and JASTrack::connectBus): one of its mixers.
+    static void ConnectBus(Track& tr, const Arguments& a);
 
     // JASTrack::setOscTable (0xe8) and setOscAdsr (0xe9): a table for one of the track's oscillators.
     void SetOscTable(int t, const Arguments& a);
@@ -302,10 +311,10 @@ private:
     std::optional<std::size_t> StartChannel(int t, int key, int velocity, uint32_t timer, float sweep = 0.0f,
                                             uint32_t sweep_subframes = 0, bool bends = false);
 
-    // The steps of StartChannel. FindProgramSound finds what the program of track `tr` plays at `key` and `velocity`.
+    // The steps of StartChannel. FindProgramSound finds what the program of track `t` plays at `key` and `velocity`.
     // StartOscillators starts the oscillators of channel `ch` with the tables of `found`, or with the track tables in
     // their place.
-    std::optional<NoteSound> FindProgramSound(const Track& tr, int key, int velocity);
+    std::optional<NoteSound> FindProgramSound(int t, int key, int velocity);
     void StartOscillators(Track& tr, const NoteSound& found, Channel& ch);
 
     void RouteOscillators1(Track& tr, Channel& ch);
@@ -324,7 +333,37 @@ private:
 
     std::optional<std::size_t> AllocateVoice(uint8_t priority);
     float ChannelVolume(const Channel& ch, float osc_volume) const;
+
+    // The product of the values of the oscillators of `ch` that move `target`: 0 for the volume, 1 for the pitch.
+    static float OscillatorValue(const Channel& ch, uint8_t target);
+
     float ChannelRatio(const Channel& ch, float osc_pitch) const;
+
+    // The gains of the left and the right side for the pan of `ch`.
+    std::array<float, 2> PanGains(const Channel& ch) const;
+
+    // --- The channel managers (SequenceSound::root_channels) ---
+    // The steps of StartChannel. FindListChannel looks for a free channel for a note of track `t`, in the managers of
+    // the track and the tracks above it. StartInLists gives channel `c` of the performer the manager's channel, and
+    // stops the note that the manager stops for it.
+    void FindListChannel(int t);
+    void StartInLists(int t, std::size_t c);
+
+    // The sub-frames from the stop of `ch` to its end.
+    uint32_t StopFall(const Channel& ch) const;
+
+    // Stops channel `c` for a later note. The MIDI note of `c` ends, and a sound off ends its release where no other
+    // note sounds on its part.
+    void StopNote(std::size_t c);
+
+    // The release of channel `c`, and a note-off for slot `note_id` of track `t`.
+    void ReleaseInLists(std::size_t c);
+    void ReleaseSlotInLists(int t, uint32_t note_id);
+
+    // Channel `c` ends in the managers in `subframes` sub-frames, or earlier if it ends earlier already. EndEntries
+    // ends the channels that are due.
+    void EndInLists(std::size_t c, uint32_t subframes);
+    void EndEntries();
 
     // --- The echo ---
     // Add what `ch` sends to the echo in the sub-frame that it played from position `from`.
@@ -455,6 +494,9 @@ private:
     void Approximate(const std::string& what);
     void RecordTickTime();
     double TrackLevel(int t) const;
+
+    // Whether the notes of track `t` play on the DSP's automatic mixer (kAutoMixerLevel).
+    bool AutoMixer(int t) const;
     float SoundVolume(const Track& tr) const;
     void MoveFade();
 
@@ -463,6 +505,20 @@ private:
     // nobody would hear.
     uint8_t ZoneFilter(int t) const;
     int ChannelsTrack(int t) const;
+
+    // The FX lines that the notes of a track send to.
+    struct FxRoute
+    {
+        FxSends sends{};
+        bool heard = false; // the sends reach an FX line, and the game's lines play to the output
+    };
+    const FxRoute& RouteOf(int t);
+
+    // The effect send of track `t`, as CC91. A send that the game plays nowhere is 0.
+    int ReverbSend(int t);
+
+    // Sets the reverb times of the MIDI file, from the FX lines that the notes sent to.
+    void RecordReverbTimes();
     std::array<float, 3> NoteWeights(int t, std::size_t value) const;
 
     const SequenceSound& sound_;
@@ -475,6 +531,11 @@ private:
     std::vector<Track> tracks_;
     std::vector<Channel> channels_;
     std::vector<int> voices_; // channel index per voice, -1 free
+
+    // The channel managers of the tracks, and the channels that are due to end there.
+    std::optional<NoteLists> lists_;
+    std::vector<std::size_t> ending_;
+
     // The companion. A copy of the performer copies it.
     class CompanionHolder
     {
@@ -539,6 +600,10 @@ private:
     std::size_t echo_next_ = 0;
     std::array<float, 2> echo_sends_{};
     std::optional<uint64_t> echo_heard_;
+
+    // RouteOf's routes by the mixers, and the sends of each MIDI note by its ID.
+    std::map<ntdlib::jaudio::MixConfigs, FxRoute> fx_routes_;
+    std::map<uint32_t, FxSends> note_sends_;
 
     uint64_t commands_run_ = 0; // by all tracks
     bool stop_ = false;

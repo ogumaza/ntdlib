@@ -296,7 +296,8 @@ void TestCapacityAndSignature()
     XSFLIB_CHECK(std::all_of(grown.image.begin() + rom.Header().used_size + 0x88, grown.image.end(),
                              [](uint8_t x) { return x == 0xFF; }));
     XSFLIB_CHECK(grown.stale.size() == 1 && grown.stale[0].what == "the signature for download play" &&
-                 grown.stale[0].offset == rom.Header().used_size);
+                 grown.stale[0].offset == rom.Header().used_size &&
+                 grown.stale[0].kind == ntdlib::ntr::HashKind::kDownloadPlay);
 }
 
 void TestDsi()
@@ -321,7 +322,8 @@ void TestDsi()
     XSFLIB_CHECK(Bytes(rom.Arm9i().begin(), rom.Arm9i().end()) == Bytes(old.Arm9i().begin(), old.Arm9i().end()));
     XSFLIB_CHECK(Bytes(rom.Arm7i().begin(), rom.Arm7i().end()) == Bytes(old.Arm7i().begin(), old.Arm7i().end()));
     XSFLIB_CHECK(keyed.image.size() == Load32(keyed.image, 0x210));
-    XSFLIB_CHECK(keyed.stale.size() == 1 && keyed.stale[0].what == "the header's RSA signature");
+    XSFLIB_CHECK(keyed.stale.size() == 1 && keyed.stale[0].what == "the header's RSA signature" &&
+                 keyed.stale[0].kind == ntdlib::ntr::HashKind::kHeaderSignature);
 
     // Without it, the hashes that the change touches hold zeros, and the others still hold.
     const auto unkeyed = WithFiles(image, files);
@@ -338,6 +340,22 @@ void TestDsi()
                  stale.contains("the header's RSA signature"));
     XSFLIB_CHECK(stale["the digest's sector hashes"].offset == Load32(unkeyed.image, 0x1F0) + first_sector * kHash);
     XSFLIB_CHECK(stale["the digest's sector hashes"].count + stale["the digest's block hashes"].count + 1 == zeros);
+    XSFLIB_CHECK(stale["the digest's sector hashes"].kind == ntdlib::ntr::HashKind::kDigest &&
+                 stale["the digest's block hashes"].kind == ntdlib::ntr::HashKind::kDigest &&
+                 stale["the digest's master hash"].kind == ntdlib::ntr::HashKind::kDigest &&
+                 stale["the header's RSA signature"].kind == ntdlib::ntr::HashKind::kHeaderSignature);
+
+    // An image with the whitelist's hashes: the change to the header and the FAT leaves both stale.
+    Bytes listed = image;
+    std::fill_n(listed.begin() + 0x378, 0x14, 0xA5);
+    std::fill_n(listed.begin() + 0x38C, 0x14, 0xA6);
+    std::map<std::size_t, ntdlib::ntr::HashKind> whitelist;
+    for (const ntdlib::ntr::StaleHash& hash : WithFiles(listed, files).stale)
+    {
+        whitelist[hash.offset] = hash.kind;
+    }
+    XSFLIB_CHECK(whitelist.contains(0x378) && whitelist[0x378] == ntdlib::ntr::HashKind::kWhitelist);
+    XSFLIB_CHECK(whitelist.contains(0x38C) && whitelist[0x38C] == ntdlib::ntr::HashKind::kWhitelist);
 
     // A small change keeps the DSi's part in its place.
     const auto small = WithFiles(image, {{sdat, Bytes(0x900, 0xD2)}}, keys);

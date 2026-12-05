@@ -88,7 +88,7 @@ DsiIo::DsiIo(bool arm7, uint32_t extended, NewWram& wram, Ndma* ndma) : arm7_(ar
 
 bool DsiIo::Contains(uint32_t address)
 {
-    return address >= kBase && address < kBase + kSize;
+    return xsflib::Holds(kSize, kBase, address, 1);
 }
 
 uint32_t DsiIo::Read(uint32_t address, int size)

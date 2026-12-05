@@ -19,9 +19,6 @@ namespace
 constexpr double kSlowestBeat = 105;
 constexpr double kFastestBeat = 210;
 
-// The most rows that a beat, or an eighth note in 12/8, can have.
-constexpr uint32_t kMaxBeatRows = 64;
-
 // The quarter notes in a bar of 4/4, and in one of 12/8.
 constexpr uint32_t kSimpleBarQuarters = 4;
 constexpr uint32_t kCompoundBarQuarters = 6;

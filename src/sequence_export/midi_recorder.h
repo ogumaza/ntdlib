@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "seqlib/midi/recorder.h"
@@ -307,6 +308,12 @@ private:
     std::set<uint32_t> lfo_changes_;
     std::set<uint32_t> pitch_moves_;
     std::array<TrackMidi, kTrackCount> tracks_{}; // what each track's MIDI channels have been sent
+
+    // For each note, by its ID, the buses of PerformOptions::cc91_effects that it sends to at the end of the tick that
+    // starts it, a bit for each (Performer::Cc91Buses). The notes of the current tick wait in cc91_new_notes_, with
+    // their tracks. A preset that the tick picks counts for them, as CC91 does.
+    std::map<uint32_t, uint8_t> cc91_buses_;
+    std::vector<std::pair<uint32_t, int>> cc91_new_notes_;
 };
 
 } // namespace ntdlib::sequence_export

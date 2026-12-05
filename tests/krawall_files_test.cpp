@@ -8,11 +8,11 @@
 #include <cstdint>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace
 {

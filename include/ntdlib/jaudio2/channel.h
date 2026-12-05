@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ntdlib/jaudio/calc.h"
+#include "ntdlib/jaudio/mix_configs.h"
 #include "ntdlib/jaudio/wave_system.h"
 #include "ntdlib/jaudio2/dsp.h"
 #include "ntdlib/jaudio2/oscillator.h"
@@ -209,10 +211,8 @@ struct Channel
     Lfo vibrato;
     Lfo tremolo;
 
-    // Each mixer's bus in the high byte, and in each of the low two nibbles a level that scales it: 1 the pan, 2
-    // the effect send, 3 the surround level, 5 to 7 the same subtracted from 1. 0xffff in the first switches to the
-    // auto mixer of Dolby mode.
-    std::array<uint16_t, 6> mix_configs = {0x150, 0x210, 0x352, 0x412, 0, 0};
+    // The mixers. The level of a mixer's low nibble comes first.
+    jaudio::MixConfigs mix_configs = jaudio::kDefaultMixConfigs;
     uint16_t priority = 0x13f; // the low byte while the channel plays, the high byte from its release
     ChannelParams params;
     SoundParams sound_params;
@@ -228,7 +228,7 @@ struct Channel
 
     bool DolbyMode() const
     {
-        return mix_configs[0] == 0xffff;
+        return mix_configs[0] == jaudio::kAutoMixConfig;
     }
 };
 
@@ -573,7 +573,7 @@ private:
     uint32_t blocks_;
     uint32_t output_mode_ = 1;
     uint16_t channel_level_ = 0x2ee0;
-    float dac_rate_ = 32028.46875f;
+    float dac_rate_ = jaudio::kDacRate;
     std::array<Channel, kChannels> channels_{};
     std::array<uint32_t, kChannels> free_channels_{}; // the pool's free channels, the next one last
     uint32_t free_count_ = 0;

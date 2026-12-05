@@ -11,22 +11,20 @@
 
 #include "seqlib/sf2/units.h"
 
+#include "ntdlib/jaudio/calc.h"
 #include "ntdlib/sequence_export/jaudio/sound_data.h"
 
 namespace ntdlib::sequence_export::jaudio
 {
 
-// The rate the DSP program mixes at: the GameCube's "32 kHz", 108 MHz / 3372.
-constexpr double kOutputRate = 32028.5;
+// The DSP's rates in JAudio2's code (ntdlib/jaudio/calc.h).
+using ntdlib::jaudio::kDacRate;
+using ntdlib::jaudio::kGameDspRate;
 
 // JAudio2 updates its sequences and channels every 80 output samples, a sub-frame of the DSP program's 560-sample
 // frame.
 constexpr int kSubFrameSamples = 80;
-constexpr double kSubFrameSeconds = kSubFrameSamples / kOutputRate;
-
-// The output rate as JAudio2 calculates it (JASDriver::setOutputRate): 32000 Hz times 1.0008897, in single precision
-// (Four Swords Adventures' main.dol keeps both at 0x8053b080 and 0x8053b088). Tempo, oscillators and LFOs scale by it.
-constexpr float kDacRate = 32000.0f * 1.0008897f;
+constexpr double kSubFrameSeconds = kSubFrameSamples / kGameDspRate;
 
 // An oscillator's table moves on by this much each sub-frame at a rate of 1 (JASChannel::updateDSPChannel, with 48000
 // at 0x8053b084). 600 units make a second.

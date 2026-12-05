@@ -346,9 +346,9 @@ void TestPanLaws()
           "a zone's level by SSD's pan");
 }
 
-// The settings of a channel of the revolution build. The track sends 0x50 to bus `bus`, plays a note at pan 0x40 and
+// A performance of a channel of the revolution build. The track sends 0x50 to bus `bus`, plays a note at pan 0x40 and
 // another at pan 0x20.
-std::vector<std::vector<uint8_t>> ChannelSettings(Build build, uint8_t bus, std::array<uint8_t, 2> bus_levels)
+Performance ChannelPerformance(Build build, uint8_t bus, std::array<uint8_t, 2> bus_levels)
 {
     const TestFiles test;
     const Bytes track = files::Join({{1, 0, 0, 0},
@@ -357,12 +357,16 @@ std::vector<std::vector<uint8_t>> ChannelSettings(Build build, uint8_t bus, std:
                                      {0x92, 0x18, 0xE8, 0x20},
                                      files::Note(0x7F, 0, 0, 0x18, 1),
                                      {0x92, 0x18, 0x98}});
-    const Performance p =
-        ConvertEffect(
-            test, track,
-            {.build = build, .tick_microseconds = build == kRevolution ? kAxTick : kTenMs, .bus_levels = bus_levels})
-            .performance;
+    return ConvertEffect(
+               test, track,
+               {.build = build, .tick_microseconds = build == kRevolution ? kAxTick : kTenMs, .bus_levels = bus_levels})
+        .performance;
+}
 
+// The settings of the channel of ChannelPerformance: CC91, CC10 and CC11, each value as it changes.
+std::vector<std::vector<uint8_t>> ChannelSettings(Build build, uint8_t bus, std::array<uint8_t, 2> bus_levels)
+{
+    const Performance p = ChannelPerformance(build, bus, bus_levels);
     std::vector<std::vector<uint8_t>> settings(3);
     for (const TrackEvent& e : p.tracks.at(0))
     {
@@ -401,6 +405,21 @@ void TestChannelSettings()
     Check(ds[1] == std::vector<uint8_t>{64, ntdlib::sequence_export::PanController(0x20)}, "CC10 on the DS");
     Check(full[2].size() == 2 && full[2][1] < full[2][0] && ds[2].size() == 2 && ds[2][1] > ds[2][0],
           "CC11 falls at pan 0x20 in SSD, and rises on the DS");
+}
+
+// The effect on bus A has no model, and the file gets no reverb time. The approximations count the notes that send to
+// it. A bus A without an effect, and the DS's builds, list nothing.
+void TestBusAEffectHasNoTime()
+{
+    constexpr char kUnknown[] = "reverb time of the effect on bus A (unknown: the synth's default)";
+    const Performance full = ChannelPerformance(kRevolution, 0, {127, 0});
+    const Performance no_effect = ChannelPerformance(kRevolution, 0, {0, 0});
+    const Performance ds = ChannelPerformance(Build::kLater, 0, {127, 0});
+
+    Check(full.reverb_times.empty() && full.approximations.contains(kUnknown) && full.approximations.at(kUnknown) == 2,
+          "the notes that send to bus A count");
+    Check(!no_effect.approximations.contains(kUnknown) && !ds.approximations.contains(kUnknown),
+          "no effect on bus A, and the DS, list nothing");
 }
 
 // A split's pan and level in the SoundFont of the revolution build: pan 0x20 at -0.4992 × 500, and an attenuation of
@@ -707,6 +726,7 @@ int main()
     TestInaudibleLevel();
     TestPanLaws();
     TestChannelSettings();
+    TestBusAEffectHasNoTime();
     TestZonePans();
     TestOneShotEnds();
     TestHeaderOnlyInDspBanks();

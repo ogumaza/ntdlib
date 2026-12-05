@@ -30,6 +30,7 @@ using ntdlib::ctr::snd::FindGameEffects;
 using ntdlib::ctr::snd::FindOtherBuild;
 using ntdlib::ctr::snd::GameEffectOf;
 using ntdlib::ctr::snd::GameEffects;
+using ntdlib::ctr::snd::HasReverbOnBusA;
 using ntdlib::ctr::snd::kPokemonXFieldReverb;
 using ntdlib::ctr::snd::SequenceStart;
 
@@ -45,20 +46,6 @@ constexpr std::string_view kHappyHomeDesigner = "8c07814daf28befb015cc97dd2c6669
 constexpr std::string_view kLuigisMansion = "03cdddad0cb59b6f90dd7cc6727873701f4300b9";
 constexpr std::string_view kUnknown = "0000000000000000000000000000000000000000";
 
-// Whether `effects` puts a reverb on bus A.
-bool ReverbOnBusA(const AuxEffectLists& effects)
-{
-    for (const AuxEffect& effect : effects[0])
-    {
-        if (effect.IsReverb())
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 void TestKinds()
 {
     AuxEffect firmware_reverb;
@@ -73,6 +60,21 @@ void TestKinds()
     XSFLIB_CHECK(!delay.IsReverb() && !delay.InFirmware());
     XSFLIB_CHECK(AuxEffect{}.IsReverb() && !AuxEffect{}.InFirmware());
     XSFLIB_CHECK(!AuxEffect::Known(0) && AuxEffect::Known(1) && AuxEffect::Known(7) && !AuxEffect::Known(8));
+}
+
+// Only bus A counts, and any reverb kind on it does.
+void TestReverbOnBusA()
+{
+    AuxEffect delay;
+    delay.kind = AuxEffect::Kind::kDelay;
+    AuxEffect firmware_reverb;
+    firmware_reverb.kind = AuxEffect::Kind::kFirmwareReverb;
+    const AuxEffectLists delay_then_reverb = {{{delay, firmware_reverb}, {}}};
+    const AuxEffectLists reverb_on_b = {{{delay}, {AuxEffect{}}}};
+
+    XSFLIB_CHECK(!HasReverbOnBusA(AuxEffectLists{}));
+    XSFLIB_CHECK(HasReverbOnBusA(delay_then_reverb));
+    XSFLIB_CHECK(!HasReverbOnBusA(reverb_on_b));
 }
 
 // Each release of the table by program ID finds its game. The Japanese release of Ocarina of Time 3D finds the same
@@ -191,7 +193,7 @@ void TestEffectsWhilePlaying()
     for (const Case& c : kCases)
     {
         const AuxEffectLists* effects = EffectsWhilePlaying(c.sha1, c.label, c.game_effect);
-        XSFLIB_CHECK(effects && ReverbOnBusA(*effects) == c.reverb);
+        XSFLIB_CHECK(effects && HasReverbOnBusA(*effects) == c.reverb);
     }
     XSFLIB_CHECK(EffectsWhilePlaying(kUnknown, "", kArchiveEffects) == nullptr);
 }
@@ -204,6 +206,7 @@ int main()
                                     []
                                     {
                                         TestKinds();
+                                        TestReverbOnBusA();
                                         TestProgramIds();
                                         TestArchives();
                                         TestLabelEffects();

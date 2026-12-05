@@ -32,12 +32,13 @@
 #include <string>
 #include <vector>
 
+#include "xsflib/mapped_bytes.h"
+
 #include "ntdlib/commands/encoded.h"
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/commands/units.h"
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/mapped_bytes.h"
 
 namespace ntdlib::krawall
 {
@@ -86,14 +87,14 @@ int SequenceOfSong(const PlayerInfo& info, int song);
 
 // The address of sequence `sequence`'s first byte in `image`, the bytes that the player reads: its module's first
 // pattern, or 0 where the module's header can't be read. Throws std::out_of_range past SequenceCount().
-uint32_t SequenceAddress(MappedBytes image, const PlayerInfo& info, int sequence);
+uint32_t SequenceAddress(xsflib::MappedBytes image, const PlayerInfo& info, int sequence);
 
 // Decodes sequence `sequence`: its module's patterns, from the first to the end of the pattern that starts last, with
 // that pattern's padding. Where that pattern's rows don't read, the sequence ends at the module's header, if the header
 // follows the patterns. The bytes come from `image`, the bytes that the player reads. Throws std::out_of_range past
 // SequenceCount(), and std::invalid_argument for a module whose header can't be read, a pattern before the first or
 // outside `image`, and a last pattern that doesn't read without a header after it.
-Decoded DecodeModuleSequence(MappedBytes image, const PlayerInfo& info, int sequence);
+Decoded DecodeModuleSequence(xsflib::MappedBytes image, const PlayerInfo& info, int sequence);
 
 // The bytes of a sequence, and each item's offset in them.
 using ntdlib::commands::Encoded;

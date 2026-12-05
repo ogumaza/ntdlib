@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "ntdlib/musyx/reverb.h"
 #include "xsflib/binary.h"
 
 namespace ntdlib::musyx
@@ -87,6 +88,12 @@ public:
     // The places in the table of the base groups, in the sound manager's order. The sound manager loads them first and
     // keeps them loaded. Throws FormatError if the settings are outside the file.
     std::vector<std::size_t> BaseGroupIndexes() const;
+
+    // The reverb that the sound manager gives aux A of studio 0 as it starts: the preset of its table of aux effects
+    // that its settings name for aux A, where that preset is one of MusyX's reverbs. Nothing where the settings name no
+    // preset, or where the preset is a chorus or a delay. Throws FormatError if the settings or the preset are outside
+    // the file.
+    std::optional<ReverbSettings> AuxAReverb() const;
 
     // The base groups, in the sound manager's order. Throws FormatError if the settings name a group that the table
     // doesn't have, or a group's parts are outside the file.

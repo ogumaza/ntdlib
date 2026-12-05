@@ -42,6 +42,8 @@ std::size_t WaveInfoSize(WaveEncoding encoding, std::size_t channels)
            (encoding == WaveEncoding::kDspAdpcm ? channels * kAdpcmInfoSize : 0);
 }
 
+// ntdlib/testing/rsar_files.h writes the PCM16 wave infos of the tests a second time, by hand, on purpose: the tests of
+// the readers and the conversions then read files that this writer didn't make.
 void PutWaveInfo(sar::detail::Out& out, std::size_t at, const WaveFile& wave, uint32_t place,
                  std::span<const uint32_t> channel_offsets)
 {

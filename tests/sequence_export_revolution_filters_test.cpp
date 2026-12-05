@@ -180,7 +180,7 @@ void TestTrackLowPassFitsEachZone()
     }
     const SoundArchive archive =
         SequenceArchive({{0xd8, 0x0a, 0x3c, 0x64, 0x30, 0xff}, {0xd8, 0x0a, 0x30, 0x64, 0x30, 0x48, 0x64, 0x30, 0xff}},
-                        {.wave = Rwav(4096, sine, 1, true)});
+                        {.wave = MakePcm16Rwav(4096, sine, 1, true)});
 
     const Conversion one = ConvertSequence(archive, 0);
     const Conversion two = ConvertSequence(archive, 1);
@@ -400,7 +400,7 @@ void TestMissingBlockIsReported()
     // An RWAV whose header has an INFO block but no DATA block.
     std::vector<uint8_t> rwav = Header("RWAV", 0x0102, 2);
     const std::size_t info = Block(rwav, "INFO", 0);
-    Grow(rwav, WaveInfoSize(1));
+    Grow(rwav, Pcm16WaveInfoSize(1));
     EndBlock(rwav, info, 0);
 
     const std::string message = ErrorOf<xsflib::FormatError>([&] { Wave::ParseFile(rwav); });

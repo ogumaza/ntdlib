@@ -676,14 +676,13 @@ void Performer::CutVoice(int channel, double after, Cutter cutter, const std::st
     EndVoice(channel, after);
     v.sounding = false;
 
-    if (PartSounds(v.track, v.part))
+    const auto sounds = [&](uint8_t part)
+    {
+        return PartSounds(v.track, part);
+    };
+    if (!s_.recorder.StopPart(s_.out, s_.outputs[static_cast<std::size_t>(v.track)], s_.tick, v.part, sounds, after))
     {
         Approximate(what);
-    }
-    else
-    {
-        s_.recorder.Emit(s_.out, s_.outputs[static_cast<std::size_t>(v.track)], s_.tick,
-                         {.kind = EventKind::kSoundOff, .after = after}, v.part);
     }
 }
 

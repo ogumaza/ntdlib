@@ -56,29 +56,24 @@ struct Written
     std::vector<uint32_t> offsets; // each item's offset in the bytecode, then the end
 };
 
-// The file of sequence `index`.
-Written WriteFile(const commands::Sequence& sequence, uint32_t version, const Container& container, std::size_t index)
+// The file of sequence `index`, from its encoding. Throws std::invalid_argument for a label past the end.
+Written WriteFile(const EncodedSequence& encoded, uint32_t version, const Container& container, std::size_t index)
 {
-    nwsnd::Encoded encoded = nwsnd::EncodeSequence(sequence, container.grammar);
-    core::SequenceParts parts;
-    parts.version = version;
-    parts.data = encoded.bytes;
-    for (const commands::Label& label : sequence.labels)
+    using Access = core::EncodedSequenceAccess;
+    if (const std::optional<std::string>& label = Access::LabelPastEnd(encoded))
     {
-        if (label.item >= encoded.offsets.size())
-        {
-            throw std::invalid_argument("sequence " + std::to_string(index) + ": label " + label.name +
-                                        " is past the end");
-        }
-
-        parts.labels.push_back({label.name, encoded.offsets[label.item]});
+        throw std::invalid_argument("sequence " + std::to_string(index) + ": label " + *label + " is past the end");
     }
 
+    core::SequenceParts parts;
+    parts.version = version;
+    parts.data = Access::Bytecode(encoded);
+    parts.labels = Access::Labels(encoded);
     core::WrittenFile file = container.write(parts);
     Written written;
     written.bytes = std::move(file.bytes);
     written.bytecode = file.bytecode;
-    written.offsets = std::move(encoded.offsets);
+    written.offsets = Access::Offsets(encoded);
 
     return written;
 }
@@ -88,7 +83,8 @@ bool GivesBack(const Decoded& decoded, const Container& container, std::span<con
 {
     try
     {
-        const Written written = WriteFile(decoded.sequence, decoded.version, container, 0);
+        const Written written = WriteFile(core::EncodedSequenceAccess::Encode(decoded.sequence, container.grammar),
+                                          decoded.version, container, 0);
         for (const auto& [offset, item] : decoded.entries)
         {
             if (item >= written.offsets.size() || written.offsets[item] != offset)
@@ -849,30 +845,57 @@ void AddStartFields(const Structure& archive, const std::vector<Family>& familie
     }
 }
 
-// The bytes of `pieces`, one after another, with `container`'s rules for the files of `sequences`. Appends to `laid`
-// where each piece is. Throws std::invalid_argument for a piece that names a sequence past `sequences`, and for
-// padding to a multiple of 0 bytes.
-std::vector<uint8_t> LayPieces(const Container& container, std::span<const commands::Sequence> sequences,
+// The bytes of `pieces`, one after another, with `container`'s rules for the files of the sequences that `encodings`
+// encodes. Appends to `laid` where each piece is. The sequence files are written first, and the bytes take their whole
+// size at once. Throws std::invalid_argument for a piece that names a sequence past the encodings' sequences, as
+// WriteFile does, and for padding to a multiple of 0 bytes.
+std::vector<uint8_t> LayPieces(const Container& container, const core::Encodings& encodings,
                                std::span<const Piece> pieces, std::vector<Laid>& laid)
 {
+    std::vector<std::optional<Written>> files(pieces.size());
+    std::size_t size = 0;
+    for (std::size_t i = 0; i < pieces.size(); ++i)
+    {
+        if (const auto* run = std::get_if<std::vector<uint8_t>>(&pieces[i]))
+        {
+            size += run->size();
+        }
+        else if (const auto* file = std::get_if<SequencePiece>(&pieces[i]))
+        {
+            if (file->sequence >= encodings.Count())
+            {
+                throw std::invalid_argument("a piece names sequence " + std::to_string(file->sequence) +
+                                            ", and there are " + std::to_string(encodings.Count()));
+            }
+
+            files[i] = WriteFile(encodings.At(file->sequence), file->version, container, file->sequence);
+            size += files[i]->bytes.size();
+        }
+        else
+        {
+            const uint32_t alignment = std::get<Padding>(pieces[i]).alignment;
+            if (alignment == 0)
+            {
+                throw std::invalid_argument("padding to a multiple of 0 bytes");
+            }
+
+            size = AlignUp(size, alignment);
+        }
+    }
+
     std::vector<uint8_t> bytes;
-    for (const Piece& piece : pieces)
+    bytes.reserve(size);
+    for (std::size_t i = 0; i < pieces.size(); ++i)
     {
         Laid& place = laid.emplace_back(Laid{.start = bytes.size()});
-        if (const auto* run = std::get_if<std::vector<uint8_t>>(&piece))
+        if (const auto* run = std::get_if<std::vector<uint8_t>>(&pieces[i]))
         {
             bytes.insert(bytes.end(), run->begin(), run->end());
             place.run = true;
         }
-        else if (const auto* file = std::get_if<SequencePiece>(&piece))
+        else if (files[i])
         {
-            if (file->sequence >= sequences.size())
-            {
-                throw std::invalid_argument("a piece names sequence " + std::to_string(file->sequence) +
-                                            ", and there are " + std::to_string(sequences.size()));
-            }
-
-            const Written written = WriteFile(sequences[file->sequence], file->version, container, file->sequence);
+            const Written& written = *files[i];
             for (const uint32_t offset : written.offsets)
             {
                 place.items.push_back(bytes.size() + written.bytecode + offset);
@@ -881,13 +904,7 @@ std::vector<uint8_t> LayPieces(const Container& container, std::span<const comma
         }
         else
         {
-            const uint32_t alignment = std::get<Padding>(piece).alignment;
-            if (alignment == 0)
-            {
-                throw std::invalid_argument("padding to a multiple of 0 bytes");
-            }
-
-            bytes.resize(AlignUp(bytes.size(), alignment));
+            bytes.resize(AlignUp(bytes.size(), std::get<Padding>(pieces[i]).alignment));
         }
         place.size = bytes.size() - place.start;
     }
@@ -897,33 +914,27 @@ std::vector<uint8_t> LayPieces(const Container& container, std::span<const comma
 
 // Sets each field of `fields` in `bytes`, the pieces that `laid` lays out, to its distance, in the archive's byte
 // order. Throws std::invalid_argument for a field outside a run of bytes, for places that name items of a sequence and
-// something else or a place past `sequences`, and for a distance that doesn't fit 32 bits.
-void SetFields(const Container& container, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
+// something else or a place past the encodings' sequences, and for a distance that doesn't fit 32 bits.
+void SetFields(const Container& container, const core::Encodings& encodings, std::span<const Piece> pieces,
                std::span<const Field> fields, const std::vector<Laid>& laid, std::vector<uint8_t>& bytes)
 {
     // Where an item of a sequence is in the sequence's bytecode, for a place that names a sequence.
-    std::map<uint32_t, std::vector<uint32_t>> encoded;
     const auto item_at = [&](const Place& place) -> std::size_t
     {
-        if (place.piece >= sequences.size())
+        if (place.piece >= encodings.Count())
         {
             throw std::invalid_argument("a place names sequence " + std::to_string(place.piece) + ", and there are " +
-                                        std::to_string(sequences.size()));
+                                        std::to_string(encodings.Count()));
         }
 
-        auto found = encoded.find(place.piece);
-        if (found == encoded.end())
-        {
-            std::vector<uint32_t> offsets = nwsnd::EncodeSequence(sequences[place.piece], container.grammar).offsets;
-            found = encoded.emplace(place.piece, std::move(offsets)).first;
-        }
-        if (place.offset >= found->second.size())
+        const std::vector<uint32_t>& offsets = core::EncodedSequenceAccess::Offsets(encodings.At(place.piece));
+        if (place.offset >= offsets.size())
         {
             throw std::invalid_argument("a place names item " + std::to_string(place.offset) +
                                         ", past the end of sequence " + std::to_string(place.piece));
         }
 
-        return found->second[place.offset];
+        return offsets[place.offset];
     };
 
     // Each field's distance, in the archive's byte order. A field whose places name items of a sequence takes their
@@ -1022,13 +1033,125 @@ Cutting CutBy(std::span<const Source> sources, const Container& container, const
     return cut;
 }
 
+EncodedSequence EncodedSequenceAccess::Encode(const commands::Sequence& sequence, const nwsnd::Grammar& grammar)
+{
+    nwsnd::Encoded encoded = nwsnd::EncodeSequence(sequence, grammar);
+    EncodedSequence made;
+    made.grammar_ = grammar;
+    for (const commands::Label& label : sequence.labels)
+    {
+        if (label.item >= encoded.offsets.size())
+        {
+            made.label_past_end_ = label.name;
+            break;
+        }
+
+        made.labels_.push_back({label.name, encoded.offsets[label.item]});
+    }
+    made.bytecode_ = std::move(encoded.bytes);
+    made.offsets_ = std::move(encoded.offsets);
+
+    return made;
+}
+
+const std::vector<uint8_t>& EncodedSequenceAccess::Bytecode(const EncodedSequence& encoded)
+{
+    return encoded.bytecode_;
+}
+
+const std::vector<uint32_t>& EncodedSequenceAccess::Offsets(const EncodedSequence& encoded)
+{
+    return encoded.offsets_;
+}
+
+const std::vector<nwsnd::LabelOffset>& EncodedSequenceAccess::Labels(const EncodedSequence& encoded)
+{
+    return encoded.labels_;
+}
+
+const std::optional<std::string>& EncodedSequenceAccess::LabelPastEnd(const EncodedSequence& encoded)
+{
+    return encoded.label_past_end_;
+}
+
+const nwsnd::Grammar& EncodedSequenceAccess::GrammarOf(const EncodedSequence& encoded)
+{
+    return encoded.grammar_;
+}
+
+EncodedSequence EncodeSequenceBy(const nwsnd::Grammar& grammar, const commands::Sequence& sequence)
+{
+    EncodedSequence encoded = EncodedSequenceAccess::Encode(sequence, grammar);
+    if (const std::optional<std::string>& label = EncodedSequenceAccess::LabelPastEnd(encoded))
+    {
+        throw std::invalid_argument("label " + *label + " is past the end");
+    }
+
+    return encoded;
+}
+
+Encodings::Encodings(const Container& container, std::span<const commands::Sequence> sequences)
+    : grammar_(container.grammar), sequences_(sequences), made_(sequences.size())
+{
+}
+
+Encodings::Encodings(const Container& container, EncodedSequences encoded)
+    : grammar_(container.grammar), given_(encoded)
+{
+    for (std::size_t i = 0; i < encoded.size(); ++i)
+    {
+        if (encoded[i] == nullptr)
+        {
+            throw std::invalid_argument("sequence " + std::to_string(i) + " has no encoding");
+        }
+        if (EncodedSequenceAccess::GrammarOf(*encoded[i]) != grammar_)
+        {
+            throw std::invalid_argument("sequence " + std::to_string(i) +
+                                        " is encoded for another kind of archive than the join's");
+        }
+    }
+}
+
+std::size_t Encodings::Count() const
+{
+    return given_.empty() ? sequences_.size() : given_.size();
+}
+
+const EncodedSequence& Encodings::At(std::size_t sequence) const
+{
+    if (!given_.empty())
+    {
+        return *given_[sequence];
+    }
+
+    std::optional<EncodedSequence>& made = made_[sequence];
+    if (!made)
+    {
+        made = EncodedSequenceAccess::Encode(sequences_[sequence], grammar_);
+    }
+
+    return *made;
+}
+
 std::vector<uint8_t> JoinBy(const Container& container, std::span<const commands::Sequence> sequences,
                             std::span<const Piece> pieces, std::span<const Field> fields)
 {
+    return JoinBy(container, Encodings(container, sequences), pieces, fields);
+}
+
+std::vector<uint8_t> JoinBy(const Container& container, EncodedSequences sequences, std::span<const Piece> pieces,
+                            std::span<const Field> fields)
+{
+    return JoinBy(container, Encodings(container, sequences), pieces, fields);
+}
+
+std::vector<uint8_t> JoinBy(const Container& container, const Encodings& encodings, std::span<const Piece> pieces,
+                            std::span<const Field> fields)
+{
     std::vector<Laid> laid;
-    std::vector<uint8_t> bytes = LayPieces(container, sequences, pieces, laid);
+    std::vector<uint8_t> bytes = LayPieces(container, encodings, pieces, laid);
     laid.push_back({.start = bytes.size()});
-    SetFields(container, sequences, pieces, fields, laid, bytes);
+    SetFields(container, encodings, pieces, fields, laid, bytes);
 
     return bytes;
 }

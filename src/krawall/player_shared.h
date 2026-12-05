@@ -15,12 +15,12 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/mapped_bytes.h"
 
 #include "ntdlib/krawall/build.h"
 #include "ntdlib/krawall/effects.h"
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/player.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/warnings.h"
 
 namespace ntdlib::krawall

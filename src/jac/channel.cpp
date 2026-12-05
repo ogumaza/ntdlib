@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// The C JAudio's logical channels: their start, their stop, the queue of channels that wait for a DSP channel and
-// the DSP channels' callback. channel_dsp.cpp, channel_lists.cpp, channel_levels.cpp and channel_oneshot.cpp
-// contain the rest of Channels. The five files build as one translation unit. The compiler can then inline the
-// small helpers across them.
+// The C JAudio's logical channels: their first state, their start, their stop, the queue of channels that wait for a
+// DSP channel and the DSP channels' callback. channel_dsp.cpp, channel_levels.cpp and channel_oneshot.cpp contain the
+// rest of Channels, and channel_lists.cpp contains its base. The four files build as one translation unit. The compiler
+// can then inline the small helpers across them.
 
 #include "ntdlib/jac/channel.h"
 
@@ -79,7 +79,7 @@ void SetBusConnect(DspBlock& block, uint32_t mixer, uint32_t bus)
 } // namespace
 
 Channels::Channels(DspMemory& memory, uint32_t blocks, const Banks& banks, Random& random)
-    : memory_(memory), blocks_(blocks), banks_(banks), random_(random)
+    : ChannelLists(kGlobal), memory_(memory), blocks_(blocks), banks_(banks), random_(random)
 {
     // DSP_InitBuffer (0x277400 in main): each block clear, then the DSP channels and the channels.
     waits_.channels.fill(kNone);
@@ -90,6 +90,97 @@ Channels::Channels(DspMemory& memory, uint32_t blocks, const Banks& banks, Rando
     }
     InitDspChannels();
     InitGlobalChannels();
+}
+
+ListChannel& Channels::ChannelAt(uint32_t channel)
+{
+    return channels_[channel];
+}
+
+const ListChannel& Channels::ChannelAt(uint32_t channel) const
+{
+    return channels_[channel];
+}
+
+ManagerLists& Channels::ManagerAt(uint32_t manager)
+{
+    return managers_[manager];
+}
+
+const ManagerLists& Channels::ManagerAt(uint32_t manager) const
+{
+    return managers_[manager];
+}
+
+void Channels::InitManager(uint32_t manager)
+{
+    // InitJcs (0x274780 in main).
+    managers_[manager] = ChannelManager{};
+}
+
+bool Channels::LeaveQueue(uint32_t channel)
+{
+    return DeleteWait(channel);
+}
+
+void Channels::InitGlobalChannels()
+{
+    // InitGlobalChannel (0x2748e0 in main): InitJcs on the global manager, then each channel in its free list, the
+    // last channel first.
+    InitManager(kGlobal);
+    for (Channel& c : channels_)
+    {
+        c.id = c.id == 0xffff ? 1 : static_cast<uint16_t>(c.id + 1);
+        c.wave = nullptr;
+        c.source = 0;
+        c.mix_configs = jaudio::kDefaultMixConfigs;
+        c.dsp_channel = kNone;
+        c.kind = Channel::kWave;
+        c.moved = false;
+        c.priority = kDefaultPriority;
+        c.release_time = kDefaultReleaseTime;
+        c.pan_calcs = kDefaultPanCalcs;
+        c.time = 0;
+        c.countdown = 0;
+        c.pause = false;
+        c.callback = Channel::kNoCallback;
+        c.sweep = Channel::kNoSweep;
+        c.oscillators = {};
+    }
+    FillGlobal(kChannels);
+}
+
+void Channels::InitChannel(uint32_t channel)
+{
+    // Channel_Init (0x274800 in main). The settings of the mixers, the priority, the release and the pans' types come
+    // from the manager.
+    Channel& c = channels_[channel];
+    c.kind = Channel::kWave;
+    c.moved = false;
+    c.time = 0;
+    c.countdown = 0;
+    c.wave = nullptr;
+    c.source = 0;
+    c.callback = Channel::kNoCallback;
+    c.sweep = Channel::kNoSweep;
+    if (c.manager != kNone)
+    {
+        const ChannelManager& m = managers_[c.manager];
+        c.mix_configs = m.mix_configs;
+        c.priority = m.priority;
+        c.release_time = m.release_time;
+        c.pan_calcs = m.pan_calcs;
+    }
+    else
+    {
+        c.mix_configs = jaudio::kDefaultMixConfigs;
+        c.release_time = kDefaultReleaseTime;
+        c.priority = kDefaultPriority;
+        c.pan_calcs = kDefaultPanCalcs;
+    }
+    c.id = c.id == 0xffff ? 1 : static_cast<uint16_t>(c.id + 1);
+    c.oscillators = {};
+    c.pause = false;
 }
 
 bool Channels::StopLogical(uint32_t channel)
@@ -475,59 +566,30 @@ bool Channels::ForceStopLogical(uint32_t channel)
     return true;
 }
 
-void Channels::MoveToFree(uint32_t channel)
-{
-    if (ListCut(channel) != -1)
-    {
-        ListAdd(channels_[channel].manager, ChannelManager::kFree, channel);
-    }
-}
-
 // oneshot.
 
 uint32_t Channels::GetLogical(uint32_t manager, const WaveHandle* handle)
 {
-    // Get_LogicalChannel (0x279330 in main): a channel from the manager's free list, or one more from the global
-    // manager. A manager that steals then also stops a releasing or a playing channel and moves it to its waiting
-    // list. The channel that it takes keeps playing.
+    // Get_LogicalChannel (0x279330 in main): ChannelLists picks the channel. The channel that stops for it keeps
+    // playing until the DSP has faded it out.
     if (handle != nullptr && banks_.HandleStart(*handle) == 0)
     {
         return kNone;
     }
 
-    ChannelManager& m = managers_[manager];
-    uint32_t channel = ListGet(manager, ChannelManager::kFree);
+    const auto [channel, stopped] = Take(manager);
     if (channel == kNone)
     {
-        if (FixAlloc(manager, 1) == 0)
-        {
-            return kNone;
-        }
+        return kNone;
+    }
 
-        m.allocations++;
-        channel = ListGet(manager, ChannelManager::kFree);
-        if (channel == kNone)
+    if (stopped != kNone)
+    {
+        Channel& v = channels_[stopped];
+        v.osc_states[0].state = OscState::kForceStop;
+        if (v.dsp_channel != kNone)
         {
-            return kNone;
-        }
-
-        if (m.stealing)
-        {
-            uint32_t victim = ListGet(manager, ChannelManager::kReleasing);
-            if (victim == kNone)
-            {
-                victim = ListGet(manager, ChannelManager::kActive);
-            }
-            if (victim != kNone)
-            {
-                Channel& v = channels_[victim];
-                v.osc_states[0].state = OscState::kForceStop;
-                ListAdd(manager, ChannelManager::kWaiting, victim);
-                if (v.dsp_channel != kNone)
-                {
-                    ForceStopDsp(v.dsp_channel);
-                }
-            }
+            ForceStopDsp(v.dsp_channel);
         }
     }
 

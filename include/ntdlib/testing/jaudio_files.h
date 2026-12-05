@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -785,6 +786,63 @@ inline std::vector<uint8_t> AafFile(const std::vector<AafSoundSpec>& sounds, con
     for (std::size_t i = 0; i < more_banks.size(); i++)
     {
         b.PadTo(more_at[i]).Append(more_banks[i].file);
+    }
+
+    return b.Take();
+}
+
+// An archive of AafFile, `aaf`, with a block of `type` in place of the chunk that the sound library skips. Both take
+// four words. The block's data, `block`, goes at the archive's end.
+inline std::vector<uint8_t> WithAafBlock(std::vector<uint8_t> aaf, uint32_t type, const std::vector<uint8_t>& block,
+                                         bool big_endian = true)
+{
+    Bytes skipped(big_endian);
+    skipped.U32(0x10).U32(5).U32(6).U32(0);
+    Bytes words(big_endian);
+    words.U32(type).U32(static_cast<uint32_t>(aaf.size())).U32(static_cast<uint32_t>(block.size())).U32(0);
+
+    const auto found = std::ranges::search(aaf, skipped.Data());
+    std::ranges::copy(words.Data(), found.begin());
+    aaf.insert(aaf.end(), block.begin(), block.end());
+
+    return aaf;
+}
+
+// An FX line of AafFxScenes: its buffer in sub-frames, and its settings as the archive has them. The buses are indexes
+// into jaudio::kFxLineSends.
+struct AafFxLineSpec
+{
+    uint32_t buffer = 0;
+    uint8_t flags = 1;
+    uint32_t subframes = 0;
+    std::array<uint16_t, 2> sends{};
+    std::array<uint16_t, 2> levels{};
+    std::array<int16_t, 8> filter{};
+};
+
+// The block of FX scenes of an AAF (type 7), with one scene: the number of scenes, the buffers of the four lines, the
+// offset of the scene in the block, and the scene.
+inline std::vector<uint8_t> AafFxScenes(const std::array<AafFxLineSpec, 4>& lines, bool big_endian = true)
+{
+    Bytes b(big_endian);
+    b.U32(1);
+    for (const AafFxLineSpec& line : lines)
+    {
+        b.U32(line.buffer);
+    }
+    b.U32(0x40).PadTo(0x40);
+    for (const AafFxLineSpec& line : lines)
+    {
+        b.U8(line.flags).U8(0);
+        for (std::size_t send = 0; send < line.sends.size(); send++)
+        {
+            b.U16(line.sends[send]).U16(line.levels[send]);
+        }
+        b.U16(0).U32(line.subframes);
+        for (const int16_t tap : line.filter)
+        {
+            b.U16(static_cast<uint16_t>(tap));
+        }
     }
 
     return b.Take();

@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "seqlib/midi/performance.h"
@@ -21,6 +22,7 @@
 #include "ntdlib/sequence_export/filter.h"
 #include "ntdlib/sequence_export/performance_base.h"
 #include "ntdlib/sequence_export/settings.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 
 namespace ntdlib::sequence_export
 {
@@ -250,6 +252,40 @@ struct TrackVariable
 using UserProcedureModel = std::function<bool(uint16_t procedure, std::span<int16_t, 16> local,
                                               std::span<int16_t, 16> global, std::span<int16_t, 16> track)>;
 
+// How a sequence picks the presets of an effect while it plays (Cc91Effect::presets).
+enum class PresetRule
+{
+    // The sequence picks none. The bus keeps its preset from the start (Cc91Effect::start_preset).
+    kNone,
+
+    // In each tick, the sequence's local variable 0, then 1 (WarioWare: Smooth Moves, rvl::snd::PickedPreset). A value
+    // from 1 to the number of presets picks that preset, and 0 takes the effect off its bus. Other values change
+    // nothing.
+    kLocalVariables,
+};
+
+// An effect on an aux bus whose sends the MIDI file's CC91 takes, for the file's reverb time (steps::SetReverbTimes).
+struct Cc91Effect
+{
+    std::string name; // for the approximations, such as "the reverb on bus A"
+    steps::ReverbKind kind = steps::ReverbKind::kReverb;
+
+    // The effect's time and its changes as the sound plays, in order of tick. The first counts from tick 0. Empty
+    // where no model gives the time: the file then gets no time from the effect, and the approximations say so.
+    std::vector<seqlib::midi::Performance::ReverbTime> times = {};
+
+    // The time of each of the effect's presets, from preset 1, or none where no model gives it. A preset that the
+    // sequence picks (`preset_rule`) adds its time at the tick of the pick. While the sequence has taken the effect
+    // off, the bus's sends leave CC91. Without presets, the sequence picks nothing.
+    std::vector<std::optional<double>> presets = {};
+    PresetRule preset_rule = PresetRule::kNone;
+
+    // The bus as the sound starts: the preset that it has, 0 for a bus without the effect, or -1 where that depends on
+    // what played before, and for an effect without presets. A bus without the effect takes its sends out of CC91
+    // until the sequence picks a preset. A preset adds its time at tick 0.
+    int16_t start_preset = -1;
+};
+
 // Options for playing a sequence.
 struct PerformOptions
 {
@@ -350,6 +386,11 @@ struct PerformOptions
     // it plays them as the game does. kFix plays their fixes. The conversion resolves the setting as a run in the
     // console's mode: KnownBugs(known_bugs, false).
     xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
+
+    // The effects on aux buses A, B and C whose sends CC91 takes, for the file's reverb time, or none for a bus whose
+    // sends CC91 doesn't take. Where any bus has one, CC91 is the sum of the sends to the buses that have one and
+    // haven't taken it off (Cc91Effect::presets). Without any, CC91 takes the sends that `Sends` gives it.
+    std::array<std::optional<Cc91Effect>, 3> cc91_effects = {};
 };
 
 } // namespace ntdlib::sequence_export

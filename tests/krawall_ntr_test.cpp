@@ -20,13 +20,13 @@
 #include <vector>
 
 #include "xsflib/binary.h"
+#include "xsflib/mapped_bytes.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/krawall/module.h"
 #include "ntdlib/krawall/music_file.h"
 #include "ntdlib/krawall/ntr.h"
 #include "ntdlib/krawall/unpack.h"
-#include "ntdlib/mapped_bytes.h"
 #include "ntdlib/ntr/divider.h"
 #include "ntdlib/ntr/rom.h"
 #include "ntdlib/testing/krawall_ntr_files.h"
@@ -219,14 +219,14 @@ void TestTestMusicFile()
     constexpr uint32_t kBase = 0x02100000;
 
     ntdlib::krawall::MusicFile music;
-    const bool read = ntdlib::krawall::ReadMusicFile(ntdlib::MappedBytes(files.music, 0), 0, music);
+    const bool read = ntdlib::krawall::ReadMusicFile(xsflib::MappedBytes(files.music, 0), 0, music);
 
     XSFLIB_REQUIRE(read);
     XSFLIB_CHECK(music.samples == 2 && music.data == data);
     const uint32_t tail = ntdlib::krawall::kModifiedPatterns + 4 + 2 * ntdlib::krawall::kInstrumentSize + 2;
     XSFLIB_CHECK(music.module == data.size() - tail);
     ntdlib::krawall::PlaceModule(music, kBase);
-    const ntdlib::MappedBytes placed(music.data, kBase);
+    const xsflib::MappedBytes placed(music.data, kBase);
     XSFLIB_CHECK(placed.U32(kBase + music.module + ntdlib::krawall::kModifiedPatterns) == kBase);
     XSFLIB_CHECK(placed.U32(kBase + music.module + ntdlib::krawall::kModuleInstruments) ==
                  kBase + music.module + ntdlib::krawall::kModifiedPatterns + 4);
@@ -243,9 +243,9 @@ void TestUnpack()
     constexpr uint32_t kBase = 0x02100000;
 
     Bytes whole_out;
-    const bool whole = ntdlib::krawall::Unpack(ntdlib::MappedBytes(packed, kBase), kBase, whole_out);
+    const bool whole = ntdlib::krawall::Unpack(xsflib::MappedBytes(packed, kBase), kBase, whole_out);
     Bytes cut_out;
-    const bool cut_read = ntdlib::krawall::Unpack(ntdlib::MappedBytes(cut, kBase), kBase, cut_out);
+    const bool cut_read = ntdlib::krawall::Unpack(xsflib::MappedBytes(cut, kBase), kBase, cut_out);
 
     XSFLIB_CHECK(whole && whole_out == kData);
     XSFLIB_CHECK(!cut_read);

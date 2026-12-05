@@ -157,6 +157,10 @@ void MidiRecorder::StartMidiNote(Performer& engine, int t, Note& n, int velocity
     n.midi.id = rec_.NoteOn(out_, tracks_[t].output, engine.tick_, n.midi.key, n.midi.velocity);
     out_.note_commands.resize(n.midi.id);
     out_.note_commands[n.midi.id - 1] = engine.settling_command_;
+    if (engine.AnyCc91Effect())
+    {
+        cc91_new_notes_.emplace_back(n.midi.id, t);
+    }
     NoteChange(engine, t, EventKind::kNoteOn);
     if (engine.Wii())
     {
@@ -445,7 +449,7 @@ void MidiRecorder::OnTimebase(Performer& engine)
 
 void MidiRecorder::OnRunaway(Performer& /*engine*/, int t)
 {
-    rec_.Warn("track " + std::to_string(t) + " stopped after running without waits");
+    rec_.Warn("track " + std::to_string(t) + std::string(kRunawayTrackWarning));
 }
 
 void MidiRecorder::OnTickEnd(Performer& engine, int t)

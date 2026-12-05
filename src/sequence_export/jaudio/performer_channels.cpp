@@ -20,8 +20,12 @@ namespace ntdlib::sequence_export::jaudio
 namespace
 {
 
-// A vibrato's counter moves on by this much each sub-frame (JASChannel::updateDSPChannel, with 32028.5 at 0x8053b090).
-constexpr float kLfoStep = 32028.5f / kDacRate;
+// A vibrato's counter moves on by this much each sub-frame (JASChannel::updateDSPChannel).
+constexpr float kLfoStep = static_cast<float>(kGameDspRate) / kDacRate;
+
+// A channel's end reaches the channel managers this many sub-frames later: the game's callback reports it with the next
+// update.
+constexpr uint32_t kEndReport = 1;
 
 // The game's echo counts as silent once its output falls below this level, in 16-bit samples. The game's output moves
 // in steps of 4. Below 12, it has fallen to 8 or below (-72 dBFS). A sequence that ends sounds on until then.
@@ -178,7 +182,8 @@ std::optional<std::size_t> Performer::StartChannel(int t, int key, int velocity,
 {
     // JASTrack::channelStart and JASBank::noteOn: find what the program plays, and start a channel on a voice.
     Track& tr = TrackAt(t);
-    const std::optional<NoteSound> found = FindProgramSound(tr, key, velocity);
+    FindListChannel(t);
+    const std::optional<NoteSound> found = FindProgramSound(t, key, velocity);
     if (!found)
     {
         return std::nullopt;
@@ -191,11 +196,12 @@ std::optional<std::size_t> Performer::StartChannel(int t, int key, int velocity,
         return std::nullopt;
     }
 
-    if (found->random)
+    const bool silent = Silent(t);
+    if (found->random && !silent)
     {
         Approximate("random variation of instruments omitted");
     }
-    if (found->velocity_sense)
+    if (found->velocity_sense && !silent)
     {
         Approximate("instrument effects that follow the velocity kept at each velocity region's top");
     }
@@ -209,6 +215,8 @@ std::optional<std::size_t> Performer::StartChannel(int t, int key, int velocity,
 
     Channel ch;
     ch.track = t;
+    ch.home = t;
+    ch.silent = silent;
     ch.sound = *found;
     ch.sound.wave = wave;
     ch.key = static_cast<uint8_t>(std::clamp(key, 0, 127));
@@ -228,12 +236,12 @@ std::optional<std::size_t> Performer::StartChannel(int t, int key, int velocity,
     ch.wave_loops = pcm->loop;
     ch.wave_length = pcm->Length();
     ch.params = tr.params;
-    ch.auto_mixer = TrackAt(ChannelsTrack(t)).auto_mixer;
+    ch.auto_mixer = AutoMixer(t);
     ch.vibrato.SetDelay(tr.vib_delay);
     ch.tremolo.SetDelay(tr.trem_delay);
     ch.vibrato.Set(tr.vib_depth, tr.vib_pitch);
     ch.tremolo.Set(tr.trem_depth, tr.trem_pitch);
-    if (tr.skip_samples != 0)
+    if (tr.skip_samples != 0 && !silent)
     {
         Approximate("sample skips omitted");
     }
@@ -248,36 +256,34 @@ std::optional<std::size_t> Performer::StartChannel(int t, int key, int velocity,
     channels_.push_back(std::move(ch));
     const std::size_t c = channels_.size() - 1;
     voices_[*voice] = static_cast<int>(c);
+    StartInLists(t, c);
     MidiNoteOn(c);
 
     return c;
 }
 
-std::optional<NoteSound> Performer::FindProgramSound(const Track& tr, int key, int velocity)
+std::optional<NoteSound> Performer::FindProgramSound(int t, int key, int velocity)
 {
+    const Track& tr = TrackAt(t);
     std::optional<NoteSound> found;
     if (tr.program >= kFirstOscillatorProgram)
     {
         found = FindOscillatorSound(tr.bank, tr.program);
-        if (!found)
+        if (!found && !Silent(t))
         {
             Approximate("notes on the DSP's noise, ramp and other oscillators omitted");
-            return std::nullopt;
         }
     }
     else
     {
         const Bank* bank = banks_.Archive().FindBank(tr.bank);
-        if (bank == nullptr)
+        if (bank != nullptr)
+        {
+            found = FindSound(*bank, tr.program, key, velocity);
+        }
+        else if (!Silent(t))
         {
             Approximate("notes on a missing bank omitted");
-            return std::nullopt;
-        }
-
-        found = FindSound(*bank, tr.program, key, velocity);
-        if (!found)
-        {
-            return std::nullopt;
         }
     }
 
@@ -299,6 +305,16 @@ void Performer::StartOscillators(Track& tr, const NoteSound& found, Channel& ch)
     }
     if (sound_.jaudio1)
     {
+        // A route without bits 2 and 3 gives the game's note the track's oscillator in any case (RouteOscillators1),
+        // whether the performer follows that oscillator or not.
+        for (const uint8_t route : tr.osc_routes)
+        {
+            if (route != kNoRoute && (route & 0xcu) == 0 && (route & 3u) < ch.routed_osc.size())
+            {
+                ch.routed_osc[route & 3u] = true;
+            }
+        }
+
         if (sound_.track_oscillator_routes)
         {
             RouteOscillators1(tr, ch);
@@ -340,6 +356,7 @@ void Performer::NoteOn(int t, uint32_t note_id, int key, int velocity)
 
     key += TransposeTotal(t);
     Changed(t);
+    TrackAt(t).note_starts++;
     if (Muted(t))
     {
         return;
@@ -347,6 +364,7 @@ void Performer::NoteOn(int t, uint32_t note_id, int key, int velocity)
     NoteOff(t, note_id, 0);
     const std::optional<std::size_t> c = StartChannel(t, key, velocity, 0);
     TrackAt(t).slots[note_id] = c ? static_cast<int>(*c) : -1;
+    TrackAt(t).list_slots[note_id] = TrackAt(t).slots[note_id];
     if (c)
     {
         channels_[*c].note_id = static_cast<int>(note_id);
@@ -377,12 +395,14 @@ void Performer::GateOn(int t, int key, int velocity, float time, uint32_t flags)
     const auto sweep = static_cast<float>(key - from);
     if (!tr.tied)
     {
+        tr.note_starts++;
         NoteOff(t, 0, 0);
         const std::optional<std::size_t> c = Muted(t)
                                                  ? std::nullopt
                                                  : StartChannel(t, from, velocity, timer, sweeps ? sweep : 0.0f,
                                                                 sweeps ? subframes : 0, sweeps || (flags & 2) != 0);
         TrackAt(t).slots[0] = c ? static_cast<int>(*c) : -1;
+        TrackAt(t).list_slots[0] = TrackAt(t).slots[0];
         if (c)
         {
             channels_[*c].note_id = 0;
@@ -434,6 +454,7 @@ void Performer::NoteOff(int t, uint32_t note_id, uint16_t release)
         return;
     }
 
+    ReleaseSlotInLists(t, note_id);
     int& slot = TrackAt(t).slots[note_id];
     if (slot < 0)
     {
@@ -474,6 +495,10 @@ void Performer::ReleaseChannel(std::size_t c, uint16_t direct_release)
 void Performer::Detach(std::size_t c)
 {
     // JASChannel::free: the channel no longer takes its track's settings.
+    if (sound_.releases_follow)
+    {
+        channels_[c].follows = channels_[c].track;
+    }
     channels_[c].track = -1;
 }
 
@@ -486,6 +511,7 @@ void Performer::EndChannel(std::size_t c)
     }
 
     ch.ended = true;
+    EndInLists(c, kEndReport);
     MidiNoteOff(c);
     for (int& v : voices_)
     {
@@ -504,7 +530,10 @@ void Performer::EndChannel(std::size_t c)
             }
         }
     }
-    sound_end_ = std::max(sound_end_, static_cast<double>(subframe_) * kSubFrameSeconds);
+    if (!ch.silent)
+    {
+        sound_end_ = std::max(sound_end_, static_cast<double>(subframe_) * kSubFrameSeconds);
+    }
 }
 
 float Performer::ChannelVolume(const Channel& ch, float osc_volume) const
@@ -515,6 +544,20 @@ float Performer::ChannelVolume(const Channel& ch, float osc_volume) const
     const float volume = ch.sound.volume * osc_volume * ch.params.volume * (ch.tremolo.Value() + 1.0f) * (v * v) *
                          (ch.auto_mixer ? kAutoMixerLevel : 1.0f) * sound_.mix_level;
     return std::max(volume, 0.0f);
+}
+
+float Performer::OscillatorValue(const Channel& ch, uint8_t target)
+{
+    float value = 1.0f;
+    for (std::size_t i = 0; i < 2; i++)
+    {
+        if (ch.osc[i].Valid() && ch.osc_data[i]->target == target)
+        {
+            value *= ch.osc[i].Value();
+        }
+    }
+
+    return value;
 }
 
 float Performer::ChannelRatio(const Channel& ch, float osc_pitch) const
@@ -536,6 +579,10 @@ void Performer::UpdateChannel(Channel& ch)
         ch.vibrato.Set(tr.vib_depth, tr.vib_pitch);
         ch.tremolo.Set(tr.trem_depth, tr.trem_pitch);
     }
+    else if (ch.follows >= 0)
+    {
+        ch.params = TrackAt(ch.follows).params;
+    }
 
     if (!ch.started)
     {
@@ -548,25 +595,12 @@ void Performer::UpdateChannel(Channel& ch)
         return;
     }
 
-    float osc_volume = 1.0f, osc_pitch = 1.0f;
+    const float osc_volume = OscillatorValue(ch, 0);
+    const float osc_pitch = OscillatorValue(ch, 1);
     bool silenced = false;
     for (std::size_t i = 0; i < 2; i++)
     {
-        if (!ch.osc[i].Valid())
-        {
-            continue;
-        }
-
-        const float value = ch.osc[i].Value();
-        if (ch.osc_data[i]->target == 0)
-        {
-            osc_volume *= value;
-            silenced = silenced || ch.osc[i].HoldsSilent();
-        }
-        else if (ch.osc_data[i]->target == 1)
-        {
-            osc_pitch *= value;
-        }
+        silenced = silenced || (ch.osc[i].Valid() && ch.osc_data[i]->target == 0 && ch.osc[i].HoldsSilent());
     }
 
     // A volume oscillator that holds at 0 silences the channel for good. The game keeps the channel, but the MIDI note
@@ -578,8 +612,8 @@ void Performer::UpdateChannel(Channel& ch)
 
     ch.envelope = osc_volume;
     ch.envelope_heard = ch.envelope_heard || !Inaudible(osc_volume);
-    ch.level = ChannelVolume(ch, osc_volume);
-    if (osc_pitch != 1.0f && !ch.pitch_moved)
+    ch.level = ch.silent ? 0.0f : ChannelVolume(ch, osc_volume);
+    if (osc_pitch != 1.0f && !ch.pitch_moved && !ch.silent)
     {
         ch.pitch_moved = true;
         Approximate("pitch envelopes omitted");
@@ -594,7 +628,7 @@ void Performer::UpdateChannel(Channel& ch)
         ch.key_sweep += (ch.sweep_target - ch.key_sweep) / static_cast<float>(ch.sweep_count);
         ch.sweep_count--;
     }
-    if (!ch.wave_loops && ch.position >= static_cast<double>(ch.wave_length))
+    if (WaveOver(ch))
     {
         EndChannel(static_cast<std::size_t>(&ch - channels_.data()));
     }
@@ -604,6 +638,17 @@ bool Performer::AdvanceChannel(Channel& ch)
 {
     ch.vibrato.Advance(kLfoStep);
     ch.tremolo.Advance(kLfoStep);
+    if (ch.stopped)
+    {
+        if (subframe_ < *ch.entry_end)
+        {
+            return true;
+        }
+
+        EndChannel(static_cast<std::size_t>(&ch - channels_.data()));
+        return false;
+    }
+
     if (ch.update_timer != 0)
     {
         ch.update_timer--;
@@ -616,6 +661,7 @@ bool Performer::AdvanceChannel(Channel& ch)
             {
                 tr.slots[0] = -1;
             }
+            ReleaseInLists(c);
             ReleaseChannel(c, 0);
             Detach(c);
         }
@@ -646,10 +692,22 @@ void Performer::UpdateChannels()
             Channel& ch = channels_[static_cast<std::size_t>(c)];
             ch.age++;
             UpdateChannel(ch);
-            last_sounding_ = subframe_;
+            if (!ch.silent)
+            {
+                last_sounding_ = subframe_;
+            }
         }
     }
     StepEcho(subframe_);
+}
+
+std::array<float, 2> Performer::PanGains(const Channel& ch) const
+{
+    // JASChannel::calcPan: the pan adds the instrument's pan to the track's.
+    constexpr float kHalfPi = 1.57079633f;
+    const float pan = std::clamp(ch.sound.pan + ch.params.pan - 0.5f, 0.0f, 1.0f);
+
+    return {std::sin((1.0f - pan) * kHalfPi), std::sin(pan * kHalfPi)};
 }
 
 void Performer::SendToEcho(const Channel& ch, double from)
@@ -661,11 +719,9 @@ void Performer::SendToEcho(const Channel& ch, double from)
     }
 
     // JASChannel::updateMixer with JASTrack's default mix (0x352 and 0x412, set at 0x80036650): each side's send is the
-    // volume times the side's pan gain times the effect mix. The pan adds the instrument's pan to the track's
-    // (calcPan). A voice's level is the largest sample that it plays in the sub-frame. The voices' levels add up.
-    constexpr float kHalfPi = 1.57079633f;
-    const float pan = std::clamp(ch.sound.pan + ch.params.pan - 0.5f, 0.0f, 1.0f);
-    const std::array<float, 2> gains{std::sin((1.0f - pan) * kHalfPi), std::sin(pan * kHalfPi)};
+    // volume times the side's pan gain times the effect mix. A voice's level is the largest sample that it plays in the
+    // sub-frame. The voices' levels add up.
+    const std::array<float, 2> gains = PanGains(ch);
     const float peak = WavePeak(*ch.pcm, from, ch.position);
     for (std::size_t side = 0; side < 2; side++)
     {

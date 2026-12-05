@@ -243,7 +243,7 @@ void Tracks::Init(uint32_t index)
     track.note_on_priority = 0x40;
     track.release_priority = 0;
     track.gate_rate = 100;
-    track.mix_configs = {0x150, 0x210, 0x352, 0x412, 0, 0};
+    track.mix_configs = jaudio::kDefaultMixConfigs;
     track.fir.fill(0);
     track.fir[0] = 0x7fff;
     track.iir.fill(0);

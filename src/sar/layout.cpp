@@ -399,12 +399,12 @@ FileCopy FileCopyAt(std::span<const uint8_t> joined, const Structure& structure,
 // The pieces in which each copy of file `file` holds the bytes that `bytes_of` gives it: the pieces of the archive, or
 // of group file `group` beside it when `group` gives the group file's place. Nothing when they hold no copy, and for a
 // group file whose tables can't be read. Throws the exceptions of ReplaceFile.
-std::optional<std::vector<Piece>> ReplaceCopies(Flavor flavor, std::span<const commands::Sequence> sequences,
-                                                std::span<const Piece> pieces, std::span<const Field> fields,
-                                                std::optional<std::size_t> group, uint32_t file,
-                                                const CopyBytes& bytes_of)
+std::optional<std::vector<Piece>> ReplaceCopies(Flavor flavor, const Container& container,
+                                                const core::Encodings& encodings, std::span<const Piece> pieces,
+                                                std::span<const Field> fields, std::optional<std::size_t> group,
+                                                uint32_t file, const CopyBytes& bytes_of)
 {
-    const std::vector<uint8_t> joined = Join(flavor, sequences, pieces, fields);
+    const std::vector<uint8_t> joined = core::JoinBy(container, encodings, pieces, fields);
     const std::optional<Structure> before = StructureOf(joined, flavor, group);
     if (!before)
     {
@@ -438,7 +438,7 @@ std::optional<std::vector<Piece>> ReplaceCopies(Flavor flavor, std::span<const c
         }
         if (piece == pieces.size() || starts[piece] != location.start)
         {
-            throw std::invalid_argument("a copy of " + name + where + " isn't a piece of its own");
+            throw RefusedFile(FileRefusal::kNotAPiece, "a copy of " + name + where + " isn't a piece of its own");
         }
 
         copy_bytes.push_back(bytes_of(FileCopyAt(joined, *before, location, group)));
@@ -459,12 +459,13 @@ std::optional<std::vector<Piece>> ReplaceCopies(Flavor flavor, std::span<const c
         };
         if (location.file != file && std::ranges::any_of(copies, same))
         {
-            throw std::invalid_argument(name + where + " shares its bytes with file " + std::to_string(location.file));
+            throw RefusedFile(FileRefusal::kSharedBytes,
+                              name + where + " shares its bytes with file " + std::to_string(location.file));
         }
     }
 
     // The tables follow when each copy holds the bytes, and every other file keeps its bytes.
-    const std::vector<uint8_t> after = Join(flavor, sequences, replaced, fields);
+    const std::vector<uint8_t> after = core::JoinBy(container, encodings, replaced, fields);
     const std::optional<Structure> read = StructureOf(after, flavor, group);
     if (!read || !Follows(joined, *before, after, *read, file, copies, copy_bytes))
     {
@@ -490,6 +491,68 @@ std::vector<FileCopy> CopiesIn(std::span<const uint8_t> joined, const Structure&
         }
     }
     std::ranges::sort(copies, {}, &FileCopy::start);
+
+    return copies;
+}
+
+// The pieces of ReplaceFile with group files, with `container` and `encodings`.
+ReplacedPieces ReplaceIn(Flavor flavor, const Container& container, const core::Encodings& encodings,
+                         std::span<const Piece> pieces, std::span<const Field> fields,
+                         std::span<const GroupFileLayout> group_files, uint32_t file, const CopyBytes& bytes_of)
+{
+    ReplacedPieces replaced;
+    std::optional<std::vector<Piece>> archive =
+        ReplaceCopies(flavor, container, encodings, pieces, fields, std::nullopt, file, bytes_of);
+    bool found = archive.has_value();
+    replaced.pieces = archive ? std::move(*archive) : std::vector<Piece>(pieces.begin(), pieces.end());
+    for (std::size_t g = 0; g < group_files.size(); ++g)
+    {
+        const GroupFileLayout& group_file = group_files[g];
+        std::optional<std::vector<Piece>> group =
+            ReplaceCopies(flavor, container, encodings, group_file.pieces, group_file.fields, g, file, bytes_of);
+        found = found || group.has_value();
+        if (group)
+        {
+            replaced.group_files.push_back(std::move(*group));
+        }
+        else
+        {
+            replaced.group_files.push_back(group_file.pieces);
+        }
+    }
+    if (!found)
+    {
+        throw RefusedFile(FileRefusal::kNoFile, "the archive holds no file " + std::to_string(file));
+    }
+
+    return replaced;
+}
+
+// A CopyBytes that gives every copy `bytes`.
+CopyBytes EveryCopy(std::span<const uint8_t> bytes)
+{
+    return [every = std::vector<uint8_t>(bytes.begin(), bytes.end())](const FileCopy&)
+    {
+        return every;
+    };
+}
+
+// The copies of FileCopies with group files, with `container` and `encodings`.
+std::vector<FileCopy> CopiesOf(Flavor flavor, const Container& container, const core::Encodings& encodings,
+                               std::span<const Piece> pieces, std::span<const Field> fields,
+                               std::span<const GroupFileLayout> group_files, uint32_t file)
+{
+    const std::vector<uint8_t> archive = core::JoinBy(container, encodings, pieces, fields);
+    std::vector<FileCopy> copies = CopiesIn(archive, ReadStructure(archive, flavor), file, std::nullopt);
+    for (std::size_t g = 0; g < group_files.size(); ++g)
+    {
+        const std::vector<uint8_t> joined =
+            core::JoinBy(container, encodings, group_files[g].pieces, group_files[g].fields);
+        if (const std::optional<Structure> structure = ReadGroupFileStructure(joined, flavor))
+        {
+            std::ranges::move(CopiesIn(joined, *structure, file, g), std::back_inserter(copies));
+        }
+    }
 
     return copies;
 }
@@ -554,6 +617,17 @@ std::vector<uint8_t> Join(Flavor flavor, std::span<const commands::Sequence> seq
     return core::JoinBy(ContainerOf(flavor), sequences, pieces, fields);
 }
 
+EncodedSequence EncodeSequence(Flavor flavor, const commands::Sequence& sequence)
+{
+    return core::EncodeSequenceBy(GrammarFor(flavor), sequence);
+}
+
+std::vector<uint8_t> Join(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                          std::span<const Field> fields)
+{
+    return core::JoinBy(ContainerOf(flavor), sequences, pieces, fields);
+}
+
 std::vector<std::size_t> Starts(std::span<const uint8_t> archive, Flavor flavor, std::span<const Piece> pieces)
 {
     return core::StartsBy(ContainerOf(flavor), archive, pieces);
@@ -566,71 +640,74 @@ std::vector<Piece> ReplaceFile(Flavor flavor, std::span<const commands::Sequence
     return ReplaceFile(flavor, sequences, pieces, fields, {}, file, bytes).pieces;
 }
 
+std::vector<Piece> ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                               std::span<const Field> fields, uint32_t file, std::span<const uint8_t> bytes)
+{
+    return ReplaceFile(flavor, sequences, pieces, fields, {}, file, bytes).pieces;
+}
+
 ReplacedPieces ReplaceFile(Flavor flavor, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
                            std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
                            std::span<const uint8_t> bytes)
 {
-    const std::vector<uint8_t> every(bytes.begin(), bytes.end());
+    return ReplaceFile(flavor, sequences, pieces, fields, group_files, file, EveryCopy(bytes));
+}
 
-    return ReplaceFile(flavor, sequences, pieces, fields, group_files, file,
-                       [&every](const FileCopy&) { return every; });
+ReplacedPieces ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                           std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
+                           std::span<const uint8_t> bytes)
+{
+    return ReplaceFile(flavor, sequences, pieces, fields, group_files, file, EveryCopy(bytes));
 }
 
 ReplacedPieces ReplaceFile(Flavor flavor, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
                            std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
                            const CopyBytes& bytes_of)
 {
-    ReplacedPieces replaced;
-    std::optional<std::vector<Piece>> archive =
-        ReplaceCopies(flavor, sequences, pieces, fields, std::nullopt, file, bytes_of);
-    bool found = archive.has_value();
-    replaced.pieces = archive ? std::move(*archive) : std::vector<Piece>(pieces.begin(), pieces.end());
-    for (std::size_t g = 0; g < group_files.size(); ++g)
-    {
-        const GroupFileLayout& group_file = group_files[g];
-        std::optional<std::vector<Piece>> group =
-            ReplaceCopies(flavor, sequences, group_file.pieces, group_file.fields, g, file, bytes_of);
-        found = found || group.has_value();
-        if (group)
-        {
-            replaced.group_files.push_back(std::move(*group));
-        }
-        else
-        {
-            replaced.group_files.push_back(group_file.pieces);
-        }
-    }
-    if (!found)
-    {
-        throw std::invalid_argument("the archive holds no file " + std::to_string(file));
-    }
+    const Container container = ContainerOf(flavor);
 
-    return replaced;
+    return ReplaceIn(flavor, container, core::Encodings(container, sequences), pieces, fields, group_files, file,
+                     bytes_of);
+}
+
+ReplacedPieces ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                           std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
+                           const CopyBytes& bytes_of)
+{
+    const Container container = ContainerOf(flavor);
+
+    return ReplaceIn(flavor, container, core::Encodings(container, sequences), pieces, fields, group_files, file,
+                     bytes_of);
 }
 
 std::vector<FileCopy> FileCopies(Flavor flavor, std::span<const commands::Sequence> sequences,
                                  std::span<const Piece> pieces, std::span<const Field> fields, uint32_t file)
 {
-    const std::vector<uint8_t> archive = Join(flavor, sequences, pieces, fields);
+    return FileCopies(flavor, sequences, pieces, fields, {}, file);
+}
 
-    return CopiesIn(archive, ReadStructure(archive, flavor), file, std::nullopt);
+std::vector<FileCopy> FileCopies(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                                 std::span<const Field> fields, uint32_t file)
+{
+    return FileCopies(flavor, sequences, pieces, fields, {}, file);
 }
 
 std::vector<FileCopy> FileCopies(Flavor flavor, std::span<const commands::Sequence> sequences,
                                  std::span<const Piece> pieces, std::span<const Field> fields,
                                  std::span<const GroupFileLayout> group_files, uint32_t file)
 {
-    std::vector<FileCopy> copies = FileCopies(flavor, sequences, pieces, fields, file);
-    for (std::size_t g = 0; g < group_files.size(); ++g)
-    {
-        const std::vector<uint8_t> joined = Join(flavor, sequences, group_files[g].pieces, group_files[g].fields);
-        if (const std::optional<Structure> structure = ReadGroupFileStructure(joined, flavor))
-        {
-            std::ranges::move(CopiesIn(joined, *structure, file, g), std::back_inserter(copies));
-        }
-    }
+    const Container container = ContainerOf(flavor);
 
-    return copies;
+    return CopiesOf(flavor, container, core::Encodings(container, sequences), pieces, fields, group_files, file);
+}
+
+std::vector<FileCopy> FileCopies(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                                 std::span<const Field> fields, std::span<const GroupFileLayout> group_files,
+                                 uint32_t file)
+{
+    const Container container = ContainerOf(flavor);
+
+    return CopiesOf(flavor, container, core::Encodings(container, sequences), pieces, fields, group_files, file);
 }
 
 void WriteTableValues(std::span<uint8_t> archive, Flavor flavor, std::span<const SoundInfo> sounds,

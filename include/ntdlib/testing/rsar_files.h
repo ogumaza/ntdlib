@@ -214,37 +214,71 @@ inline Bytes MakeRwav(uint16_t pred_scale, bool loop = true, uint16_t sample_rat
     return file;
 }
 
-// An RWAV of `channels` channels of big-endian PCM16 at 32000 Hz. Each channel holds `samples`. The wave's header gives
-// `length` samples. A wave that loops does so from its start.
-inline Bytes MakePcm16Rwav(uint32_t length, const std::vector<int16_t>& samples, int channels = 1, bool loop = false)
+// The size of a PCM16 wave info of `channels` channels: the info, its table of channels, and a channel info of 0x1C
+// bytes for each channel, as real files have them.
+inline size_t Pcm16WaveInfoSize(int channels)
 {
-    Bytes file = Header("RWAV", 0x0102, 2);
-    const size_t info = Block(file, "INFO", 0);
-    const size_t kTable = 0x1C;
-    const size_t first_channel = kTable + 4 * static_cast<size_t>(channels);
-    const size_t payload = Grow(file, first_channel + 0x1C * static_cast<size_t>(channels));
+    return 0x1C + static_cast<size_t>(channels) * (4 + 0x1C);
+}
 
-    file[payload] = 1;
-    file[payload + 1] = loop ? 1 : 0;
-    file[payload + 2] = static_cast<uint8_t>(channels);
-    xsflib::StoreBe16(&file[payload + 4], 32000);
-    xsflib::StoreBe32(&file[payload + 0xC], length - 1);
-    xsflib::StoreBe32(&file[payload + 0x10], static_cast<uint32_t>(kTable));
+// A wave info at `at` in `file` for `channels` channels of big-endian PCM16 at `sample_rate` Hz, a 24-bit field. The
+// wave's header gives `length` samples. A wave that loops does so from its start. `data_offset` is written at +0x14:
+// in an RWAV, the offset of DATA from the wave info, and in a bank's WAVE block, the place of the wave's samples in
+// the wave data. Channel c's samples start at c * `channel_bytes` from there.
+//
+// The layout is written by hand, apart from rsar::WaveFile::Write and its detail::PutWaveInfo in
+// src/rsar/wave_file.cpp. The tests of the readers and the conversions then read files that the library writer didn't
+// make. The offsets stay literal, and nothing of src/rsar/wave_infos.h comes in.
+inline void PutPcm16WaveInfo(Bytes& file, size_t at, uint32_t length, int channels, bool loop, uint32_t sample_rate,
+                             uint32_t data_offset, uint32_t channel_bytes)
+{
+    const size_t kTable = 0x1C;
+    file[at] = 1;
+    file[at + 1] = loop ? 1 : 0;
+    file[at + 2] = static_cast<uint8_t>(channels);
+    file[at + 3] = static_cast<uint8_t>(sample_rate >> 16);
+    xsflib::StoreBe16(&file[at + 4], static_cast<uint16_t>(sample_rate));
+    xsflib::StoreBe32(&file[at + 0xC], length - 1);
+    xsflib::StoreBe32(&file[at + 0x10], static_cast<uint32_t>(kTable));
+    xsflib::StoreBe32(&file[at + 0x14], data_offset);
+
+    const size_t first_channel = kTable + 4 * static_cast<size_t>(channels);
     for (size_t c = 0; c < static_cast<size_t>(channels); c++)
     {
         const size_t channel = first_channel + 0x1C * c;
-        xsflib::StoreBe32(&file[payload + kTable + 4 * c], static_cast<uint32_t>(channel));
-        xsflib::StoreBe32(&file[payload + channel], static_cast<uint32_t>(2 * samples.size() * c));
+        xsflib::StoreBe32(&file[at + kTable + 4 * c], static_cast<uint32_t>(channel));
+        xsflib::StoreBe32(&file[at + channel], static_cast<uint32_t>(channel_bytes * c));
+    }
+}
+
+// Appends `samples` as big-endian PCM16 and returns their offset.
+inline size_t PutPcm16Samples(Bytes& file, const std::vector<int16_t>& samples)
+{
+    const size_t at = Grow(file, samples.size() * 2);
+    for (size_t i = 0; i < samples.size(); i++)
+    {
+        xsflib::StoreBe16(&file[at + 2 * i], static_cast<uint16_t>(samples[i]));
     }
 
+    return at;
+}
+
+// An RWAV of `channels` channels of big-endian PCM16 at `sample_rate` Hz. Each channel contains `samples`. The wave's
+// header gives `length` samples. A wave that loops does so from its start. Two points differ from real files: +0x14
+// is 0, where they have the offset of DATA, and no zeros pad the samples to 32 bytes. No reader uses either.
+inline Bytes MakePcm16Rwav(uint32_t length, const std::vector<int16_t>& samples, int channels = 1, bool loop = false,
+                           uint32_t sample_rate = 32000)
+{
+    Bytes file = Header("RWAV", 0x0102, 2);
+    const size_t info = Block(file, "INFO", 0);
+    const size_t payload = Grow(file, Pcm16WaveInfoSize(channels));
+    PutPcm16WaveInfo(file, payload, length, channels, loop, sample_rate, 0, static_cast<uint32_t>(2 * samples.size()));
     EndBlock(file, info, 0);
+
     const size_t data = Block(file, "DATA", 1);
     for (int c = 0; c < channels; c++)
     {
-        for (const int16_t sample : samples)
-        {
-            xsflib::StoreBe16(&file[Grow(file, 2)], static_cast<uint16_t>(sample));
-        }
+        PutPcm16Samples(file, samples);
     }
 
     EndBlock(file, data, 1);
@@ -679,8 +713,10 @@ struct TableSound
 };
 
 // An archive of version 1.4 with only its tables of sounds and players, named in SYMB, and no files. Each player plays
-// one more sound at once than the one before it. The first plays one.
-inline Bytes MakeSoundTable(const std::vector<TableSound>& sounds, const std::vector<const char*>& players)
+// one more sound at once than the one before it. The first plays one. Sound i has the first user parameter
+// first_user_params[i], or 0 past the end of the list.
+inline Bytes MakeSoundTable(const std::vector<TableSound>& sounds, const std::vector<const char*>& players,
+                            const std::vector<uint32_t>& first_user_params = {})
 {
     Bytes file = Header("RSAR", 0x0104, 3, 0x40);
 
@@ -708,6 +744,10 @@ inline Bytes MakeSoundTable(const std::vector<TableSound>& sounds, const std::ve
         xsflib::StoreBe32(&file[sound + 8], sounds[i].player);
         file[sound + 0x14] = 127;
         file[sound + 0x16] = sounds[i].type;
+        if (i < first_user_params.size())
+        {
+            xsflib::StoreBe32(&file[sound + 0x20], first_user_params[i]);
+        }
     }
 
     const size_t player_refs = InfoTable(file, tables + 0x10, base, players.size());

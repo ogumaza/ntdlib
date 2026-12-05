@@ -205,6 +205,7 @@ int Performer::SeqTick1(int t)
         {
             tr.gate_ends = false;
             tr.slots[0] = -1;
+            tr.list_slots[0] = -1;
         }
     }
 
@@ -725,12 +726,13 @@ void Performer::OscillatorCommand1(int t, uint8_t cmd, const Arguments& a)
 
     case 0xf0:
         // TTrack's oscillator route (0x8027f460): the high four bits pick the track's oscillator, and the low four give
-        // its route (RouteOscillators1).
+        // its route (RouteOscillators1). Where the performer leaves the track's oscillators out, the route still gives
+        // the game's channel an oscillator (Channel::routed_osc).
         if (!sound_.track_oscillator_routes)
         {
             Approximate("oscillators that tracks set omitted");
         }
-        else if ((a[0] >> 4) < tr.osc_routes.size())
+        if ((a[0] >> 4) < tr.osc_routes.size())
         {
             tr.osc_routes[a[0] >> 4] = static_cast<uint8_t>(a[0] & 15);
         }
@@ -819,14 +821,9 @@ void Performer::SettingCommand1(int t, uint8_t cmd, const Arguments& a)
         break;
 
     case 0xdd:
-        // TTrack::connectBus: a mix line of the track's channels and its bus. Mix line 0 at 0xffff puts the channels
-        // that the track starts from then on onto the DSP's automatic mixer. A track opens with the default lines
-        // (TChannelMgr::init). Its children don't take its lines.
-        if (a[0] == 0)
-        {
-            tr.auto_mixer = static_cast<uint16_t>(a[1]) == 0xffff;
-            tr.dirty = true;
-        }
+        // TTrack::connectBus: a mixer of the track's channels and its bus. A track opens with the default mixers
+        // (TChannelMgr::init). Its children don't take its mixers.
+        ConnectBus(tr, a);
         break;
 
     case 0xe5:

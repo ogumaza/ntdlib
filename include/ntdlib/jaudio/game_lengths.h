@@ -149,11 +149,11 @@ struct GameLengthRules
 {
     uint32_t sample_rate = 32028;  // the output's frames a second
     std::size_t block_frames = 32; // the frames that the analysis renders at a time
-    long long limit_ms = 600'000;
-    long long limit_length_ms = 600'000;
+    long long limit_ms = static_cast<long long>(xsflib::rip::LengthRules{}.max_ms);
+    long long limit_length_ms = static_cast<long long>(xsflib::rip::LengthRules{}.max_ms);
     long long silence_ms = 180'000;
     long long ring_ms = 500;
-    long long loop_fade_ms = 7'000;
+    long long loop_fade_ms = static_cast<long long>(xsflib::rip::LengthRules{}.fade_ms);
     long long holding_ms = 1'000;
 };
 

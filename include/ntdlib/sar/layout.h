@@ -16,6 +16,10 @@
 // it. A sequence file that only group files hold becomes a sequence too. The archive's tables hold the starts of its
 // sounds as distances between items of the sequence. ReplaceFile and FileCopies reach the copies of a file in the group
 // files.
+//
+// Each join encodes the sequences that its pieces and fields name. A program that joins the same sequences again and
+// again, such as an editor after each edit, can encode each sequence once (EncodeSequence) and give the encodings to
+// the overloads of Join, ReplaceFile and FileCopies that take them. They give the same bytes and pieces.
 
 #pragma once
 
@@ -25,11 +29,14 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <variant>
 #include <vector>
 
 #include "ntdlib/commands/sequence.h"
+#include "ntdlib/nwsnd/commands.h"
 #include "ntdlib/sar/formats.h"
+#include "ntdlib/sar/refused_file.h"
 
 namespace ntdlib::sar
 {
@@ -108,6 +115,33 @@ struct Layout
     std::vector<GroupFileLayout> group_files;  // the group files beside the archive, in the order that Cut took them
 };
 
+namespace core
+{
+
+struct EncodedSequenceAccess;
+
+} // namespace core
+
+// A sequence encoded once for the joins of one kind of archive: its bytecode, where each item and each label starts in
+// it, and the grammar that encoded it. A join that takes it writes the bytes that a join of the sequence writes. Only
+// EncodeSequence, here and in rsar/layout.h, makes one, and nothing changes it afterwards.
+class EncodedSequence
+{
+private:
+    friend struct core::EncodedSequenceAccess;
+
+    EncodedSequence() = default;
+
+    std::vector<uint8_t> bytecode_;
+    std::vector<uint32_t> offsets_;             // each item's offset in the bytecode, then the end
+    std::vector<nwsnd::LabelOffset> labels_;    // the labels, with their offsets in the bytecode
+    std::optional<std::string> label_past_end_; // a label past the end, kept only by a join's encodings
+    nwsnd::Grammar grammar_;
+};
+
+// The encodings of a layout's sequences, in the order of Layout::sequences.
+using EncodedSequences = std::span<const EncodedSequence* const>;
+
 // Cuts `archive`, read with `options`. A sequence file becomes a piece when its commands give its bytes back. The
 // copies of a file in the archive's groups become pieces of the same sequence. A sequence file stays in the bytes when
 // it overlaps another, when a field of the tables points inside it, or when any copy of it can't become a piece. So
@@ -154,6 +188,16 @@ Layout Cut(std::span<const uint8_t> archive, std::span<const std::vector<uint8_t
 std::vector<uint8_t> Join(Flavor flavor, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
                           std::span<const Field> fields);
 
+// `sequence` encoded for the joins of an archive of `flavor`. Throws std::invalid_argument for a command that the
+// grammar can't encode, as nwsnd::EncodeSequence does, and for a label past the end.
+EncodedSequence EncodeSequence(Flavor flavor, const commands::Sequence& sequence);
+
+// The archive's bytes as Join gives them, with the encodings of the sequences in place of the sequences. Throws
+// std::invalid_argument for a missing encoding and for an encoding of another kind of archive, and the exceptions of
+// Join.
+std::vector<uint8_t> Join(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                          std::span<const Field> fields);
+
 // Where each of `pieces` starts in `archive`, the archive of `flavor` that they join to: the position of each piece's
 // first byte, then the end of the last piece. A sequence piece takes the size in its file's header. A sound's file
 // starts at a sequence piece when the archive's FileOffset for it is that piece's start. Throws std::invalid_argument
@@ -169,6 +213,10 @@ std::vector<std::size_t> Starts(std::span<const uint8_t> archive, Flavor flavor,
 std::vector<Piece> ReplaceFile(Flavor flavor, std::span<const commands::Sequence> sequences,
                                std::span<const Piece> pieces, std::span<const Field> fields, uint32_t file,
                                std::span<const uint8_t> bytes);
+
+// The same, with the encodings of the sequences. Throws as Join with encodings does, and the exceptions of ReplaceFile.
+std::vector<Piece> ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                               std::span<const Field> fields, uint32_t file, std::span<const uint8_t> bytes);
 
 // The pieces of an archive and of the group files beside it.
 struct ReplacedPieces
@@ -186,6 +234,11 @@ struct ReplacedPieces
 // Throws std::invalid_argument for a file that none of them holds, and the exceptions of ReplaceFile for the archive
 // and for each group file that holds a copy.
 ReplacedPieces ReplaceFile(Flavor flavor, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
+                           std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
+                           std::span<const uint8_t> bytes);
+
+// The same, with the encodings of the sequences. Throws as Join with encodings does, and the exceptions of ReplaceFile.
+ReplacedPieces ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
                            std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
                            std::span<const uint8_t> bytes);
 
@@ -209,12 +262,21 @@ struct FileCopy
 std::vector<FileCopy> FileCopies(Flavor flavor, std::span<const commands::Sequence> sequences,
                                  std::span<const Piece> pieces, std::span<const Field> fields, uint32_t file);
 
+// The same, with the encodings of the sequences. Throws as Join with encodings does, and the exceptions of FileCopies.
+std::vector<FileCopy> FileCopies(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                                 std::span<const Field> fields, uint32_t file);
+
 // The copies of file `file` in the archive, as FileCopies gives them, then those in `group_files`, the group files
 // beside it, in the order of the group files and of the copies' starts. A group file whose tables can't be read holds
 // no copy. Throws the exceptions of FileCopies.
 std::vector<FileCopy> FileCopies(Flavor flavor, std::span<const commands::Sequence> sequences,
                                  std::span<const Piece> pieces, std::span<const Field> fields,
                                  std::span<const GroupFileLayout> group_files, uint32_t file);
+
+// The same, with the encodings of the sequences. Throws as Join with encodings does, and the exceptions of FileCopies.
+std::vector<FileCopy> FileCopies(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
+                                 std::span<const Field> fields, std::span<const GroupFileLayout> group_files,
+                                 uint32_t file);
 
 // The bytes that a copy of a file takes in ReplaceFile, from the copy as FileCopies gives it, with its old bytes.
 using CopyBytes = std::function<std::vector<uint8_t>(const FileCopy& copy)>;
@@ -225,6 +287,11 @@ using CopyBytes = std::function<std::vector<uint8_t>(const FileCopy& copy)>;
 // those of ReplaceFile with group files, with the bytes that `bytes_of` gives each copy, and the exceptions of
 // `bytes_of`.
 ReplacedPieces ReplaceFile(Flavor flavor, std::span<const commands::Sequence> sequences, std::span<const Piece> pieces,
+                           std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
+                           const CopyBytes& bytes_of);
+
+// The same, with the encodings of the sequences. Throws as Join with encodings does, and the exceptions of ReplaceFile.
+ReplacedPieces ReplaceFile(Flavor flavor, EncodedSequences sequences, std::span<const Piece> pieces,
                            std::span<const Field> fields, std::span<const GroupFileLayout> group_files, uint32_t file,
                            const CopyBytes& bytes_of);
 
