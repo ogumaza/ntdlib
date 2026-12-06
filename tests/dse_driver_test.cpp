@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/bytes.h"
+#include "xsflib/known_bugs.h"
 #include "xsflib/testing/check.h"
 #include "xsflib/testing/write_mode.h"
 #include "xsflib/text.h"
@@ -35,6 +37,8 @@
 #include "dse_driver_test_lists.h"
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
+#include "ntdlib/dse/known_bugs.h"
+#include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/testing/dse_files.h"
 #include "ntdlib/testing/dse_song_files.h"
@@ -692,6 +696,111 @@ void TestVoiceCount()
     XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { later.SetVoiceCount(16); }));
 }
 
+// A key group at its limit whose voices all started in the same tick (dse::kKeyGroupOverflow), as in Pokémon Mystery
+// Dungeon: Explorers of Sky's song 156. Key group 1 holds one voice and takes voices 0 to 15. Program 1 has two splits
+// on every key in key group 1. Key group 2 takes voice 15 alone, at a higher priority. In the second tick, track 1
+// plays a note of program 2 on voice 15, then track 2 a note of program 1. Its first split takes voice 0, and its
+// second split finds the group full. The game's code frees voice 15 for it: track 1's note goes. The fix plays the
+// second split on voice 1, and track 1's note plays on. KnownBugs decides: the console's mode and kPlay play the bug,
+// and the enhanced mode and kFix play the fix, in each build of the DS.
+void TestKeyGroupOverflow()
+{
+    namespace files = dse_song_files;
+    const Bytes prgi =
+        files::Table(128,
+                     {{1, files::Program(1, 0x7F, {}, {{.wave = 0, .key_group = 1}, {.wave = 2, .key_group = 1}})},
+                      {2, files::Program(2, 0x7F, {}, {{.wave = 0, .key_group = 2}})}},
+                     0);
+    const Bytes kgrp = Join({{0, 0, 0xFF, 8, 0, 0xFF, 0, 0}, {1, 0, 1, 1, 0, 15, 0, 0}, {2, 0, 0xFF, 8, 15, 15, 0, 0}});
+    const dse::WaveBank bank = dse::WaveBank::Parse(
+        files::BankWithoutSamples(kBankId, 3, 3, files::Table(3, files::MainWaves(), 0xAA), prgi, kgrp));
+    const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
+    const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
+    const auto track = [](uint8_t number, uint8_t program)
+    {
+        return Join({{number, number, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F},
+                     Note(0x60, 0, 0, 0x60, 1),
+                     {0x92, 0x60, 0x98}});
+    };
+    const dse::Song song = dse::Song::Parse(SongFile({conductor, track(1, 2), track(2, 1)}));
+    const auto tracks_of_voices = [&](dse::Build build, xsflib::KnownBugs bugs)
+    {
+        dse::Driver driver(build, dse::Driver::kTickMicroseconds, bugs);
+        driver.AddBank(bank, 0);
+        driver.PlaceWaves(kBankId, main_bank, kSamples);
+        driver.PlaySong(song);
+        driver.Tick(0);
+        driver.Tick(0);
+        std::array<int, 3> tracks = {};
+        for (const int v : {0, 1, 15})
+        {
+            const dse::VoiceView voice = driver.GetVoice(v);
+            tracks[v == 15 ? 2 : static_cast<std::size_t>(v)] = voice.allocated ? voice.track : -1;
+        }
+
+        return tracks;
+    };
+
+    constexpr std::array<int, 3> kPlayed = {2, -1, 2};
+    constexpr std::array<int, 3> kFixed = {2, 2, 1};
+    using xsflib::KnownBugSetting;
+    for (const dse::Build build :
+         {dse::Build::kLater, dse::Build::kEarlier, dse::Build::kMiddle, dse::Build::kLateMiddle, dse::Build::kOldest})
+    {
+        XSFLIB_CHECK(tracks_of_voices(build, {}) == kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, false)) == kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kPlay, true)) == kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, true)) == kFixed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFix, false)) == kFixed);
+    }
+}
+
+// The change of code that plays the fix of dse::kKeyGroupOverflow applies to the code of Explorers of Sky and of Time
+// (and Darkness, whose routine is Time's), by their original words, and to no other code. The fixed words differ from
+// the original words at the same addresses.
+void TestKeyGroupOverflowCode()
+{
+    const auto code_with = [](uint32_t first, uint32_t last, const std::vector<std::pair<uint32_t, uint32_t>>& words)
+    {
+        ntdlib::ntr::LoadedCode code{.address = first, .bytes = std::vector<uint8_t>(last - first, 0)};
+        for (const auto& [address, value] : words)
+        {
+            xsflib::StoreLe32(&code.bytes[address - first], value);
+        }
+
+        return code;
+    };
+    const ntdlib::ntr::LoadedCode sky = code_with(0x02074000, 0x02075000,
+                                                  {{0x02074688, 0xE1A0E004},
+                                                   {0x020746F0, 0xE59F1080},
+                                                   {0x020746F4, 0xE3A00F57},
+                                                   {0x020746F8, 0xE026109E},
+                                                   {0x020746FC, 0xE1A00006}});
+    const ntdlib::ntr::LoadedCode time = code_with(0x02065000, 0x02066000,
+                                                   {{0x020651BC, 0xE1A0E004},
+                                                    {0x02065224, 0xE59F107C},
+                                                    {0x02065228, 0xE3A00F57},
+                                                    {0x0206522C, 0xE025109E},
+                                                    {0x02065230, 0xE1A00005}});
+    const ntdlib::ntr::LoadedCode other = code_with(0x02065000, 0x02066000, {{0x020651BC, 0xE1A0E004}});
+
+    const std::vector<dse::CodeFix> sky_fixes = dse::CodeFixesOf(sky);
+    const std::vector<dse::CodeFix> time_fixes = dse::CodeFixesOf(time);
+
+    XSFLIB_CHECK(dse::CodeFixesOf(other).empty());
+    XSFLIB_CHECK(sky_fixes.size() == 1 && time_fixes.size() == 1);
+    for (const dse::CodeFix& fix : {sky_fixes.at(0), time_fixes.at(0)})
+    {
+        XSFLIB_CHECK(fix.bug == &dse::kKeyGroupOverflow && fix.original.size() == 5 && fix.fixed.size() == 5);
+        for (std::size_t i = 0; i < fix.original.size() && i < fix.fixed.size(); i++)
+        {
+            XSFLIB_CHECK(fix.original[i].address == fix.fixed[i].address &&
+                         fix.original[i].value != fix.fixed[i].value);
+        }
+    }
+    XSFLIB_CHECK(sky_fixes.at(0).fixed[0].value == 0xE284E001 && time_fixes.at(0).fixed[4].value == 0xEA000015);
+}
+
 } // namespace
 
 // Track 1's loop holds its end and nothing else. The loop point takes one command, and each pass of the loop one more.
@@ -752,6 +861,8 @@ int main(int argc, char** argv)
     TestSendMarks();
     TestSendLevelsReset();
     TestVoiceCount();
+    TestKeyGroupOverflow();
+    TestKeyGroupOverflowCode();
     TestHang();
     return xsflib::testing::Summary("dse_driver_test");
 }

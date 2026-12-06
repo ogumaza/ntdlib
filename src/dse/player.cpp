@@ -74,7 +74,7 @@ Player::Player(const PlayerOptions& options)
       unit_(memory_),
       registers_(unit_),
       driver_(memory_, registers_),
-      dse_(options.build, options.tick_microseconds),
+      dse_(options.build, options.tick_microseconds, xsflib::KnownBugs(options.known_bugs, options.enhanced)),
       next_frame_(options.first_frame),
       tick_clocks_(TickClocks(options.tick_microseconds)),
       next_tick_(tick_clocks_)

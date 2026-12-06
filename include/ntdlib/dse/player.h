@@ -36,6 +36,8 @@
 #include <string>
 #include <vector>
 
+#include "xsflib/known_bugs.h"
+
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/ntr/main_memory.h"
@@ -75,6 +77,10 @@ struct PlayerOptions
 
     // The voices that the game holds from its start-up on (HeldVoicesOf, Driver::HoldVoices).
     uint16_t held_voices = 0;
+
+    // How the driver plays its known bugs (dse/known_bugs.h): KnownBugs(known_bugs, enhanced). By default, the
+    // console's mode plays them and the enhanced mode fixes them.
+    xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
 };
 
 class Player

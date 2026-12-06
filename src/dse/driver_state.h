@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/known_bugs.h"
 #include "xsflib/text.h"
 
 #include "driver_units.h"
@@ -670,6 +671,9 @@ struct Driver::State
     uint64_t stop_mask = 0;
     uint64_t deallocated_mask = 0;
     uint64_t held_mask = 0;                  // the voices that another part of the game holds (Driver::HoldVoices)
+
+    xsflib::KnownBugs bugs; // whether the driver plays its known bugs or their fixes (known_bugs.h)
+
     std::array<uint16_t, 2> bus_levels = {}; // the revolution build's levels of buses A and B (Driver::SetBusLevel)
     std::list<Bank> banks;
     std::list<EffectBank> effect_banks;

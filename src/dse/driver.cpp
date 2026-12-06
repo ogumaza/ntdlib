@@ -529,9 +529,10 @@ uint32_t Hang::Offset() const
     return offset_;
 }
 
-Driver::Driver(Build build, int tick_microseconds) : state_(std::make_unique<State>())
+Driver::Driver(Build build, int tick_microseconds, xsflib::KnownBugs bugs) : state_(std::make_unique<State>())
 {
     State& s = *state_;
+    s.bugs = bugs;
     s.revolution = build == Build::kRevolution;
     s.build = RulesOf(build);
     s.tick = static_cast<int16_t>(tick_microseconds);

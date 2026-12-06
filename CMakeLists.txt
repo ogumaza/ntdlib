@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.0.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.0.1 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -311,7 +311,8 @@ xsflib_add_project_test(ntdlib sdat_cut ntdlib::sdat_cut)
 xsflib_add_project_library(ntdlib dse src/dse/build.cpp src/dse/formats.cpp src/dse/driver.cpp
                            src/dse/driver_sequences.cpp src/dse/driver_events.cpp src/dse/driver_voices.cpp
                            src/dse/driver_lfos.cpp src/dse/at7.cpp src/dse/files.cpp src/dse/game_starts.cpp
-                           src/dse/gfsa.cpp src/dse/oldest.cpp src/dse/sets.cpp src/dse/ticks.cpp)
+                           src/dse/gfsa.cpp src/dse/known_bugs.cpp src/dse/oldest.cpp src/dse/sets.cpp
+                           src/dse/ticks.cpp)
 target_link_libraries(ntdlib_dse PUBLIC xsflib::common ntdlib::disc ntdlib::ntr ntdlib::ntr_snd)
 # The sequences and the handlers of their commands build as one translation unit, and so do the voices and their LFOs.
 set_target_properties(ntdlib_dse PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)

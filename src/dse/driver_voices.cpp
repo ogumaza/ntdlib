@@ -21,6 +21,7 @@
 #include "driver_state.h"
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
+#include "ntdlib/dse/known_bugs.h"
 #include "ntdlib/dse/tables.h"
 #include "ntdlib/ntr/snd/driver.h"
 
@@ -180,10 +181,13 @@ Voice* Driver::State::TakeVoice(Channel& channel, const std::array<uint8_t, 8>& 
         return nullptr;
     }
 
+    // The game's code starts the key group's candidate at `high` and frees it at the limit even where no voice of the
+    // group ranks below the note (kKeyGroupOverflow). The fix starts it at none, and the general pick below then takes
+    // a voice.
     if (group[0] != 0)
     {
         int count = 0;
-        int lowest = high;
+        int lowest = bugs.Plays(kKeyGroupOverflow) ? high : kNone;
         uint32_t level = threshold;
         for (int i = low; i <= high; i++)
         {
@@ -202,7 +206,7 @@ Voice* Driver::State::TakeVoice(Channel& channel, const std::array<uint8_t, 8>& 
                 }
             }
         }
-        if (count >= group[2])
+        if (count >= group[2] && lowest != kNone)
         {
             Voice& voice = VoiceAt(lowest);
             FreeVoice(voice);

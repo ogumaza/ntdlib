@@ -26,6 +26,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "xsflib/known_bugs.h"
+
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/ntr/snd/driver.h"
 
@@ -316,9 +318,11 @@ public:
     static constexpr int kEffectSequences = 4;
     static constexpr int kEffectTracks = 4;
 
-    // The driver of `build` after its start-up (0x0206C3E0), with a tick of `tick_microseconds`. A copy goes on from
-    // the same state, with the same hooks and the same banks' files.
-    explicit Driver(Build build = Build::kLater, int tick_microseconds = kTickMicroseconds);
+    // The driver of `build` after its start-up (0x0206C3E0), with a tick of `tick_microseconds`. `bugs` says whether
+    // the driver plays its known bugs (dse/known_bugs.h) or their fixes. A copy goes on from the same state, with the
+    // same hooks and the same banks' files.
+    explicit Driver(Build build = Build::kLater, int tick_microseconds = kTickMicroseconds,
+                    xsflib::KnownBugs bugs = {});
     ~Driver();
     Driver(const Driver& other);
     Driver& operator=(const Driver& other);
@@ -338,8 +342,9 @@ public:
     // voices with a priority that no note reaches, and their channels play for as long as the game runs. The pick of
     // a voice therefore skips them, and the check of ended channels leaves them alone: the driver sends them nothing.
     // The model doesn't follow one case. A key group at its limit, with no voice of the group below the note's
-    // priority, frees the voice at the top of its range. That may be a held voice, and the game's code then takes it
-    // for the note. The model takes it too, but keeps it held from then on.
+    // priority, frees the voice at the top of its range (kKeyGroupOverflow). That may be a held voice, and the game's
+    // code then takes it for the note. The model takes it too, but keeps it held from then on. The fix of
+    // kKeyGroupOverflow takes no held voice.
     void HoldVoices(uint16_t voices);
 
     // The revolution build: the level of bus A (0) or B (1), from 0 to 127, that a title's start of an aux effect on
