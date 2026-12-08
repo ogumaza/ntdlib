@@ -25,10 +25,12 @@
 #include "seqlib/sf2/sources.h"
 #include "seqlib/sfz/track_file.h"
 #include "xsflib/bytes.h"
+#include "xsflib/known_bugs.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
+#include "ntdlib/dse/known_bugs.h"
 #include "ntdlib/dse/player.h"
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/sequence_export/dse/convert.h"
@@ -938,6 +940,106 @@ void TestTwoTakersInOneTick()
           "key 67 never starts, and key 65 plays");
     Check(!p.approximations.contains(kCut), "key 65's exclusive class cuts key 64, and no cut is listed");
     CheckFiles(c, "two takers in one tick");
+}
+
+// Two keys of a key group that allows a channel one voice, in one tick on one channel. Key group 1 takes voices 8 to
+// 15. Key 64 starts first, and key 67 finds no voice of the group that ranks below it: the voice of key 64 started in
+// the same tick. The driver keeps key 64 in both forms of dse::kKeyGroupOverflow, and the two keys sound together.
+// dse::Player's render of the two differs from that of each key alone. The MIDI file holds both notes, on two parts:
+// the group's exclusive class would cut key 64 on a shared part (PresetZone::exclusive_class). Key 65 of the group
+// starts 4 ticks later and takes the voice of one of them. It goes to that note's part, the class cuts that note there,
+// and no cut is listed.
+void TestKeyGroupNotesOfOneTick()
+{
+    TestFiles test;
+    std::array<uint8_t, 8>& group = test.bank.instruments->key_groups.at(1);
+    group[2] = 1;
+    group[4] = 8;
+    group[5] = 15;
+    const auto track_of = [](bool first, bool second, bool later)
+    {
+        return files::Join({{1, 0, 0, 0},
+                            {0xA9, 0x7F, 0xAA, 0x00, 0xAC, 0x01, 0xE0, 0x7F, 0xE8, 0x40},
+                            first ? files::Note(0x7F, 4, 1, 100, 1) : Bytes{},
+                            second ? files::Note(0x7F, 7, first ? 0 : 1, 100, 1) : Bytes{},
+                            later ? Bytes{0x92, 4} : Bytes{},
+                            later ? files::Note(0x7F, 5, 0, 100, 1) : Bytes{},
+                            {0x92, 0xC8, 0x98}});
+    };
+    const Bytes both = track_of(true, true, false);
+    const Bytes first = track_of(true, false, false);
+    const Bytes second = track_of(false, true, false);
+
+    const std::size_t samples = FirstDifference(test, both, &both, 80); // the render's length
+    Check(FirstDifference(test, both, &first, 80) < samples && FirstDifference(test, both, &second, 80) < samples,
+          "dse::Player: keys 64 and 67 sound together");
+
+    for (const xsflib::KnownBugSetting bugs : {xsflib::KnownBugSetting::kFollowMode, xsflib::KnownBugSetting::kFix})
+    {
+        const std::string form = bugs == xsflib::KnownBugSetting::kFix ? "the fixed form" : "the console's form";
+        const Conversion c = ConvertEffect(test, both, {.known_bugs = bugs});
+        const std::vector<TrackEvent> ons = EventsOf(c.performance, 0, EventKind::kNoteOn);
+        Check(ons.size() == 2 && ons[0].key != ons[1].key && ons[0].part != ons[1].part &&
+                  c.performance.unstarted.empty(),
+              form + ": keys 64 and 67 play on two parts");
+        CheckFiles(c, form + ", two keys of a one-voice group in one tick");
+
+        const Conversion taker = ConvertEffect(test, track_of(true, true, true), {.known_bugs = bugs});
+        const Performance& p = taker.performance;
+        const std::vector<TrackEvent> starts = EventsOf(p, 0, EventKind::kNoteOn);
+        const std::vector<TrackEvent> ends = EventsOf(p, 0, EventKind::kNoteOff);
+        const bool on_cut_part =
+            starts.size() == 3 && std::ranges::any_of(ends,
+                                                      [&](const TrackEvent& off)
+                                                      {
+                                                          return off.tick == starts[2].tick && off.note != starts[2].note &&
+                                                                 off.part == starts[2].part;
+                                                      });
+        Check(on_cut_part && !p.approximations.contains(kCut),
+              form + ": key 65 takes a voice of the two, and goes to the part of the note that it cuts");
+        CheckFiles(taker, form + ", a later note of the group");
+    }
+}
+
+// A song that reaches dse::kKeyGroupOverflow (files::KeyGroupOverflowSong), with key group 2 on voice 15, the last of
+// key group 1's range. The DS's later build plays it on the player with 16 voices, and the revolution build on the
+// driver alone with SSD's 64 voices. By default the conversion plays the bug as the game does: track 2's second split
+// takes track 1's voice in the tick that starts track 1's note. The MIDI file leaves that note out and lists it as
+// never started. PerformOptions::known_bugs of kFix plays the fix, and the MIDI file contains both notes.
+void TestKeyGroupOverflow()
+{
+    const files::KeyGroupOverflowFiles overflow = files::KeyGroupOverflowSong(15);
+    const ntdlib::dse::Song song = ntdlib::dse::Song::Parse(overflow.song);
+    const ntdlib::dse::WaveBank bank = ntdlib::dse::WaveBank::Parse(overflow.bank);
+    const ntdlib::dse::WaveBank main_bank = ntdlib::dse::WaveBank::Parse(files::MainBankFile());
+    const SequenceFiles song_files = {.song = &song, .banks = {&bank}, .main_bank = &main_bank};
+    using ntdlib::dse::Build;
+    using ntdlib::dse::Driver;
+    for (const auto& [build, tick] : {std::pair{Build::kLater, Driver::kTickMicroseconds},
+                                      std::pair{Build::kRevolution, Driver::kRevolutionTickMicroseconds}})
+    {
+        const std::string name = build == Build::kLater ? "the later build" : "the revolution build";
+
+        const Conversion played =
+            ConvertSequence(song_files, "bgm0156", {.build = build, .tick_microseconds = tick}, kProgram);
+        const Conversion fixed = ConvertSequence(
+            song_files, "bgm0156",
+            {.build = build, .tick_microseconds = tick, .known_bugs = xsflib::KnownBugSetting::kFix}, kProgram);
+
+        const Performance& p = played.performance;
+        const Performance& f = fixed.performance;
+        Check(EventsOf(p, 1, EventKind::kNoteOn).empty() && EventsOf(p, 2, EventKind::kNoteOn).size() == 1 &&
+                  UnstartedKeys(p).size() == 1,
+              name + ": the console's form leaves track 1's note out");
+        Check(EventsOf(f, 1, EventKind::kNoteOn).size() == 1 && EventsOf(f, 2, EventKind::kNoteOn).size() == 1 &&
+                  f.unstarted.empty(),
+              name + ": the fixed form writes track 1's note");
+        Check(p.fixed_bugs.empty(), name + ": the console's form lists no fix");
+        Check(f.fixed_bugs.size() == 1 && f.fixed_bugs[0].id == ntdlib::dse::kKeyGroupOverflow.id,
+              name + ": the fixed form lists the fix of the key group's overflow");
+        CheckFiles(played, name + ", the console's form");
+        CheckFiles(fixed, name + ", the fixed form");
+    }
 }
 
 // A track that ends in the tick of its last note frees the note's voices there. The driver still sets the voice up,
@@ -3022,6 +3124,8 @@ int main()
     TestTakenVoice();
     TestTakerThatNeverStarts();
     TestTwoTakersInOneTick();
+    TestKeyGroupNotesOfOneTick();
+    TestKeyGroupOverflow();
     TestNoteAtTrackEnd();
     TestSilentVoices();
     TestCutUnderASilentNote();

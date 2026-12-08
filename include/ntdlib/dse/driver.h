@@ -352,9 +352,12 @@ public:
     // 0.
     void SetBusLevel(int bus, uint8_t level);
 
-    // The revolution build: SSD takes voices 0 to `count` - 1, from 1 to kRevolutionVoices, as a title's settings give
-    // them (rvl::snd::SsdVoiceCount). The Pokémon Fushigi no Dungeon titles give SSD 61. Call it before any sequence
-    // plays.
+    // The driver takes voices 0 to `count` - 1, as the game's settings give them. The revolution build takes from 1 to
+    // kRevolutionVoices (rvl::snd::SsdVoiceCount): the Pokémon Fushigi no Dungeon titles give SSD 61. The DS's builds
+    // take from 1 to kVoices (VoiceCountOf in ticks.h): the later build's start-up takes the last voice from byte 0x16
+    // of the settings (0x0206C574), and Nine Hours, Nine Persons, Nine Doors gives 13. The pick of a voice and the
+    // driver's loops over the voices stop below `count`, and the driver sends the other voices nothing. GetVoice still
+    // gives each of the kVoices voices. Call it before any sequence plays.
     void SetVoiceCount(int count);
 
     // Starts `song` as a song: the driver loads it (0x0206D808), and resumes it from its start (0x0206D9BC). The driver
@@ -425,8 +428,13 @@ public:
     ChannelView GetChannel(int channel) const;
     int TrackCount() const;
     bool TrackPlays(int track) const;
-    int VoiceCount() const; // kVoices, or SSD's voices for the revolution build (SetVoiceCount)
+    int VoiceCount() const; // the voices that the driver takes: kVoices or kRevolutionVoices, or SetVoiceCount's count
     VoiceView GetVoice(int voice) const;
+
+    // Whether the fix of kKeyGroupOverflow (dse/known_bugs.h) has acted: a note found its key group full, with no voice
+    // of the group below its priority, where the game's code frees the last voice of the group's range. A conversion
+    // then lists the fix (sequence_export::PerformanceBase::AddFixedBug). A copy of the driver keeps the answer.
+    bool FixedKeyGroupOverflow() const;
 
 private:
     struct State;

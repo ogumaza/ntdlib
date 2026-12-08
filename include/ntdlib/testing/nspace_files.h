@@ -7,7 +7,6 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include "xsflib/bytes.h"
@@ -15,6 +14,7 @@
 #include "ntdlib/nspace/game.h"
 #include "ntdlib/nspace/song.h"
 #include "ntdlib/ntr/code.h"
+#include "ntdlib/testing/game_words.h"
 #include "ntdlib/testing/sdat_files.h"
 
 namespace ntdlib::testing::nspace_files
@@ -46,32 +46,8 @@ inline Bytes Bank(const std::vector<ntdlib::nspace::Song>& songs, const std::vec
     return bank;
 }
 
-// A stream record of the INFO block: its file, its volume, its priority, its player and its flags.
-inline sdat_files::Item StreamItem(uint32_t file_id)
-{
-    sdat_files::Item item{{}, "STRM_" + std::to_string(file_id)};
-    xsflib::AppendLe32(item.record, file_id);
-    item.record.insert(item.record.end(), {127, 127, 0, 0, 0, 0, 0, 0});
+using sdat_files::StreamItem;
 
-    return item;
-}
-
-// Code at the ARM9 binary's address that holds the words of `game`'s row, between bytes of 0x99.
-inline ntdlib::ntr::LoadedCode CodeOf(const ntdlib::nspace::Game& game)
-{
-    ntdlib::ntr::LoadedCode code{.address = 0x02000000, .bytes = Bytes(0x200000, 0x99)};
-    const auto put = [&](uint32_t address, uint32_t word)
-    {
-        xsflib::StoreLe32(&code.bytes[address - code.address], word);
-    };
-    for (const ntdlib::nspace::Routine* routine : {&game.play_song, &game.command_runner, &game.callback})
-    {
-        put(routine->address & ~1u, routine->words[0]);
-        put((routine->address & ~1u) + 4, routine->words[1]);
-    }
-    put(game.state_literal, game.state);
-
-    return code;
-}
+using ntdlib::testing::CodeOf;
 
 } // namespace ntdlib::testing::nspace_files

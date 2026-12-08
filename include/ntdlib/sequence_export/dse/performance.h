@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "seqlib/midi/performance.h"
+#include "xsflib/known_bugs.h"
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/formats.h"
@@ -160,9 +161,15 @@ struct PerformOptions
     // have no sends, and their CC91 is 0.
     std::array<uint8_t, 2> bus_levels = {};
 
-    // The revolution build: the voices that the title's settings give SSD (dse::Driver::SetVoiceCount,
-    // rvl::snd::SsdVoiceCount).
+    // The voices that the game's settings give the driver (dse::Driver::SetVoiceCount): the count that a title's
+    // settings give SSD (rvl::snd::SsdVoiceCount), or a DS game's count (dse::VoiceCountOf). A DS driver takes
+    // dse::Driver::kVoices where the count is more.
     int voices = ntdlib::dse::Driver::kRevolutionVoices;
+
+    // How the driver plays its known bugs (ntdlib/dse/known_bugs.h), in every build. By default it plays them as the
+    // game does. kFix plays their fixes. The performance resolves the setting as a run in the console's mode:
+    // KnownBugs(known_bugs, false).
+    xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
 };
 
 // Plays the song or the sound effect of `files` and records it. Throws std::invalid_argument for files with neither.

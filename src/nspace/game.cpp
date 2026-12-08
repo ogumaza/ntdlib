@@ -2,9 +2,7 @@
 
 #include "ntdlib/nspace/game.h"
 
-#include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -86,34 +84,20 @@ std::span<const Game> Games()
     return kGames;
 }
 
+std::vector<ntr::GameWord> WordsOf(const Game& game)
+{
+    return ntr::RowWords({{.address = game.state_literal, .value = game.state}},
+                         {&game.play_song, &game.command_runner, &game.callback});
+}
+
 const Game* GameOf(std::string_view game_code, const ntr::LoadedCode& arm9)
 {
-    const auto game = std::ranges::find(kGames, game_code, &Game::code);
-    if (game == kGames.end())
-    {
-        return nullptr;
-    }
-
-    std::vector<ntr::GameWord> words = {{.address = game->state_literal, .value = game->state}};
-    for (const Routine* routine : {&game->play_song, &game->command_runner, &game->callback})
-    {
-        const uint32_t start = routine->address & ~1u;
-        words.push_back({.address = start, .value = routine->words[0]});
-        words.push_back({.address = start + 4, .value = routine->words[1]});
-    }
-
-    return ntr::MissingWord(arm9, words) ? nullptr : &*game;
+    return ntr::GameRowOf(Games(), game_code, arm9, WordsOf);
 }
 
 const Game* GameOf(const ntr::Rom& rom)
 {
-    const std::string_view code = rom.Header().game_code;
-    if (std::ranges::find(kGames, code, &Game::code) == kGames.end())
-    {
-        return nullptr;
-    }
-
-    return GameOf(code, ntr::Arm9Code(rom));
+    return ntr::GameRowOf(Games(), rom, WordsOf);
 }
 
 } // namespace ntdlib::nspace

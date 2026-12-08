@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.0.1 LANGUAGES C CXX)
+project(ntdlib VERSION 10.1.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -83,15 +83,17 @@ set_property(GLOBAL APPEND PROPERTY NTDLIB_INSTALLED_TARGETS ntdlib_testing)
 # code that a main.dol links, a decoder of DEFLATE and zlib streams, the pieces of music that a game plays as several
 # sequences (sound_pieces.h), the length of a held note (held_notes.h), and the shortest decimal text of a float
 # (shortest_decimal.h).
-# The decoders of Yay0 and Yaz0, two compression formats of Nintendo's games.
+# The decoders of Yay0 and Yaz0, two compression formats of Nintendo's games, and of LZO1X streams (lzo1x.h).
 # The roundings that several modules share (rounding.h): a value up to a multiple, and a float to a 32-bit integer.
 # The solution of a small system of linear equations, such as a fit's normal equations (linear_system.h).
 # A number with leading zeros, as a game's sprintf writes it in a file name (zero_padded.h).
 # The pieces of music that play the hour in Doubutsu no Mori and its ports, and their weathers (hour_music.h).
 xsflib_add_project_library(ntdlib common src/common/dol.cpp src/common/inflate.cpp src/common/linear_system.cpp
-                           src/common/rel_module.cpp src/common/sound_build.cpp src/common/yay0.cpp src/common/yaz0.cpp)
+                           src/common/lzo1x.cpp src/common/rel_module.cpp src/common/sound_build.cpp
+                           src/common/yay0.cpp src/common/yaz0.cpp)
 target_link_libraries(ntdlib_common PUBLIC xsflib::common)
 xsflib_add_project_test(ntdlib inflate ntdlib::common)
+xsflib_add_project_test(ntdlib lzo1x ntdlib::common)
 xsflib_add_project_test(ntdlib rel_module ntdlib::common)
 xsflib_add_project_test(ntdlib sound_build ntdlib::common)
 xsflib_add_project_test(ntdlib aarch64 ntdlib::common)
@@ -289,10 +291,10 @@ xsflib_add_project_test(ntdlib ntr_snd ntdlib::ntr_snd ntdlib::ntr)
 xsflib_add_project_test(ntdlib ntr_snd_commands ntdlib::ntr_snd)
 
 # The readers and writers of the DS's sound archives (SDAT) and their files, with the decoding and encoding of their
-# waves and the decoding of their streams.
+# waves and the decoding of their streams. A stream sounds by xsflib's level of sound (xsflib::rip).
 xsflib_add_project_library(ntdlib sdat src/sdat/formats.cpp src/sdat/decode.cpp src/sdat/layout.cpp src/sdat/heap.cpp
     src/sdat/files.cpp)
-target_link_libraries(ntdlib_sdat PUBLIC xsflib::common ntdlib::ntr ntdlib::wave)
+target_link_libraries(ntdlib_sdat PUBLIC xsflib::common ntdlib::ntr ntdlib::wave PRIVATE xsflib::rip)
 xsflib_add_project_test(ntdlib sdat ntdlib::sdat)
 xsflib_add_project_test(ntdlib sdat_files ntdlib::sdat)
 xsflib_add_project_test(ntdlib sar_encodings ntdlib::sdat ntdlib::sar ntdlib::rsar)
@@ -348,6 +350,13 @@ xsflib_add_project_library(ntdlib nspace src/nspace/song.cpp src/nspace/player.c
                            src/nspace/game.cpp)
 target_link_libraries(ntdlib_nspace PUBLIC ntdlib::sdat ntdlib::ntr)
 xsflib_add_project_test(ntdlib nspace ntdlib::nspace)
+
+# The music of iNiS's rhythm games for the DS: the charts and lists that give each song as a run of a sound archive's
+# streams, the songs of an image, the addresses of the games' list player in the games read, and the known bugs of
+# their stream player with the changes of a game's code that fix them.
+xsflib_add_project_library(ntdlib inis src/inis/game.cpp src/inis/known_bugs.cpp src/inis/song.cpp)
+target_link_libraries(ntdlib_inis PUBLIC ntdlib::sdat ntdlib::ntr PRIVATE ntdlib::common ntdlib::disc)
+xsflib_add_project_test(ntdlib inis ntdlib::inis)
 
 # The readers of the files of Universomo's sound driver for the DS: songs (.ums), the sample bank (.usb) and the table
 # of sounds. The walk of a song through the driver's update gives its rows, its orders and its length.

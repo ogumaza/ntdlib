@@ -171,6 +171,47 @@ bool Performer::PartSounds(int track, uint8_t part) const
         s_.notes, [&](const auto& entry) { return entry.second.track == track && entry.second.part == part; });
 }
 
+bool Performer::KeepsClass(const NoteEvent& e, uint8_t part, uint32_t preset) const
+{
+    std::set<uint8_t> groups;
+    for (int v = 0; v < Driver().VoiceCount(); v++)
+    {
+        if ((e.voices & (uint64_t{1} << v)) == 0)
+        {
+            continue;
+        }
+
+        const VoiceView view = Driver().GetVoice(v);
+        if (view.key_group_voices == 1 && view.key_group != 0)
+        {
+            groups.insert(view.key_group);
+        }
+    }
+    if (groups.empty())
+    {
+        return false;
+    }
+
+    for (const auto& [number, note] : s_.notes)
+    {
+        if (note.track != e.channel || note.part != part || note.preset != preset)
+        {
+            continue;
+        }
+
+        for (int v = 0; v < Driver().VoiceCount(); v++)
+        {
+            const auto index = static_cast<std::size_t>(v);
+            if ((note.voices & (uint64_t{1} << v)) != 0 && s_.voices[index] == number &&
+                groups.contains(s_.exclusive[index]))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int Performer::ChannelPan(int track) const
 {
     return ntdlib::dse::tables::kPanCurve[std::clamp<int>(Driver().GetChannel(track).pan, 0, 127)];

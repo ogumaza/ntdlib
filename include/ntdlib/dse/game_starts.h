@@ -83,8 +83,9 @@ int LevelOfVolume(int volume);
 // DSE's start of a song in `state`: the volume level × 127 / 256, rounded down, with flag 4, at once. The games of the
 // rows all make that volume: Explorers of Sky's sound thread at 0x02019AB8 to 0x02019AC0, Explorers of Time's at
 // 0x0205E588 to 0x0205E59C and Fuurai no Shiren DS 2's request at 0x0212EDA0. Luminous Arc makes its volume of 100
-// with another formula (0x02094D0C), and its row gives the level that makes the same volume. A level of 256 gives the
-// default StartParameters.
+// with another formula (0x02094D0C), and Nine Hours, Nine Persons, Nine Doors makes each volume from the script's
+// volume and the BGM level (0x02002B98). Their rows give the level that makes the same volume. A level of 256 gives
+// the default StartParameters.
 StartParameters StartOf(const SongState& state);
 
 } // namespace ntdlib::dse

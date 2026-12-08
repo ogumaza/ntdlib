@@ -29,6 +29,7 @@
 
 #include "ntdlib/sequence_export/dse/performance.h"
 
+#include <algorithm>
 #include <string>
 
 #include "xsflib/text.h"
@@ -48,11 +49,15 @@ Performer::Performer(const SequenceFiles& files, const PerformOptions& options, 
       options_(options),
       player_(options.build == ntdlib::dse::Build::kRevolution
                   ? nullptr
-                  : std::make_unique<Player>(ntdlib::dse::PlayerOptions{.build = options.build,
-                                                                        .tick_microseconds = options.tick_microseconds,
-                                                                        .held_voices = options.held_voices})),
+                  : std::make_unique<Player>(
+                        ntdlib::dse::PlayerOptions{.build = options.build,
+                                                   .tick_microseconds = options.tick_microseconds,
+                                                   .held_voices = options.held_voices,
+                                                   .voices = std::min(options.voices, ntdlib::dse::Driver::kVoices),
+                                                   .known_bugs = options.known_bugs})),
       driver_(options.build == ntdlib::dse::Build::kRevolution
-                  ? std::make_unique<ntdlib::dse::Driver>(options.build, options.tick_microseconds)
+                  ? std::make_unique<ntdlib::dse::Driver>(options.build, options.tick_microseconds,
+                                                          xsflib::KnownBugs(options.known_bugs, false))
                   : nullptr),
       nominal_tick_ms_(options.tick_microseconds / 1000.0),
       s_(replay,
@@ -330,7 +335,8 @@ void Performer::OnNote(const NoteEvent& e)
 
     // A voice that another note takes stops at once on the console. A note of a key group that allows one voice takes
     // the voice of the group's last note on the channel. Its exclusive class cuts that note where both share a part
-    // and a preset (PresetZone::exclusive_class).
+    // and a preset (PresetZone::exclusive_class). A note shares a part only with the notes of its classes that it cuts:
+    // a note of its class that the driver keeps, as one that started in the same tick, makes it switch parts below.
     std::vector<ExclusiveCut> exclusive_cuts;
     std::array<bool, kVoices> groups{};
     for (int v = 0; v < Driver().VoiceCount(); v++)
@@ -434,18 +440,6 @@ void Performer::OnNote(const NoteEvent& e)
     // They keep their pan.
     const int channel_pan = ChannelPan(e.channel);
     const bool other_pan = PartPan(e.channel, output.part, channel_pan) != channel_pan;
-    if ((other_pitch || taken || other_pan) &&
-        !s_.recorder.Switch(s_.out, output, s_.tick, [this, &e](uint8_t part) { return PartSounds(e.channel, part); }))
-    {
-        lines[other_pitch ? "note on a part whose pitch another note moves (no MIDI channel free)"
-              : taken     ? "note off its timer's pitch on a shared part (no MIDI channel free)"
-                          : "note at another pan than the notes on its part (no MIDI channel free)"]++;
-    }
-    if (ntdlib::dse::RulesOf(options_.build) == ntdlib::dse::Build::kOldest)
-    {
-        s_.part_pans[{e.channel, output.part}] = channel_pan;
-        SyncChannel(e.channel, 0.0);
-    }
 
     PresetKey key;
     key.bank = channel.bank;
@@ -454,6 +448,25 @@ void Performer::OnNote(const NoteEvent& e)
     key.lfos = channel.lfos;
     key.lfo_level = channel.lfo_level;
     key.build = options_.build;
+    const uint32_t preset = seqlib::midi::PresetIndex(s_.out.presets, key);
+
+    // A note of a key group that allows one voice goes to another part where a note of its group and its preset that
+    // the driver keeps sounds on its part. The exclusive class would cut that note in SoundFont and SFZ. The driver
+    // keeps a voice of a full group that ranks above the note, as one that a note of the same tick started.
+    const bool keeps_class = KeepsClass(e, output.part, preset);
+    if ((other_pitch || taken || other_pan || keeps_class) &&
+        !s_.recorder.Switch(s_.out, output, s_.tick, [this, &e](uint8_t part) { return PartSounds(e.channel, part); }))
+    {
+        lines[other_pitch ? "note on a part whose pitch another note moves (no MIDI channel free)"
+              : taken     ? "note off its timer's pitch on a shared part (no MIDI channel free)"
+              : other_pan ? "note at another pan than the notes on its part (no MIDI channel free)"
+                          : "note that cuts a held note of its key group in SoundFont and SFZ (no MIDI channel free)"]++;
+    }
+    if (ntdlib::dse::RulesOf(options_.build) == ntdlib::dse::Build::kOldest)
+    {
+        s_.part_pans[{e.channel, output.part}] = channel_pan;
+        SyncChannel(e.channel, 0.0);
+    }
 
     // SoundFont holds a pitch LFO and a volume LFO, each a triangle without a fade (convert.h). A zone's level takes
     // the shift of its volume LFOs from the note's start (VolumeShiftDb), and its tuning and pan the middle of its
@@ -499,7 +512,6 @@ void Performer::OnNote(const NoteEvent& e)
     }
 
     // A part that sounds the note alone plays it at its voices' timer's rate.
-    const uint32_t preset = seqlib::midi::PresetIndex(s_.out.presets, key);
     s_.out.preset_keys.resize(s_.out.presets.size());
     s_.out.preset_keys[preset].insert(midi_key);
     MidiNote note{.held = true,

@@ -568,6 +568,16 @@ std::span<const uint8_t> Archive::File(uint32_t id) const
     return bytes.subspan(files[id].offset, files[id].size);
 }
 
+Stream StreamOf(const Archive& archive, uint32_t index)
+{
+    if (index >= archive.streams.size() || !archive.streams[index])
+    {
+        throw xsflib::FormatError("the sound archive has no stream " + std::to_string(index));
+    }
+
+    return Stream::Parse(archive.File(archive.streams[index]->file_id & kFileIdBits));
+}
+
 std::vector<Archive> FindArchives(std::span<const uint8_t> file)
 {
     constexpr std::array<uint8_t, 4> kMagic = {'S', 'D', 'A', 'T'};

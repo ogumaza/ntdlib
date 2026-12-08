@@ -672,7 +672,10 @@ struct Driver::State
     uint64_t deallocated_mask = 0;
     uint64_t held_mask = 0;                  // the voices that another part of the game holds (Driver::HoldVoices)
 
-    xsflib::KnownBugs bugs; // whether the driver plays its known bugs or their fixes (known_bugs.h)
+    // Whether the driver plays its known bugs or their fixes (known_bugs.h), and whether the fix of kKeyGroupOverflow
+    // has acted (Driver::FixedKeyGroupOverflow).
+    xsflib::KnownBugs bugs;
+    bool fixed_key_group_overflow = false;
 
     std::array<uint16_t, 2> bus_levels = {}; // the revolution build's levels of buses A and B (Driver::SetBusLevel)
     std::list<Bank> banks;

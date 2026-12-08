@@ -30,6 +30,7 @@ namespace testing = ntdlib::testing;
 using ntdlib::testing::sound_routines_code::Binary;
 using ntdlib::testing::sound_routines_code::kBase;
 using ntdlib::testing::sound_routines_code::kMoveqR0;
+using ntdlib::testing::sound_routines_code::WaitIrq;
 
 void TestFindsEachRoutine()
 {
@@ -358,47 +359,6 @@ void TestStartEx()
     XSFLIB_CHECK(found_alone.starts == std::vector<ntr::SequenceStart>{ex});
     XSFLIB_CHECK(found_with_plain.starts == std::vector<ntr::SequenceStart>{plain});
     XSFLIB_CHECK(found_unconditional.starts.empty());
-}
-
-// OS_WaitIrq in ARM code, with Mario Kart DS's words (0x0200C894) and the interrupt check word at `check`.
-void WaitIrq(ArmAssembler& a, uint32_t check)
-{
-    constexpr uint32_t kBeqStore = 0x0A000005;    // beq to the routine's second call
-    constexpr uint32_t kMvnR2R4 = 0xE1E02004;     // mvn r2, r4
-    constexpr uint32_t kLoadCheck = 0xE5913FF8;   // ldr r3, [r1, #0xFF8]
-    constexpr uint32_t kAndR2R3R2 = 0xE0032002;   // and r2, r3, r2
-    constexpr uint32_t kStoreCheck = 0xE5812FF8;  // str r2, [r1, #0xFF8]
-    constexpr uint32_t kLoadCheckR0 = 0xE5900FF8; // ldr r0, [r0, #0xFF8]
-    constexpr uint32_t kAndsR0R4R0 = 0xE0140000;  // ands r0, r4, r0
-    constexpr uint32_t kPopneR4R5R6Lr = 0x18BD4070;
-    constexpr uint32_t kBxneLr = 0x112FFF1E;
-    constexpr uint32_t kHigh = 0x3000;
-
-    const int leaf = a.NewLabel();
-    a.Push(0x4070);
-    a.MovRegister(5, 0);
-    a.MovRegister(4, 1);
-    a.Bl(leaf);
-    a.Cmp(5, 0);
-    a.Word(kBeqStore);
-    a.LoadConstant(1, check - kHigh - 0xFF8);
-    a.Word(kMvnR2R4);
-    a.Add(1, 1, kHigh);
-    a.Word(kLoadCheck);
-    a.Word(kAndR2R3R2);
-    a.Word(kStoreCheck);
-    a.Bl(leaf);
-    a.LoadConstant(1, check - kHigh - 0xFF8);
-    a.Add(0, 1, kHigh);
-    a.Word(kLoadCheckR0);
-    a.Word(kAndsR0R4R0);
-    a.Word(kPopneR4R5R6Lr);
-    a.Word(kBxneLr);
-    a.MovRegister(0, 5);
-    a.Bl(leaf);
-    a.Pop(0x8070);
-    a.Bind(leaf);
-    a.Bx(14);
 }
 
 // Without OS_WaitVBlankIntr, OS_WaitIrq is the wait, with 1 and 1. A routine of the same shape on another word of the

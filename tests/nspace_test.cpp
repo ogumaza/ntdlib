@@ -342,10 +342,7 @@ void TestGames()
 {
     const std::span<const nspace::Game> games = nspace::Games();
     XSFLIB_CHECK(games.size() == 4);
-    for (const nspace::Game& game : games)
-    {
-        XSFLIB_CHECK(nspace::GameOf(game.code, CodeOf(game)) == &game);
-    }
+    XSFLIB_CHECK(ntdlib::testing::FindsEachRow(games, nspace::GameOf));
 
     // Blood Stone's row. Tony Hawk's Motion's routines are Thumb code, with bit 0 of their addresses set.
     const nspace::Game& blood_stone = games[1];

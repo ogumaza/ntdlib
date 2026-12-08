@@ -20,11 +20,16 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
+
+#include "xsflib/known_bugs.h"
 
 #include "ntdlib/ntr/rom.h"
 
@@ -56,7 +61,7 @@ std::optional<uint32_t> WordAt(std::span<const uint8_t> bytes, uint32_t start, u
 std::optional<uint32_t> WordAt(const LoadedCode& code, uint32_t address);
 
 // A word of a game's code that a table expects: the word at `address` of the ARM9 binary, or of the ARM9 overlay
-// `overlay`, decompressed.
+// `overlay`, decompressed. Only the bits of `mask` count.
 struct GameWord
 {
     friend bool operator==(const GameWord&, const GameWord&) = default;
@@ -64,15 +69,163 @@ struct GameWord
     uint32_t address = 0;
     uint32_t value = 0;
     int overlay = -1; // -1 for the ARM9 binary
+    uint32_t mask = 0xFFFFFFFF;
 };
 
-// The first of `words` that `code` doesn't contain at its address (WordAt), or nothing when it contains every one. A
-// word of another binary is missing: one whose `overlay` isn't the overlay of `code`, with -1 for the ARM9 binary.
+// The first of `words` that `code` doesn't contain at its address (WordAt), in the bits of its mask, or nothing when
+// it contains every one. A word of another binary is missing: one whose `overlay` isn't the overlay of `code`, with -1
+// for the ARM9 binary.
 std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const GameWord> words);
+
+// A change of a game's code that plays the fix of a known bug of its driver (xsflib/known_bugs.h): each word of
+// `original` becomes the word of `fixed` at the same index, at the same address.
+struct CodeFix
+{
+    const xsflib::KnownBug* bug = nullptr;
+    std::span<const GameWord> original;
+    std::span<const GameWord> fixed;
+};
+
+// The fixes of `fixes` whose original words `code` contains (MissingWord), in their order.
+std::vector<CodeFix> CodeFixesIn(const LoadedCode& code, std::span<const CodeFix> fixes);
+
+// The words of the ARM9 binary that contain the string `text` and the 0 after it, from `address`. The address may be
+// any byte's. A word that the string covers in part has a mask of the string's bytes.
+std::vector<GameWord> TextWords(uint32_t address, std::string_view text);
+
+// A routine of a game's ARM9 binary that a table gives. Its first two words show that an image is the release that the
+// table was read from. They don't show what the routine does.
+struct GameRoutine
+{
+    uint32_t address = 0;               // with bit 0 set for Thumb
+    std::array<uint32_t, 2> words = {}; // its first two words, from its address rounded down to a multiple of 4
+};
+
+// The words of the ARM9 binary that `routine` expects: its first word at its address rounded down to a multiple of 4,
+// and its second 4 bytes on. A Thumb routine at an address of 2 modulo 4 starts in the high half of the first word.
+std::array<GameWord, 2> WordsOf(const GameRoutine& routine);
+
+// The words that a row of a table of games expects: `literals`, then the words of each of `routines` (WordsOf), in
+// order.
+std::vector<GameWord> RowWords(std::vector<GameWord> literals, std::initializer_list<const GameRoutine*> routines);
 
 // The ARM9 binary, decompressed when its module parameters mark it compressed. The bytes after the compressed part
 // follow the decompressed part. Throws xsflib::FormatError when the compressed part doesn't decompress.
 LoadedCode Arm9Code(const Rom& rom);
+
+// What a search of a table of games found: the row, or with no row the first word that the code doesn't contain of the
+// first row that the search tried. `missing` is empty when the search tried no row: the table has no row of the game.
+template <typename Row>
+struct GameRowMatch
+{
+    const Row* row = nullptr;
+    std::optional<GameWord> missing;
+};
+
+// A test of an image's header that every row passes.
+struct AnyHeader
+{
+    template <typename Row>
+    bool operator()(const Row& /*row*/, const RomHeader& /*header*/) const
+    {
+        return true;
+    }
+};
+
+namespace detail
+{
+
+// The first of `rows` that `tried(row)` takes and whose words (`words_of(row)`) the code that `arm9()` gives contains.
+// `arm9()` is called only once a row is tried.
+template <typename Row, typename Tried, typename Arm9Of, typename WordsOfRow>
+GameRowMatch<Row> MatchGameRow(std::span<const Row> rows, const Tried& tried, const Arm9Of& arm9,
+                               const WordsOfRow& words_of)
+{
+    GameRowMatch<Row> match;
+    for (const Row& row : rows)
+    {
+        if (!tried(row))
+        {
+            continue;
+        }
+
+        const std::optional<GameWord> missing = MissingWord(arm9(), words_of(row));
+        if (!missing)
+        {
+            return {&row, std::nullopt};
+        }
+        if (!match.missing)
+        {
+            match.missing = missing;
+        }
+    }
+
+    return match;
+}
+
+} // namespace detail
+
+// The first row of `rows`, a table of games by game code (`Row::code`), whose code is `game_code` and whose words
+// (`words_of(row)`) `arm9` contains (MissingWord). A game may have a row for each release: the search tries each row of
+// the code in order.
+template <typename Row, typename WordsOfRow>
+GameRowMatch<Row> MatchGameRow(std::span<const Row> rows, std::string_view game_code, const LoadedCode& arm9,
+                               const WordsOfRow& words_of)
+{
+    const auto of_code = [&](const Row& row)
+    {
+        return std::string_view(row.code) == game_code;
+    };
+    const auto code = [&]() -> const LoadedCode&
+    {
+        return arm9;
+    };
+
+    return detail::MatchGameRow(rows, of_code, code, words_of);
+}
+
+// MatchGameRow for the image `rom`: its game code and its ARM9 binary. The search tries only the rows that also pass
+// `header_test(row, header)`, such as a test of the header's version. The binary is decompressed only for a row that
+// the search tries.
+template <typename Row, typename WordsOfRow, typename HeaderTest = AnyHeader>
+GameRowMatch<Row> MatchGameRow(std::span<const Row> rows, const Rom& rom, const WordsOfRow& words_of,
+                               const HeaderTest& header_test = {})
+{
+    const RomHeader& header = rom.Header();
+    const auto tried = [&](const Row& row)
+    {
+        return std::string_view(row.code) == header.game_code && header_test(row, header);
+    };
+    std::optional<LoadedCode> arm9;
+    const auto code = [&]() -> const LoadedCode&
+    {
+        if (!arm9)
+        {
+            arm9 = Arm9Code(rom);
+        }
+
+        return *arm9;
+    };
+
+    return detail::MatchGameRow(rows, tried, code, words_of);
+}
+
+// The row that MatchGameRow finds, or null for another game, or for code that differs from each row of the game, such
+// as another release's.
+template <typename Row, typename WordsOfRow>
+const Row* GameRowOf(std::span<const Row> rows, std::string_view game_code, const LoadedCode& arm9,
+                     const WordsOfRow& words_of)
+{
+    return MatchGameRow(rows, game_code, arm9, words_of).row;
+}
+
+// The row that MatchGameRow finds for the image `rom`, or null.
+template <typename Row, typename WordsOfRow, typename HeaderTest = AnyHeader>
+const Row* GameRowOf(std::span<const Row> rows, const Rom& rom, const WordsOfRow& words_of,
+                     const HeaderTest& header_test = {})
+{
+    return MatchGameRow(rows, rom, words_of, header_test).row;
+}
 
 // The ARM9 binary (Arm9Code), then each ARM9 overlay in the order of its table, each decompressed (OverlayBytes). An
 // overlay that doesn't decompress is left out.

@@ -405,7 +405,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
                                    {.build = dse_build.value_or(ntdlib::dse::Build::kLater),
                                     .tick = tick,
                                     .song_states = song_states,
-                                    .held_voices = ntdlib::dse::HeldVoicesOf(game_code)},
+                                    .held_voices = ntdlib::dse::HeldVoicesOf(game_code),
+                                    .voices = ntdlib::dse::VoiceCountOf(game_code)},
                                    only, folders, options.quiet);
 
     // Universomo's songs, each folder of them with an output folder.
@@ -597,7 +598,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         failed += ConvertAll<Conversion>(item.selected, folder, options.quiet, converter.samples_folder, convert);
     }
 
-    failed += dse_input.Convert(out_dir, options.perform.loops, converter.program, converter.samples_folder);
+    failed += dse_input.Convert(out_dir, options.perform.loops, converter.program, converter.samples_folder,
+                                options.perform.known_bugs);
 
     for (std::size_t g = 0; g < found_ums.size(); g++)
     {

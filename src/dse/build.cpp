@@ -121,6 +121,15 @@ struct KnownBuild
 // game loads a song. The game's code therefore never plays the six songs that its files hold, and no song reaches the
 // extra function. The entry gives the songs the later build. Inazuma Eleven 3 runs that build with the same code.
 //
+// Nine Hours, Nine Persons, Nine Doors (North America, NTR-BSKE-USA) runs the later build: the table at 0x020ADCC0, the
+// lowest handler at 0x02074124 and the core from 0x02072944 to 0x02077E44. Its handlers are Sky's. The core holds
+// Sky's functions from 0x02070180 to 0x020755B8 in their order, with 32 words more. A function (0x0207391C, from the
+// game's VBlank handler) wakes the driver's thread once a video frame, for the tick that settings byte 0x11 gives. The
+// release of a held note (0x020765A4, Sky's 0x02073D68) frees no note where it finds none, as the model does. The
+// expression of the thread's MIDI input (0x020756F0, Sky's 0x02072EE8) also keeps a level: no code of the game outside
+// the driver gives the thread that input. The linker put Sky's five loader functions from 0x02075600 among functions
+// that Sky lacks.
+//
 // Luminous Arc (North America, NTR-ANIE-USA) runs the oldest build: the table at 0x021123B4, the lowest handler at
 // 0x020C2FE8 and the core from the tick's timer (0x020C2904, Time's 0x02062898) to 0x020C5850. The oldest build reads
 // files of version 0x402.
@@ -140,6 +149,7 @@ constexpr KnownBuild kKnownBuilds[] = {
     {Build::kLater, 0xAA764B7A1EFA29E3, 0x0207ACF4 - 0x0207A410, 0x0207E7D0 - 0x0207ACF4, 0x7245A0085BCBF2AF},
     {Build::kLater, 0x87EDF33C59A3E6FB, 0x020956B8 - 0x02095004, 0x0209802A - 0x020956B8, 0xA5F6935219DFBD23},
     {Build::kLater, 0xAA764B7A1EFA29E3, 0x0205700C - 0x02056728, 0x0205AB24 - 0x0205700C, 0x3362B07803346A7A},
+    {Build::kLater, 0xD91645305A9FE0B7, 0x02074124 - 0x02072944, 0x02077E44 - 0x02074124, 0xF4E8A0135DE0CA45},
     {Build::kOldest, 0x86B637E1A3E33CC9, 0x020C2FE8 - 0x020C2904, 0x020C5850 - 0x020C2FE8, 0xD38A11D030FD0B3B},
 };
 

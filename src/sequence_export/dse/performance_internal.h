@@ -394,6 +394,12 @@ private:
     // Whether a note that takes its part to itself sounds on part `part` of MIDI track `track` (MidiNote::own_part).
     bool PartOwned(int track, uint8_t part) const;
 
+    // Whether a note of preset `preset` on part `part` of the new note `e`'s channel plays on a voice of a key group that
+    // allows one voice, of a group that a voice of `e` plays (State::exclusive). The driver keeps that note, and an
+    // exclusive class of the group would cut it in SoundFont and SFZ (PresetZone::exclusive_class). The notes that `e`
+    // cut have left State::notes.
+    bool KeepsClass(const NoteEvent& e, uint8_t part, uint32_t preset) const;
+
     // The hardware pan of channel `track`'s pan (dse::tables::kPanCurve, which maps each pan to itself). SSD's table of
     // mix levels takes the same pan in the revolution build (PanPositionOf).
     int ChannelPan(int track) const;

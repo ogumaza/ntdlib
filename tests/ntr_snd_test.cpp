@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "xsflib/bytes.h"
@@ -503,6 +504,23 @@ void TestPsgAndNoiseSetup()
     XSFLIB_CHECK(ChannelWrites(driver, 14) == noise);
 }
 
+// SOUNDxCNT's divider and volume for stream volumes: the record volumes of Osu! Tatakae! Ouendan 2's streams, and the
+// volumes on each side of the divider's thresholds. The values are those of the games' SND_CalcChannelVolume on the
+// levels of the stream player's table.
+void TestStreamChannelVolume()
+{
+    const std::vector<std::pair<uint8_t, uint16_t>> expected = {
+        {0, 0x300},   {7, 0x371},   {8, 0x220},   {31, 0x27E},  {32, 0x140},  {50, 0x165},
+        {60, 0x179},  {63, 0x17E},  {64, 0x040},  {90, 0x05B},  {100, 0x065}, {110, 0x06F},
+        {113, 0x072}, {115, 0x073}, {118, 0x077}, {120, 0x079}, {127, 0x07F},
+    };
+
+    for (const auto& [volume, level] : expected)
+    {
+        XSFLIB_CHECK(snd::StreamChannelVolume(volume) == level);
+    }
+}
+
 } // namespace
 
 int main()
@@ -520,6 +538,7 @@ int main()
     TestCommandOfKeepsWideFields();
     TestPcmSetup();
     TestPsgAndNoiseSetup();
+    TestStreamChannelVolume();
 
     return xsflib::testing::Summary("DS sound driver");
 }

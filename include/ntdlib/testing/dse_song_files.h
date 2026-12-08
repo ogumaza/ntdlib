@@ -457,6 +457,41 @@ inline Bytes SongFile(const std::vector<Bytes>& tracks = Tracks(), dse::ByteOrde
     return b.Take();
 }
 
+// A song that reaches the known bug dse::kKeyGroupOverflow (ntdlib/dse/known_bugs.h), and its bank, whose waves are in
+// MainBankFile's main bank.
+struct KeyGroupOverflowFiles
+{
+    Bytes song;
+    Bytes bank;
+};
+
+// The files of a song that reaches dse::kKeyGroupOverflow, as Pokémon Mystery Dungeon: Explorers of Sky's song 156
+// does. Key group 1 has a limit of one voice and uses voices 0 to 15. Program 1 has two splits on every key, both in
+// key group 1. Key group 2 uses voice `last` alone, at a higher priority. In the song's second tick, track 1 plays a
+// note of program 2 on voice `last`, then track 2 a note of program 1. Its first split takes voice 0, and its second
+// split finds the group full. Where `last` is the last voice of key group 1's range on the driver, the game's code
+// frees that voice for the second split, and track 1's note goes. The fix plays the second split on voice 1, and track
+// 1's note plays on.
+inline KeyGroupOverflowFiles KeyGroupOverflowSong(uint8_t last)
+{
+    const Bytes prgi = Table(128,
+                             {{1, Program(1, 0x7F, {}, {{.wave = 0, .key_group = 1}, {.wave = 2, .key_group = 1}})},
+                              {2, Program(2, 0x7F, {}, {{.wave = 0, .key_group = 2}})}},
+                             0);
+    const Bytes kgrp =
+        Join({{0, 0, 0xFF, 8, 0, 0xFF, 0, 0}, {1, 0, 1, 1, 0, 15, 0, 0}, {2, 0, 0xFF, 8, last, last, 0, 0}});
+    const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
+    const auto track = [](uint8_t number, uint8_t program)
+    {
+        return Join({{number, number, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F},
+                     Note(0x60, 0, 0, 0x60, 1),
+                     {0x92, 0x60, 0x98}});
+    };
+
+    return {.song = SongFile({conductor, track(1, 2), track(2, 1)}),
+            .bank = BankWithoutSamples(kBankId, 3, 3, Table(3, MainWaves(), 0xAA), prgi, kgrp)};
+}
+
 // A sound effect: its tracks, each with its preamble, and its settings' bytes 0x18 (bit 0 refuses an effect in place
 // of a stop of the oldest instance), 0x1A (the group), 0x1B (the priority) and 0x1C (the most instances). `slots` is
 // the count of tracks that the settings give, or 0 for the count of `tracks`. `banks` gives the ids of its bank list.

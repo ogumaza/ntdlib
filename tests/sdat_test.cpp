@@ -162,6 +162,56 @@ void TestStream()
     XSFLIB_CHECK(sdat::DecodeStream(stream, 1) == (std::vector<int16_t>{11, 12, 13, 14, 15}));
 }
 
+// A stream of PCM16 in one block: `left`, and `right` for a second channel when it isn't empty.
+Bytes Pcm16Stream(const std::vector<int16_t>& left, const std::vector<int16_t>& right = {})
+{
+    files::Stream spec;
+    spec.channels = right.empty() ? 1 : 2;
+    spec.samples = static_cast<uint32_t>(left.size());
+    spec.blocks = 1;
+    spec.block_bytes = spec.samples * 2;
+    spec.block_samples = spec.samples;
+    spec.last_block_bytes = spec.block_bytes;
+    spec.last_block_samples = spec.samples;
+    for (const std::vector<int16_t>& channel : {left, right})
+    {
+        for (const int16_t sample : channel)
+        {
+            spec.data.push_back(static_cast<uint8_t>(sample & 0xFF));
+            spec.data.push_back(static_cast<uint8_t>((sample >> 8) & 0xFF));
+        }
+    }
+
+    return files::StreamFile(spec);
+}
+
+// A stream sounds when its record's volume is above 0 and a sample of a channel is louder than -72 dB: above 8 or
+// below -8.
+void TestStreamAudible()
+{
+    files::Archive spec;
+    spec.files = {Pcm16Stream({8, -8, 0, 3}), Pcm16Stream({0, 8, -8, 0}, {0, 0, 9, 0}), Pcm16Stream({0, -9, 0, 0}),
+                  files::Sequence({0xFF})};
+    files::Item muted = files::StreamItem(1);
+    muted.record[4] = 0; // the volume
+    spec.items[7] = {files::StreamItem(0), files::StreamItem(1), files::StreamItem(2), muted,
+                     files::AbsentItem(),  files::StreamItem(3), files::StreamItem(9)};
+    const Bytes file = files::SoundArchive(spec);
+    const sdat::Archive archive = sdat::Archive::Parse(file);
+
+    // At the level of -72 dB on either side, nothing sounds. A step past it on either side, on either channel, sounds.
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 0));
+    XSFLIB_CHECK(sdat::StreamAudible(archive, 1));
+    XSFLIB_CHECK(sdat::StreamAudible(archive, 2));
+
+    // A volume of 0, no record, a file that isn't a stream, a file past the FAT and an index past the records.
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 3));
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 4));
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 5));
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 6));
+    XSFLIB_CHECK(!sdat::StreamAudible(archive, 7));
+}
+
 // A step down from -32,000 at index 88 clamps: the DS's step to -0x7FFF, IMA's step, as the SDK's stream player decodes
 // in software, to -0x8000. The next step keeps the difference of 1.
 void TestAdpcmSteps()
@@ -603,6 +653,7 @@ int main()
     TestWaves();
     TestWaveWords();
     TestStream();
+    TestStreamAudible();
     TestAdpcmSteps();
     TestArchive();
     TestWaveArchiveSlots();

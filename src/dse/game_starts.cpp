@@ -113,10 +113,44 @@ struct Row
 // The music's level is 0xFF at the game's start (0x0209455C). That gives a volume of 100. The game's option for the
 // music's level (0x020952D4) selects 0, 0x87 or 0xFF. The row's level of 202 stands for that volume: 202 × 127 >> 8 is
 // 100.
+//
+// Nine Hours, Nine Persons, Nine Doors (North America, BSKE). The scripts (scr/*.fsb) start music with PlayBGM (name,
+// volume, fade). Its handler (0x02028D4C) calls the sound object's load (0x0201A4B0), then its play (0x0201A6F0). The
+// load returns at once for the name of the song that it holds, and the play for the song that plays. The play calls the
+// sound manager's start (0x02002B98). That start gives DSE the volume × the manager's BGM level / 128, rounded toward
+// zero. The start-up reads the level from etc/game_val.ini (0x0200FC30, then CData's read at 0x0204DDA0): BGMVolume 115
+// × MasterVolume 120 / 128 gives 107 (the manager's setter at 0x0200392C stores it at +0x4B0). A start at volume r thus
+// gives DSE r × 107 / 128, and each row gives the level whose start has that volume: 70 gives 58 (level 117), 65 gives
+// 54 (109), 75 gives 62 (125), 80 gives 66 (134), 85 gives 71 (144), 90 gives 75 (152) and 55 gives 45 (91). Every
+// start's fade is 0. SetVolumeBGM changes the level later in a scene: the scene's action. A scene is a script file. The
+// developers' scripts (test*.fsb, debug.fsb) don't count. The story's order comes from the boot and the scripts' jumps
+// to each other (a name after a tilde, such as ~M10a): the boot loads scr/a01b.fsb, the prologue, and a01b jumps to
+// a01e, then a01e to m10a. m10a jumps to a11b or b11b, the two doors of the first choice. A tie goes to the level that
+// the story starts first. Where the tied scripts follow the two doors of one choice, the scripts give neither a place
+// before the other, and the tie goes to the level of the first script by name.
+//
+// - M01_BGM_D_01: 85 in its four scripts. M03_BGM_D_03: 70 in both. M21_BGM_D_07: 70 in all six. M24_BGM_D_09: 65.
+// - M02_BGM_D_02: 70 in a21, a21d and c21, and 65 in c21 and c21d. 65 is 1.2 dB below 70 (DSE's 54 against 58).
+// - M04_BGM_D_04: 80 in five scripts (a42d, bbad, bed2, bed4, c21b), 85 in a01, aed2 and b11b, 90 in a01d, a01e and
+//   a11b, and 100 in a01b alone. 85 and 90 are 1.3 dB and 2.2 dB above 80.
+// - M06_BGM_E_02: 70 in seven scripts, and 65 in a42d, bed4, c21e and m30a.
+// - M07_BGM_E_03_OLD: 75 in bbad, a bad ending that bed2 reaches (~Bbad).
+// - M12_BGM_D_05: 70 in a12 and a12d, and 65 in b12 and b12d. a11b jumps to a12b and on to a12, and b11b to b12b and
+//   on to b12: the two doors of the first choice. The tie goes to a12, the first by name.
+// - M16_BGM_E_10: 70 in seven scripts (a12d, a21d, a42d, aed1, aed2, b31d, m10a), and 65 in seven (a31d, a32d, b32d,
+//   bed3, bed4, c32d, m30a). Every route passes m10a before the other scripts that start it, and m10a starts it at 70.
+//   The tie goes to 70.
+// - M10_BGM_E_06: 55 in four of its six scripts (a21d, aed2, b21d, c21b), 70 in a11d and 50 in a41d. 70 and 50 are
+//   the levels of one scene each, and neither gets a state. M14_BGM_E_08: 80 in bbad and ced1, and 65 and 100 in one
+//   each.
+// - M05_BGM_E_01, M08_BGM_E_04, M13_BGM_E_07, M18_BGM_E_12 and M20_BGM_D_06: 70 in most scripts. M05's 60 (3 of 13
+//   scripts), M08's 80 and 75 (3 of 16 each), M13's 80 (2 of 12) and M18's 65 (2 of 10) are under a quarter.
+// - M17_BGM_E_11.bgm has no row: no script starts it. The scripts play M17_BGM_E_11 as a stream (PlayStream).
 constexpr std::string_view kSky = "C2SE";
 constexpr std::string_view kTime = "YFTE YFYE";
 constexpr std::string_view kShirenDs2 = "YWFJ";
 constexpr std::string_view kLuminousArc = "ANIE";
+constexpr std::string_view kNineHours = "BSKE";
 const Row kRows[] = {
     {kSky, "SOUND/BGM/bgm0086.smd", {{"", 180}, {"_LEVEL256", kFullLevel}}},
     {kSky, "SOUND/BGM/bgm0087.smd", {{"", 200}}},
@@ -148,6 +182,24 @@ const Row kRows[] = {
     {kShirenDs2, "mid/SND_BGM_M_OPENING_CASTLE.SMD", {{"", 240}}},
 
     {kLuminousArc, "data/Snd.iear/", {{"", 202}}},
+
+    {kNineHours, "sound/m01_bgm_d_01.bgm/M01_BGM_D_01.smd", {{"", 144}}},
+    {kNineHours, "sound/m02_bgm_d_02.bgm/M02_BGM_D_02.smd", {{"", 117}, {"_LEVEL109", 109}}},
+    {kNineHours, "sound/m03_bgm_d_03.bgm/M03_BGM_D_03.smd", {{"", 117}}},
+    {kNineHours, "sound/m04_bgm_d_04.bgm/M04_BGM_D_04.smd", {{"", 134}, {"_LEVEL144", 144}, {"_LEVEL152", 152}}},
+    {kNineHours, "sound/m05_bgm_e_01.bgm/M05_BGM_E_01.smd", {{"", 117}}},
+    {kNineHours, "sound/m06_bgm_e_02.bgm/M06_BGM_E_02.smd", {{"", 117}, {"_LEVEL109", 109}}},
+    {kNineHours, "sound/m07_bgm_e_03_old.bgm/M07_BGM_E_03_OL.smd", {{"", 125}}},
+    {kNineHours, "sound/m08_bgm_e_04.bgm/M08_BGM_E_04.smd", {{"", 117}}},
+    {kNineHours, "sound/m10_bgm_e_06.bgm/M10_BGM_E_06.smd", {{"", 91}}},
+    {kNineHours, "sound/m12_bgm_d_05.bgm/M12_BGM_D_05.smd", {{"", 117}, {"_LEVEL109", 109}}},
+    {kNineHours, "sound/m13_bgm_e_07.bgm/M13_BGM_E_07.smd", {{"", 117}}},
+    {kNineHours, "sound/m14_bgm_e_08.bgm/M14_BGM_E_08.smd", {{"", 134}}},
+    {kNineHours, "sound/m16_bgm_e_10.bgm/M16_BGM_E_10.smd", {{"", 117}, {"_LEVEL109", 109}}},
+    {kNineHours, "sound/m18_bgm_e_12.bgm/M18_BGM_E_12.smd", {{"", 117}}},
+    {kNineHours, "sound/m20_bgm_d_06.bgm/M20_BGM_D_06.smd", {{"", 117}}},
+    {kNineHours, "sound/m21_bgm_d_07.bgm/M21_BGM_D_07.smd", {{"", 117}}},
+    {kNineHours, "sound/m24_bgm_d_09.bgm/M24_BGM_D_09.smd", {{"", 109}}},
 };
 
 // The length of a game's code, the DSE volume of a start at full level, and the shift of the level's scale.

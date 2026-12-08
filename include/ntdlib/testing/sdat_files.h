@@ -359,6 +359,16 @@ inline Item FileItem(uint32_t file_id, std::string name)
     return item;
 }
 
+// A stream's record, named "STRM_<file>": its file, its volume, its priority, its player and its flags.
+inline Item StreamItem(uint32_t file_id)
+{
+    Item item{{}, "STRM_" + std::to_string(file_id)};
+    Append32(item.record, file_id);
+    item.record.insert(item.record.end(), {127, 127, 0, 0, 0, 0, 0, 0});
+
+    return item;
+}
+
 inline Item PlayerItem(uint8_t max_sequences, uint16_t channels, uint32_t heap_size, std::string name)
 {
     Item item{{}, std::move(name)};

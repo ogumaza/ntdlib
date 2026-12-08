@@ -89,7 +89,10 @@ struct SoundRoutines
     // OS_WaitIrq, called with 1 and 1: a routine that compares its first argument with 0, then loads the word at
     // DTCM + 0x3FF8 (the interrupt check word, at an address that ends in 0x3FF8 after a multiple of 0x4000) and
     // stores it back, the bits of its second argument cleared, then loads it again and calls a routine (the sleep of
-    // OS_SleepThread). Mario Kart DS (USA) calls OS_WaitIrq(1, 1) itself and links no OS_WaitVBlankIntr.
+    // OS_SleepThread). Mario Kart DS (USA) calls OS_WaitIrq(1, 1) itself and links no OS_WaitVBlankIntr. The SDK's
+    // SVC_WaitVBlankIntr (Thumb `movs r2, #0; svc #5; bx lr`) is no candidate. Every image contains it, whether the
+    // game calls it or not, so its shape doesn't mark a game's wait. A game that waits through it, such as Osu!
+    // Tatakae! Ouendan, gives the wait in its row (inis::Game::frame_wait).
     std::vector<SoundWait> waits;
 
     // The routine that queues one command of the driver, (id, argument 0 to 3), with the fourth argument on the stack:

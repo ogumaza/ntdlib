@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include <span>
 #include <vector>
 
 #include "xsflib/known_bugs.h"
@@ -29,24 +28,20 @@ inline constexpr xsflib::KnownBug kKeyGroupOverflow{
     .driver = "DSE",
     .description =
         "A note whose key group is full of notes of the same tick takes the last voice of the group's "
-        "range, and cuts the note there whatever its priority. The fix plays it on a free voice, or on one "
+        "range from the note there, whatever its priority, and the fix plays it on a free voice or on one "
         "that ranks below it.",
 };
 
-// A change of a game's code that plays the fix of `bug`: each word of `original` becomes the word of `fixed` at the
-// same index, at the same address.
-struct CodeFix
-{
-    const xsflib::KnownBug* bug = nullptr;
-    std::span<const ntr::GameWord> original;
-    std::span<const ntr::GameWord> fixed;
-};
+// A change of a game's code that plays the fix of a known bug (ntr::CodeFix). The name stays for code written against
+// 10.0.
+using CodeFix = ntr::CodeFix;
 
 // The fixes of the known bugs that `arm9`, a game's ARM9 binary decompressed (ntr::Arm9Code), takes: each fix whose
 // original words `arm9` contains (ntr::MissingWord), in the order of the bugs. The fix of kKeyGroupOverflow covers the
-// North American releases of Pokémon Mystery Dungeon: Explorers of Sky, of Time and of Darkness. Five words start the
-// group's candidate at none, and send it to the general pick where it stays none, or to the general pick's free and
-// return of a voice where the group's loop found one (0x02074688 and 0x020746F0 to 0x020746FC in Explorers of Sky).
+// North American releases of Pokémon Mystery Dungeon: Explorers of Sky, of Time and of Darkness, and the North American
+// release of Nine Hours, Nine Persons, Nine Doors. Five words start the group's candidate at none, and send it to the
+// general pick where it stays none, or to the general pick's free and return of a voice where the group's loop found
+// one (0x02074688 and 0x020746F0 to 0x020746FC in Explorers of Sky).
 std::vector<CodeFix> CodeFixesOf(const ntr::LoadedCode& arm9);
 
 } // namespace ntdlib::dse

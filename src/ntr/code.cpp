@@ -3,13 +3,16 @@
 #include "ntdlib/ntr/code.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -163,11 +166,70 @@ std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const Game
     const auto missing = [&](const GameWord& word)
     {
         const bool same_binary = word.overlay < 0 ? !code.overlay : code.overlay == static_cast<uint32_t>(word.overlay);
-        return !same_binary || WordAt(code, word.address) != word.value;
+        const std::optional<uint32_t> found = WordAt(code, word.address);
+        return !same_binary || !found || (*found & word.mask) != (word.value & word.mask);
     };
     const auto found = std::ranges::find_if(words, missing);
 
     return found == words.end() ? std::nullopt : std::optional<GameWord>(*found);
+}
+
+std::vector<CodeFix> CodeFixesIn(const LoadedCode& code, std::span<const CodeFix> fixes)
+{
+    std::vector<CodeFix> found;
+    for (const CodeFix& fix : fixes)
+    {
+        if (!MissingWord(code, fix.original))
+        {
+            found.push_back(fix);
+        }
+    }
+
+    return found;
+}
+
+std::vector<GameWord> TextWords(uint32_t address, std::string_view text)
+{
+    std::vector<GameWord> words;
+    const auto end = static_cast<uint32_t>(address + text.size() + 1);
+    for (uint32_t at = address & ~3u; at < end; at += 4)
+    {
+        GameWord& word = words.emplace_back(GameWord{.address = at, .mask = 0});
+        for (uint32_t byte = 0; byte < 4; byte++)
+        {
+            const uint32_t place = at + byte;
+            if (place < address || place >= end)
+            {
+                continue;
+            }
+
+            const uint32_t index = place - address;
+            const uint32_t value = index < text.size() ? static_cast<uint8_t>(text[index]) : 0;
+            word.value |= value << (8 * byte);
+            word.mask |= 0xFFu << (8 * byte);
+        }
+    }
+
+    return words;
+}
+
+std::array<GameWord, 2> WordsOf(const GameRoutine& routine)
+{
+    const uint32_t start = routine.address & ~3u;
+
+    return {GameWord{.address = start, .value = routine.words[0]},
+            GameWord{.address = start + 4, .value = routine.words[1]}};
+}
+
+std::vector<GameWord> RowWords(std::vector<GameWord> literals, std::initializer_list<const GameRoutine*> routines)
+{
+    for (const GameRoutine* routine : routines)
+    {
+        const std::array<GameWord, 2> pair = WordsOf(*routine);
+        literals.insert(literals.end(), pair.begin(), pair.end());
+    }
+
+    return literals;
 }
 
 LoadedCode Arm9Code(const Rom& rom)

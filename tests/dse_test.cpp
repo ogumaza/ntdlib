@@ -489,13 +489,23 @@ void TestHeldVoicesOf()
     XSFLIB_CHECK(dse::HeldVoicesOf("C2SE") == 0);
 }
 
+// Nine Hours, Nine Persons, Nine Doors gives its driver voices 0 to 13. Other games give it all 16.
+void TestVoiceCountOf()
+{
+    XSFLIB_CHECK(dse::VoiceCountOf("BSKE") == 14);
+    XSFLIB_CHECK(dse::VoiceCountOf("C2SE") == dse::Driver::kVoices);
+    XSFLIB_CHECK(dse::VoiceCountOf("B2KJ") == dse::Driver::kVoices);
+}
+
 // The levels at which the games start their songs. In Explorers of Sky (North America), bgm0086 starts at 180 first,
 // with a state at full level, bgm0089 starts at 200 alone, and bgm0084 has no row: its levels below full are of one
 // scene each. A song without a row, another region and a sound effect's bank start at full level. Explorers of Time and
 // of Darkness share their rows, without Sky's second state of bgm0086. Fuurai no Shiren DS 2 starts LOW_TONE at 220
 // first and BOOM2 at full level first. Professor Layton and the Diabolical Box starts every song at full level. DSE's
 // start takes the volume level × 127 >> 8: 200 gives 99, 180 gives 89, 240 gives 119, 235 gives 116, 220 gives 109 and
-// 256 gives the default 127.
+// 256 gives the default 127. Nine Hours, Nine Persons, Nine Doors starts M04_BGM_D_04 at 134 first (the script's 80 ×
+// the BGM level 107 / 128 gives 66), with states at 144 and 152, M24_BGM_D_09 at 109 (54) alone, and the sequence of
+// M17_BGM_E_11, which no script starts, at full level.
 void TestSongStates()
 {
     const std::vector<dse::SongState> one = {dse::SongState{}};
@@ -523,6 +533,9 @@ void TestSongStates()
     const std::vector<dse::SongState> arc_other_game = dse::SongStatesOf("YL2E", "data/Snd.iear/04TITLE.SMD");
     const std::vector<dse::SongState> arc_below = dse::SongStatesOf("ANIE", "data/Snd.iear/sub/04TITLE.SMD");
     const std::vector<dse::SongState> arc_beside = dse::SongStatesOf("ANIE", "data/Snd.iear2/04TITLE.SMD");
+    const std::vector<dse::SongState> doors = dse::SongStatesOf("BSKE", "sound/m04_bgm_d_04.bgm/M04_BGM_D_04.smd");
+    const std::vector<dse::SongState> ship = dse::SongStatesOf("BSKE", "sound/m24_bgm_d_09.bgm/M24_BGM_D_09.smd");
+    const std::vector<dse::SongState> unused = dse::SongStatesOf("BSKE", "sound/m17_bgm_e_11.bgm/M17_BGM_E_11.smd");
 
     const dse::StartParameters full = dse::StartOf(dse::SongState{});
     const dse::StartParameters lower = dse::StartOf(intro.front());
@@ -549,6 +562,10 @@ void TestSongStates()
     // A folder's row: every song directly in data/Snd.iear, in Luminous Arc alone, at the game's volume of 100.
     XSFLIB_CHECK((arc == std::vector<dse::SongState>{{"", 202}}) && arc_start.volume == 100);
     XSFLIB_CHECK(arc_other_game == one && arc_below == one && arc_beside == one);
+    XSFLIB_CHECK((doors == std::vector<dse::SongState>{{"", 134}, {"_LEVEL144", 144}, {"_LEVEL152", 152}}));
+    XSFLIB_CHECK(dse::StartOf(doors.front()).volume == 66 && dse::StartOf(doors.back()).volume == 75);
+    XSFLIB_CHECK((ship == std::vector<dse::SongState>{{"", 109}}) && dse::StartOf(ship.front()).volume == 54);
+    XSFLIB_CHECK(unused == one);
 }
 
 // Every song that the games start below full level or in several states, with its states. The levels are the starts in
@@ -744,6 +761,7 @@ int main()
     TestLittleEndianSharedField();
     TestTicks();
     TestHeldVoicesOf();
+    TestVoiceCountOf();
     TestSongStates();
     TestEveryRow();
     TestSequenceInfoSetters();

@@ -133,16 +133,21 @@ uint16_t DecayRate(int value)
     return static_cast<uint16_t>(0x1E00 / (126 - value));
 }
 
-// SOUNDxCNT's volume and divider for a level in 0.1 dB.
+} // namespace
+
 uint16_t ChannelVolume(int level)
 {
     level = std::clamp(level, kSilent, 0);
     const int volume = tables::kVolume[level - kSilent];
     const int divider = level < -240 ? 3 : level < -120 ? 2 : level < -60 ? 1 : 0;
+
     return static_cast<uint16_t>(volume | divider << 8);
 }
 
-} // namespace
+uint16_t StreamChannelVolume(uint8_t volume)
+{
+    return ChannelVolume(tables::kDecibel[std::min<uint8_t>(volume, 127)]);
+}
 
 uint16_t Timer(int timer, int pitch)
 {

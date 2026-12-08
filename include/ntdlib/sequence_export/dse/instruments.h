@@ -58,7 +58,8 @@ struct PresetZone
 
     // The split's key group where the group allows a channel one voice, or 0. A note of such a group takes the voice
     // of the group's last note on the channel. A SoundFont note of the exclusive class cuts the other notes of the
-    // class on its MIDI channel, and so does an SFZ note of the group (group and off_by).
+    // class on its MIDI channel, and so does an SFZ note of the group (group and off_by). The performer therefore puts
+    // a note on a part with the notes of its class that it cuts, and on another part where the driver keeps one.
     uint8_t exclusive_class = 0;
 
     // The build of the driver (PresetKey::build). The revolution build plays the zone's pitch and pan on AX: SSD's

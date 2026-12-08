@@ -600,7 +600,17 @@ void Driver::SetBusLevel(int bus, uint8_t level)
 
 void Driver::SetVoiceCount(int count)
 {
-    if (!state_->revolution || count < 1 || count > kRevolutionVoices)
+    if (!state_->revolution)
+    {
+        if (count < 1 || count > kVoices)
+        {
+            throw std::invalid_argument("DSE's voices must be from 1 to 16");
+        }
+        // The records of all 16 voices stay (0x020743DC keeps 16 at +0x2C). The driver's loops take `count` (+0x2E).
+        state_->voice_count = count;
+        return;
+    }
+    if (count < 1 || count > kRevolutionVoices)
     {
         throw std::invalid_argument("SSD's voices must be from 1 to 64, in the revolution build");
     }
@@ -612,6 +622,11 @@ void Driver::SetVoiceCount(int count)
 int Driver::VoiceCount() const
 {
     return state_->voice_count;
+}
+
+bool Driver::FixedKeyGroupOverflow() const
+{
+    return state_->fixed_key_group_overflow;
 }
 
 std::optional<uint16_t> Driver::AddBank(const WaveBank& bank, uint32_t samples)

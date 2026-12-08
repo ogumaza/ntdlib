@@ -12,7 +12,7 @@
 // where each game sets it.
 //
 // A game's start-up may also take voices of the driver for other work, such as a player of streams. HeldVoicesOf gives
-// them.
+// them. Its settings may give the driver fewer voices than Driver::kVoices. VoiceCountOf gives their count.
 
 #pragma once
 
@@ -41,5 +41,10 @@ GameTick TickOf(std::string_view game_code, std::string_view path);
 // The voices that the game whose header gives `game_code` holds from its start-up on, a bit for each, for
 // Driver::HoldVoices. 0 for a game that holds none. A game matches by the code's first three letters.
 uint16_t HeldVoicesOf(std::string_view game_code);
+
+// The count of the voices that the settings of the game whose header gives `game_code` give its DS driver, for
+// Driver::SetVoiceCount: the last voice (byte 0x16 of the later build's settings) + 1. Driver::kVoices for most games.
+// A game matches by the code's first three letters.
+int VoiceCountOf(std::string_view game_code);
 
 } // namespace ntdlib::dse

@@ -153,16 +153,17 @@ private:
 // start's exceptions pass through: xsflib::rip::TryMeasure turns them into nothing. So does a Hang when a track hangs
 // the driver. The player's driver runs a tick of `tick_microseconds`, the tick that the game's settings give (ticks.h):
 // Driver::kTickMicroseconds or Driver::kSlowTickMicroseconds. Any other tick throws std::invalid_argument. The driver
-// holds the voices of `held_voices` (HeldVoicesOf). The revolution build runs on its driver alone (LengthModel), with
-// every bank of `files`, and only on the tick of Driver::kRevolutionTickMicroseconds, which every known title takes
-// (ticks.h). Any other tick throws std::invalid_argument. Its driver takes `revolution_voices` voices
-// (Driver::SetVoiceCount), the count that the title gives SSD (rvl::snd::SsdVoiceCount).
+// holds the voices of `held_voices` (HeldVoicesOf), and takes `voices` voices (Driver::SetVoiceCount): the count that
+// the game's settings give it (VoiceCountOf), or Driver::kVoices where `voices` is more. The revolution build runs on
+// its driver alone (LengthModel), with every bank of `files`, and only on the tick of
+// Driver::kRevolutionTickMicroseconds, which every known title takes (ticks.h). Any other tick throws
+// std::invalid_argument. Its driver takes `voices` voices, the count that the title gives SSD
+// (rvl::snd::SsdVoiceCount).
 std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, Build build = Build::kLater,
                                                    xsflib::rip::Limit limit = xsflib::rip::Limit::kDefault,
                                                    const StartParameters& song_start = {},
                                                    int tick_microseconds = Driver::kTickMicroseconds,
-                                                   uint16_t held_voices = 0,
-                                                   int revolution_voices = Driver::kRevolutionVoices);
+                                                   uint16_t held_voices = 0, int voices = Driver::kRevolutionVoices);
 
 // Measures the song of `set` among `files` with the set's wave banks and main bank (LoadSet). The measure is
 // MeasureSequence on the revolution build, the build of SSD on the Wii, with a tick of

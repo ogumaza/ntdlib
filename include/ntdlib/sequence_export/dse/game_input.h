@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "xsflib/known_bugs.h"
+
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/game_starts.h"
 #include "ntdlib/dse/sets.h"
@@ -45,6 +47,10 @@ struct GameValues
 
     // The voices that the game holds from its start-up on (ntdlib::dse::HeldVoicesOf).
     uint16_t held_voices = 0;
+
+    // The count of the voices that the game's settings give its DS driver (ntdlib::dse::VoiceCountOf). A title on the
+    // revolution build takes the count of its setup.
+    int voices = ntdlib::dse::Driver::kVoices;
 
     // For a title on the revolution build: the SHA-1 of its main program in lowercase hex. The SHA-1 finds the setup
     // that gives SSD the levels of its buses, its voices and the start of a song (rvl::snd::SsdSetupOf,
@@ -84,10 +90,12 @@ public:
     void List(bool several) const;
 
     // Converts the selected files as `program`, with `loops` passes of each loop, each folder into its output folder in
-    // `out_dir`. The folders' SFZ files share the samples folder `samples_folder` (ConvertAll). Returns the number of
-    // files that failed.
+    // `out_dir`. The folders' SFZ files share the samples folder `samples_folder` (ConvertAll). `known_bugs` says how
+    // the driver plays its known bugs (PerformOptions::known_bugs). A program with --fix-driver-bugs passes its
+    // setting: the default keeps the call of 10.0 valid. Returns the number of files that failed.
     int Convert(const std::filesystem::path& out_dir, int loops, const std::string& program,
-                const std::string& samples_folder) const;
+                const std::string& samples_folder,
+                xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode) const;
 
 private:
     // A file of a folder's conversion: a song or a sound effect in one of its states.

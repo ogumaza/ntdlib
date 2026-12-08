@@ -78,6 +78,10 @@ struct PlayerOptions
     // The voices that the game holds from its start-up on (HeldVoicesOf, Driver::HoldVoices).
     uint16_t held_voices = 0;
 
+    // The count of the voices that the game's settings give the driver, from 1 to Driver::kVoices (VoiceCountOf,
+    // Driver::SetVoiceCount). The player throws std::invalid_argument for any other.
+    int voices = Driver::kVoices;
+
     // How the driver plays its known bugs (dse/known_bugs.h): KnownBugs(known_bugs, enhanced). By default, the
     // console's mode plays them and the enhanced mode fixes them.
     xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;

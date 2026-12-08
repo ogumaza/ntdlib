@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
+#include "xsflib/rip/length.h"
 
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/sdat/formats.h"
@@ -114,6 +116,32 @@ std::vector<int16_t> DecodeStream(const Stream& stream, uint32_t channel, wave::
     }
 
     return out;
+}
+
+bool StreamAudible(const Archive& archive, uint32_t index)
+{
+    if (index >= archive.streams.size() || !archive.streams[index] || archive.streams[index]->volume == 0)
+    {
+        return false;
+    }
+
+    try
+    {
+        const Stream stream = StreamOf(archive, index);
+        for (uint32_t channel = 0; channel < stream.channels; channel++)
+        {
+            if (xsflib::rip::Audible(DecodeStream(stream, channel)))
+            {
+                return true;
+            }
+        }
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+
+    return false;
 }
 
 } // namespace ntdlib::sdat

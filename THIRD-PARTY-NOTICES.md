@@ -55,6 +55,11 @@ them. The notice is at the end of this file. `src/disc/cp932.h` has the SPDX ide
   disassembly. Azahar's model of the firmware wasn't read.
 - [3dbrew](https://www.3dbrew.org) documents the 3DS's DSP firmware format and its DSP interface.
 - [Wiimm's ISO Tools](https://wit.wiimm.de) document the WDF and CISO formats.
+- "LZO stream format as understood by Linux's LZO decompressor" (`Documentation/staging/lzo.rst` in the Linux kernel's
+  source, GPL-2.0) describes the LZO1X stream. It was read for the stream format of the decoder (`ntdlib/lzo1x.h`) and
+  of the tests' writer of LZO1X streams (`ntdlib/testing/lzo1x_literals.h`). [lzop](https://www.lzop.org/) 1.04
+  (GPL-2.0-or-later) ran as a black box and made the decoder's test vectors. No code is taken from either. The writer
+  of the decoder and of the test writer read no implementation of LZO.
 - YAGCD (Yet Another GameCube Documentation) documents the GameCube's hardware and disc format. WiiBrew documents the
   Wii disc's layout, and the TMD, U8 archives, banner and NAND Boot Program of the Wii's titles. GBATEK documents the CX
   library's LZ77 and Huffman formats.

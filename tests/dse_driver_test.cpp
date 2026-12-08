@@ -636,13 +636,16 @@ struct Played
 // SSD takes voices only below the count that a title's settings give it (Driver::SetVoiceCount). Notes start at once on
 // one track. Program 0's key group takes any voice: with SSD's default of 64 voices three notes take three voices, and
 // with a count of 2 the third finds every voice taken (NoteEvent::refused_by_all). Program 2's key group takes voices
-// 8 to 13: the seventh of seven notes finds every voice of the range taken (NoteEvent::refused_in_group). The later
-// build has no such count.
+// 8 to 13: the seventh of seven notes finds every voice of the range taken (NoteEvent::refused_in_group). A game may
+// give the later build fewer than its 16 voices, as Nine Hours, Nine Persons, Nine Doors gives it 14
+// (dse::VoiceCountOf): with a count of 2 the third note finds every voice taken, and voices 2 to 15 stay free. Program
+// 2's range then ends at voice 9 with a count of 10: two of seven notes find a voice.
 void TestVoiceCount()
 {
     const dse::WaveBank bank = dse::WaveBank::Parse(BankFile());
     const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
-    const auto play = [&](uint8_t program, int notes, std::optional<int> count)
+    const auto play =
+        [&](uint8_t program, int notes, std::optional<int> count, dse::Build build = dse::Build::kRevolution)
     {
         const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
         Bytes track = {1, 1, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F};
@@ -652,7 +655,8 @@ void TestVoiceCount()
         }
         track = Join({track, {0x92, 0x30, 0x98}});
         const dse::Song song = dse::Song::Parse(SongFile({conductor, track}));
-        dse::Driver driver(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
+        dse::Driver driver(build, build == dse::Build::kRevolution ? dse::Driver::kRevolutionTickMicroseconds
+                                                                   : dse::Driver::kTickMicroseconds);
         if (count)
         {
             driver.SetVoiceCount(*count);
@@ -674,7 +678,8 @@ void TestVoiceCount()
             driver.Tick(0);
         }
         played.voices = driver.VoiceCount();
-        for (int v = 0; v < driver.VoiceCount(); v++)
+        const int records = build == dse::Build::kRevolution ? driver.VoiceCount() : dse::Driver::kVoices;
+        for (int v = 0; v < records; v++)
         {
             played.taken += driver.GetVoice(v).allocated ? 1 : 0;
         }
@@ -689,53 +694,48 @@ void TestVoiceCount()
     XSFLIB_CHECK(all == (Played{.voices = dse::Driver::kRevolutionVoices, .taken = 3}));
     XSFLIB_CHECK(two == (Played{.voices = 2, .taken = 2, .refused_by_all = 1}));
     XSFLIB_CHECK(group == (Played{.voices = dse::Driver::kRevolutionVoices, .taken = 6, .refused_in_group = 1}));
+    const Played later_all = play(0, 3, std::nullopt, dse::Build::kLater);
+    const Played later_two = play(0, 3, 2, dse::Build::kLater);
+    const Played later_group = play(2, 7, 10, dse::Build::kLater);
+    XSFLIB_CHECK(later_all == (Played{.voices = dse::Driver::kVoices, .taken = 3}));
+    XSFLIB_CHECK(later_two == (Played{.voices = 2, .taken = 2, .refused_by_all = 1}));
+    XSFLIB_CHECK(later_group == (Played{.voices = 10, .taken = 2, .refused_in_group = 5}));
     dse::Driver revolution(dse::Build::kRevolution, dse::Driver::kRevolutionTickMicroseconds);
     dse::Driver later;
     XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { revolution.SetVoiceCount(0); }));
     XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { revolution.SetVoiceCount(65); }));
-    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { later.SetVoiceCount(16); }));
+    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { later.SetVoiceCount(0); }));
+    XSFLIB_CHECK(xsflib::testing::Throws<std::invalid_argument>([&] { later.SetVoiceCount(17); }));
 }
 
 // A key group at its limit whose voices all started in the same tick (dse::kKeyGroupOverflow), as in Pokémon Mystery
-// Dungeon: Explorers of Sky's song 156. Key group 1 holds one voice and takes voices 0 to 15. Program 1 has two splits
-// on every key in key group 1. Key group 2 takes voice 15 alone, at a higher priority. In the second tick, track 1
-// plays a note of program 2 on voice 15, then track 2 a note of program 1. Its first split takes voice 0, and its
-// second split finds the group full. The game's code frees voice 15 for it: track 1's note goes. The fix plays the
-// second split on voice 1, and track 1's note plays on. KnownBugs decides: the console's mode and kPlay play the bug,
-// and the enhanced mode and kFix play the fix, in each build of the DS.
+// Dungeon: Explorers of Sky's song 156, on the files of dse_song_files::KeyGroupOverflowSong. Key group 2 takes the
+// driver's last voice. The game's code frees the last voice for track 2's second split: track 1's note goes. The fix
+// plays the second split on voice 1, and track 1's note plays on. KnownBugs decides: the console's mode and kPlay play
+// the bug, and the enhanced mode and kFix play the fix, in each build of the DS. With 16 voices the last voice is 15.
+// Nine Hours, Nine Persons, Nine Doors gives the later build 14 voices (dse::VoiceCountOf). Key group 1's range then
+// ends at voice 13, and the game's code frees voice 13. The game's song M12_BGM_D_05 reaches this case.
 void TestKeyGroupOverflow()
 {
-    namespace files = dse_song_files;
-    const Bytes prgi =
-        files::Table(128,
-                     {{1, files::Program(1, 0x7F, {}, {{.wave = 0, .key_group = 1}, {.wave = 2, .key_group = 1}})},
-                      {2, files::Program(2, 0x7F, {}, {{.wave = 0, .key_group = 2}})}},
-                     0);
-    const Bytes kgrp = Join({{0, 0, 0xFF, 8, 0, 0xFF, 0, 0}, {1, 0, 1, 1, 0, 15, 0, 0}, {2, 0, 0xFF, 8, 15, 15, 0, 0}});
-    const dse::WaveBank bank = dse::WaveBank::Parse(
-        files::BankWithoutSamples(kBankId, 3, 3, files::Table(3, files::MainWaves(), 0xAA), prgi, kgrp));
     const dse::WaveBank main_bank = dse::WaveBank::Parse(MainBankFile());
-    const Bytes conductor = {0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98};
-    const auto track = [](uint8_t number, uint8_t program)
+    const auto tracks_of_voices = [&](dse::Build build, xsflib::KnownBugs bugs, int voices)
     {
-        return Join({{number, number, 0, 0, 0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F},
-                     Note(0x60, 0, 0, 0x60, 1),
-                     {0x92, 0x60, 0x98}});
-    };
-    const dse::Song song = dse::Song::Parse(SongFile({conductor, track(1, 2), track(2, 1)}));
-    const auto tracks_of_voices = [&](dse::Build build, xsflib::KnownBugs bugs)
-    {
+        const auto last = static_cast<uint8_t>(voices - 1);
+        const dse_song_files::KeyGroupOverflowFiles files = dse_song_files::KeyGroupOverflowSong(last);
+        const dse::Song song = dse::Song::Parse(files.song);
+        const dse::WaveBank bank = dse::WaveBank::Parse(files.bank);
         dse::Driver driver(build, dse::Driver::kTickMicroseconds, bugs);
+        driver.SetVoiceCount(voices);
         driver.AddBank(bank, 0);
         driver.PlaceWaves(kBankId, main_bank, kSamples);
         driver.PlaySong(song);
         driver.Tick(0);
         driver.Tick(0);
         std::array<int, 3> tracks = {};
-        for (const int v : {0, 1, 15})
+        for (std::size_t i = 0; const int v : {0, 1, int{last}})
         {
             const dse::VoiceView voice = driver.GetVoice(v);
-            tracks[v == 15 ? 2 : static_cast<std::size_t>(v)] = voice.allocated ? voice.track : -1;
+            tracks[i++] = voice.allocated ? voice.track : -1;
         }
 
         return tracks;
@@ -743,21 +743,30 @@ void TestKeyGroupOverflow()
 
     constexpr std::array<int, 3> kPlayed = {2, -1, 2};
     constexpr std::array<int, 3> kFixed = {2, 2, 1};
+    constexpr int kNineHoursVoices = 14;
     using xsflib::KnownBugSetting;
-    for (const dse::Build build :
-         {dse::Build::kLater, dse::Build::kEarlier, dse::Build::kMiddle, dse::Build::kLateMiddle, dse::Build::kOldest})
+    for (const auto& [build, voices] : std::initializer_list<std::pair<dse::Build, int>>{
+             {dse::Build::kLater, dse::Driver::kVoices},
+             {dse::Build::kEarlier, dse::Driver::kVoices},
+             {dse::Build::kMiddle, dse::Driver::kVoices},
+             {dse::Build::kLateMiddle, dse::Driver::kVoices},
+             {dse::Build::kOldest, dse::Driver::kVoices},
+             {dse::Build::kLater, kNineHoursVoices},
+         })
     {
-        XSFLIB_CHECK(tracks_of_voices(build, {}) == kPlayed);
-        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, false)) == kPlayed);
-        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kPlay, true)) == kPlayed);
-        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, true)) == kFixed);
-        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFix, false)) == kFixed);
+        XSFLIB_CHECK(tracks_of_voices(build, {}, voices) == kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, false), voices) ==
+                     kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kPlay, true), voices) == kPlayed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFollowMode, true), voices) == kFixed);
+        XSFLIB_CHECK(tracks_of_voices(build, xsflib::KnownBugs(KnownBugSetting::kFix, false), voices) == kFixed);
     }
 }
 
 // The change of code that plays the fix of dse::kKeyGroupOverflow applies to the code of Explorers of Sky and of Time
-// (and Darkness, whose routine is Time's), by their original words, and to no other code. The fixed words differ from
-// the original words at the same addresses.
+// (and Darkness, whose routine is Time's), and of Nine Hours, Nine Persons, Nine Doors, by their original words, and to
+// no other code. The fixed words differ from the original words at the same addresses. Nine Hours takes Sky's words
+// 0x2844 bytes higher, and Time's words at Nine Hours' addresses take no fix.
 void TestKeyGroupOverflowCode()
 {
     const auto code_with = [](uint32_t first, uint32_t last, const std::vector<std::pair<uint32_t, uint32_t>>& words)
@@ -782,14 +791,28 @@ void TestKeyGroupOverflowCode()
                                                     {0x02065228, 0xE3A00F57},
                                                     {0x0206522C, 0xE025109E},
                                                     {0x02065230, 0xE1A00005}});
+    const ntdlib::ntr::LoadedCode nine_hours = code_with(0x02076000, 0x02077000,
+                                                         {{0x02076ECC, 0xE1A0E004},
+                                                          {0x02076F34, 0xE59F1080},
+                                                          {0x02076F38, 0xE3A00F57},
+                                                          {0x02076F3C, 0xE026109E},
+                                                          {0x02076F40, 0xE1A00006}});
     const ntdlib::ntr::LoadedCode other = code_with(0x02065000, 0x02066000, {{0x020651BC, 0xE1A0E004}});
+    const ntdlib::ntr::LoadedCode time_at_nine_hours = code_with(0x02076000, 0x02077000,
+                                                                 {{0x02076ECC, 0xE1A0E004},
+                                                                  {0x02076F34, 0xE59F107C},
+                                                                  {0x02076F38, 0xE3A00F57},
+                                                                  {0x02076F3C, 0xE025109E},
+                                                                  {0x02076F40, 0xE1A00005}});
 
     const std::vector<dse::CodeFix> sky_fixes = dse::CodeFixesOf(sky);
     const std::vector<dse::CodeFix> time_fixes = dse::CodeFixesOf(time);
+    const std::vector<dse::CodeFix> nine_hours_fixes = dse::CodeFixesOf(nine_hours);
 
     XSFLIB_CHECK(dse::CodeFixesOf(other).empty());
-    XSFLIB_CHECK(sky_fixes.size() == 1 && time_fixes.size() == 1);
-    for (const dse::CodeFix& fix : {sky_fixes.at(0), time_fixes.at(0)})
+    XSFLIB_CHECK(dse::CodeFixesOf(time_at_nine_hours).empty());
+    XSFLIB_CHECK(sky_fixes.size() == 1 && time_fixes.size() == 1 && nine_hours_fixes.size() == 1);
+    for (const dse::CodeFix& fix : {sky_fixes.at(0), time_fixes.at(0), nine_hours_fixes.at(0)})
     {
         XSFLIB_CHECK(fix.bug == &dse::kKeyGroupOverflow && fix.original.size() == 5 && fix.fixed.size() == 5);
         for (std::size_t i = 0; i < fix.original.size() && i < fix.fixed.size(); i++)
@@ -799,6 +822,11 @@ void TestKeyGroupOverflowCode()
         }
     }
     XSFLIB_CHECK(sky_fixes.at(0).fixed[0].value == 0xE284E001 && time_fixes.at(0).fixed[4].value == 0xEA000015);
+    for (std::size_t i = 0; i < 5; i++)
+    {
+        XSFLIB_CHECK(nine_hours_fixes.at(0).fixed[i].address == sky_fixes.at(0).fixed[i].address + 0x2844 &&
+                     nine_hours_fixes.at(0).fixed[i].value == sky_fixes.at(0).fixed[i].value);
+    }
 }
 
 } // namespace

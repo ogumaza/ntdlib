@@ -180,27 +180,17 @@ std::span<const NtrGame> NtrGames()
 
 std::optional<NtrGame> FindNtrGame(const ntdlib::ntr::Rom& rom)
 {
-    const ntdlib::ntr::RomHeader& header = rom.Header();
-    std::optional<ntdlib::ntr::LoadedCode> arm9;
-    for (const NtrGame& game : kNtrGames)
+    const auto words = [](const NtrGame& game) -> const auto&
     {
-        if (header.game_code != game.code || header.version != game.version)
-        {
-            continue;
-        }
+        return game.words;
+    };
+    const auto version = [](const NtrGame& game, const ntdlib::ntr::RomHeader& header)
+    {
+        return header.version == game.version;
+    };
+    const NtrGame* game = ntdlib::ntr::GameRowOf(NtrGames(), rom, words, version);
 
-        if (!arm9)
-        {
-            arm9 = ntdlib::ntr::Arm9Code(rom);
-        }
-
-        if (!ntdlib::ntr::MissingWord(*arm9, game.words))
-        {
-            return game;
-        }
-    }
-
-    return std::nullopt;
+    return game ? std::optional<NtrGame>(*game) : std::nullopt;
 }
 
 std::vector<NtrMusicFile> FindNtrMusicFiles(const ntdlib::ntr::Rom& rom)

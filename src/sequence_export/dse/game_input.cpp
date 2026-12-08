@@ -69,7 +69,11 @@ GameInput::GameInput(const std::string& name, std::span<const ntdlib::dse::Named
     const bool revolution = values_.build == ntdlib::dse::Build::kRevolution;
     const int default_tick_microseconds =
         revolution ? ntdlib::dse::Driver::kRevolutionTickMicroseconds : ntdlib::dse::Driver::kTickMicroseconds;
-    if (revolution)
+    if (!revolution)
+    {
+        voices_ = values_.voices;
+    }
+    else
     {
         setup_ = ntdlib::rvl::snd::SsdSetupOf(values_.main_program_sha1);
         if (setup_ != nullptr)
@@ -190,7 +194,7 @@ void GameInput::List(bool several) const
 }
 
 int GameInput::Convert(const fs::path& out_dir, int loops, const std::string& program,
-                       const std::string& samples_folder) const
+                       const std::string& samples_folder, xsflib::KnownBugSetting known_bugs) const
 {
     int failed = 0;
     for (const Folder& folder : folders_)
@@ -220,7 +224,8 @@ int GameInput::Convert(const fs::path& out_dir, int loops, const std::string& pr
                                          .song_start = song_start_.value_or(ntdlib::dse::StartOf(file.state)),
                                          .held_voices = values_.held_voices,
                                          .bus_levels = bus_levels_,
-                                         .voices = voices_};
+                                         .voices = voices_,
+                                         .known_bugs = known_bugs};
             return ConvertSequence(sequence.Files(), sequence.name + file.state.suffix, perform, program,
                                    sfz_names.at(file.input));
         };

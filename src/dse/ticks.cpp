@@ -74,6 +74,10 @@ constexpr Row kRows[] = {
     // Ni no Kuni: Shikkoku no Madoushi, the later build: 0x0204EDFC(settings, 0, 8) at 0x02049F3C sets byte 0x11 to 0.
     // No code in the game loads a song, and the game never plays the six songs that its files hold.
     {"B2K", "", kTick},
+    // Nine Hours, Nine Persons, Nine Doors, the later build: the sound manager's constructor (0x020024F8) calls
+    // 0x0206ABE4(settings, 1, 8) at 0x02002564. The call sets byte 0x11 to 1. The game's VBlank handler wakes the
+    // driver's thread (0x0207391C).
+    {"BSK", "", kSlowTick},
     // Luminous Arc, the oldest build: the sound's start (0x02095524) gives DSE's start-up (0x020BF3E8) the settings
     // with byte 0x0C = 4. The start-up sets up an alarm of 10 ms.
     {"ANI", "", kTick},
@@ -124,6 +128,18 @@ uint16_t HeldVoicesOf(std::string_view game_code)
         return 0xFC00;
     }
     return 0;
+}
+
+int VoiceCountOf(std::string_view game_code)
+{
+    // Nine Hours, Nine Persons, Nine Doors. The sound manager's constructor calls 0x0206AC40(settings, 0, 13) at
+    // 0x02002580, which sets the last voice (settings 0x16) to 13. DSE's start-up (0x0206AE48) gives the count of
+    // voices 14 (0x02076C20). The pick of a voice (0x02076E5C) and every loop over the voices stop below it.
+    if (game_code.substr(0, 3) == "BSK")
+    {
+        return 14;
+    }
+    return Driver::kVoices;
 }
 
 } // namespace ntdlib::dse

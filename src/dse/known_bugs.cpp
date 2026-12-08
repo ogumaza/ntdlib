@@ -50,25 +50,34 @@ constexpr std::array<GameWord, 5> kTimeFixed = {{
     {0x02065230, 0xEA000015},
 }};
 
-constexpr std::array<CodeFix, 2> kCodeFixes = {{
+// Nine Hours, Nine Persons, Nine Doors (North America) has Explorers of Sky's routine at 0x02076E5C, word for word
+// apart from the literal pool. The change is Sky's, 0x2844 bytes higher.
+constexpr std::array<GameWord, 5> kNineHoursOriginal = {{
+    {0x02076ECC, 0xE1A0E004},
+    {0x02076F34, 0xE59F1080},
+    {0x02076F38, 0xE3A00F57},
+    {0x02076F3C, 0xE026109E},
+    {0x02076F40, 0xE1A00006},
+}};
+constexpr std::array<GameWord, 5> kNineHoursFixed = {{
+    {0x02076ECC, 0xE284E001},
+    {0x02076F34, 0xE15E0004},
+    {0x02076F38, 0xCA000003},
+    {0x02076F3C, 0xE1A0200E},
+    {0x02076F40, 0xEA000015},
+}};
+
+constexpr std::array<CodeFix, 3> kCodeFixes = {{
     {&kKeyGroupOverflow, kSkyOriginal, kSkyFixed},
     {&kKeyGroupOverflow, kTimeOriginal, kTimeFixed},
+    {&kKeyGroupOverflow, kNineHoursOriginal, kNineHoursFixed},
 }};
 
 } // namespace
 
 std::vector<CodeFix> CodeFixesOf(const ntr::LoadedCode& arm9)
 {
-    std::vector<CodeFix> fixes;
-    for (const CodeFix& fix : kCodeFixes)
-    {
-        if (!ntr::MissingWord(arm9, fix.original))
-        {
-            fixes.push_back(fix);
-        }
-    }
-
-    return fixes;
+    return ntr::CodeFixesIn(arm9, kCodeFixes);
 }
 
 } // namespace ntdlib::dse

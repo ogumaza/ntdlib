@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 // Tests of the decompressed ARM9 binary and overlays (ntdlib/ntr/code.h), on a hand-made compressed stream and on
-// images that testing/nds_files.h builds. Then the module parameters and the start-up decompressor, on hand-made code.
+// images that testing/nds_files.h builds. Then the words that a table of games expects, the module parameters and the
+// start-up decompressor, on hand-made code.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -10,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "xsflib/binary.h"
@@ -18,6 +21,7 @@
 
 #include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/rom.h"
+#include "ntdlib/testing/game_words.h"
 #include "ntdlib/testing/nds_files.h"
 
 using xsflib::testing::ErrorOf;
@@ -145,6 +149,162 @@ void TestMissingWord()
     XSFLIB_CHECK(ntr::MissingWord(overlay, words) == words[0]);
     overlay.overlay = 4;
     XSFLIB_CHECK(ntr::MissingWord(overlay, overlay_words) == overlay_words[0]);
+
+    // Only the bits of the mask count.
+    const std::vector<ntr::GameWord> masked = {{.address = 0x02000000, .value = 0x00332200, .mask = 0x00FFFF00}};
+    XSFLIB_CHECK(!ntr::MissingWord(code, masked));
+    const std::vector<ntr::GameWord> masked_other = {{.address = 0x02000000, .value = 0x00342200, .mask = 0x00FFFF00}};
+    XSFLIB_CHECK(ntr::MissingWord(code, masked_other) == masked_other[0]);
+}
+
+void TestTextWords()
+{
+    // "ab" and its 0 from 0x02000003: the last byte of one word and the first two of the next.
+    const std::vector<ntr::GameWord> words = ntr::TextWords(0x02000003, "ab");
+    XSFLIB_CHECK(words.size() == 2);
+    if (words.size() != 2)
+    {
+        return;
+    }
+
+    XSFLIB_CHECK(words[0].address == 0x02000000 && words[0].value == 0x61000000 && words[0].mask == 0xFF000000);
+    XSFLIB_CHECK(words[1].address == 0x02000004 && words[1].value == 0x00000062 && words[1].mask == 0x0000FFFF);
+
+    const ntr::LoadedCode code{.address = 0x02000000, .bytes = {0x11, 0x22, 0x33, 'a', 'b', 0, 0x77, 0x88}};
+    XSFLIB_CHECK(!ntr::MissingWord(code, words));
+    ntr::LoadedCode other = code;
+    other.bytes[5] = 'c';
+    XSFLIB_CHECK(ntr::MissingWord(other, words) == words[1]);
+    XSFLIB_CHECK(ntr::TextWords(0x02000000, "abc").size() == 1);
+}
+
+void TestRoutineWords()
+{
+    const ntr::GameRoutine arm{.address = 0x02000100, .words = {0xE92D4010, 0xE1A04000}};
+    const ntr::GameRoutine thumb{.address = 0x02000201, .words = {0x1C0CB5F8, 0x1C164910}};
+
+    const std::array<ntr::GameWord, 2> arm_words = ntr::WordsOf(arm);
+    const std::array<ntr::GameWord, 2> thumb_words = ntr::WordsOf(thumb);
+
+    XSFLIB_CHECK(arm_words[0].address == 0x02000100 && arm_words[1].address == 0x02000104);
+    XSFLIB_CHECK(arm_words[0].value == 0xE92D4010 && arm_words[1].value == 0xE1A04000);
+    XSFLIB_CHECK(arm_words[0].overlay == -1 && arm_words[1].overlay == -1);
+    XSFLIB_CHECK(thumb_words[0].address == 0x02000200 && thumb_words[1].address == 0x02000204);
+    XSFLIB_CHECK(thumb_words[0].value == 0x1C0CB5F8 && thumb_words[1].value == 0x1C164910);
+
+    // A Thumb routine at an address of 2 modulo 4: its words start at the multiple of 4 below it.
+    const ntr::GameRoutine half{.address = 0x0200011F, .words = {0x22008420, 0x4770DF05}};
+    const std::array<ntr::GameWord, 2> half_words = ntr::WordsOf(half);
+    XSFLIB_CHECK(half_words[0].address == 0x0200011C && half_words[1].address == 0x02000120);
+
+    // A row's words: the literals, then each routine's two words in order.
+    const ntr::GameWord literal{.address = 0x02000300, .value = 7};
+    const std::vector<ntr::GameWord> row = ntr::RowWords({literal}, {&arm, &thumb});
+    XSFLIB_CHECK(
+        (row == std::vector<ntr::GameWord>{literal, arm_words[0], arm_words[1], thumb_words[0], thumb_words[1]}));
+    XSFLIB_CHECK(ntr::RowWords({}, {}).empty());
+}
+
+// A table of games for GameRowOf. The code BBBB has two releases, each with a row and its word. The last row is a copy
+// of the second, as a row copied by mistake might be.
+struct TestRow
+{
+    std::string_view code;
+    uint32_t word = 0;
+    uint8_t version = 0;
+};
+
+constexpr std::array<TestRow, 4> kTestRows = {TestRow{"AAAA", 1}, TestRow{"BBBB", 2}, TestRow{"BBBB", 3, 1},
+                                              TestRow{"BBBB", 2}};
+
+// The words of `row` (testing::CodeOf finds this function by the row's type).
+std::vector<ntr::GameWord> WordsOf(const TestRow& row)
+{
+    return {{.address = 0x02000100, .value = row.word}};
+}
+
+const TestRow* TestGameOf(std::string_view code, const ntr::LoadedCode& arm9)
+{
+    return ntr::GameRowOf(std::span<const TestRow>(kTestRows), code, arm9, WordsOf);
+}
+
+const TestRow* TestGameOfFirst(std::string_view code, const ntr::LoadedCode& arm9)
+{
+    return ntr::GameRowOf(std::span<const TestRow>(kTestRows).first(3), code, arm9, WordsOf);
+}
+
+void TestGameRowOf()
+{
+    const std::span<const TestRow> rows = kTestRows;
+    const ntr::LoadedCode first = ntdlib::testing::CodeOf(kTestRows[0]);
+    const ntr::LoadedCode second = ntdlib::testing::CodeOf(kTestRows[1]);
+    const ntr::LoadedCode third = ntdlib::testing::CodeOf(kTestRows[2]);
+    const ntr::LoadedCode copy = ntdlib::testing::CodeOf(kTestRows[3]);
+
+    // The first row of a code whose words the code contains is found: each release's row. A copy of an earlier row is
+    // never found.
+    XSFLIB_CHECK(TestGameOf("AAAA", first) == &kTestRows[0]);
+    XSFLIB_CHECK(TestGameOf("BBBB", second) == &kTestRows[1]);
+    XSFLIB_CHECK(TestGameOf("BBBB", third) == &kTestRows[2]);
+    XSFLIB_CHECK(TestGameOf("BBBB", copy) == &kTestRows[1]);
+    XSFLIB_CHECK(TestGameOf("BBBB", first) == nullptr);
+    XSFLIB_CHECK(TestGameOf("AAAA", second) == nullptr);
+    XSFLIB_CHECK(TestGameOf("CCCC", first) == nullptr);
+    XSFLIB_CHECK(TestGameOf("AAAA", ntr::LoadedCode{}) == nullptr);
+
+    // FindsEachRow finds the first three rows, and not the copy.
+    XSFLIB_CHECK(ntdlib::testing::FindsEachRow(rows.first(3), TestGameOfFirst));
+    XSFLIB_CHECK(!ntdlib::testing::FindsEachRow(rows, TestGameOf));
+
+    // Without a row, the first word missing of the code's first row, or nothing for a code without a row.
+    const ntr::GameRowMatch<TestRow> differs = ntr::MatchGameRow(rows.first(3), "BBBB", first, WordsOf);
+    XSFLIB_CHECK(differs.row == nullptr && differs.missing == WordsOf(kTestRows[1])[0]);
+    const ntr::GameRowMatch<TestRow> found = ntr::MatchGameRow(rows, "BBBB", third, WordsOf);
+    XSFLIB_CHECK(found.row == &kTestRows[2] && !found.missing);
+    const ntr::GameRowMatch<TestRow> unlisted = ntr::MatchGameRow(rows, "CCCC", first, WordsOf);
+    XSFLIB_CHECK(unlisted.row == nullptr && !unlisted.missing);
+}
+
+void TestGameRowOfImage()
+{
+    const std::span<const TestRow> rows = kTestRows;
+    nds_files::Image spec;
+    spec.game_code = "AAAA";
+    spec.arm9 = ntdlib::testing::CodeOf(kTestRows[0]).bytes;
+    const Bytes image = nds_files::BuildImage(spec).first;
+    spec.game_code = "BBBB";
+    const Bytes differs = nds_files::BuildImage(spec).first;
+    spec.game_code = "CCCC";
+    const Bytes other = nds_files::BuildImage(spec).first;
+    spec.game_code = "BBBB";
+    spec.arm9 = ntdlib::testing::CodeOf(kTestRows[2]).bytes;
+    const Bytes release = nds_files::BuildImage(spec).first;
+    spec.version = 1;
+    const Bytes release_1 = nds_files::BuildImage(spec).first;
+    const auto version = [](const TestRow& row, const ntr::RomHeader& header)
+    {
+        return row.version == header.version;
+    };
+
+    // Only the image's game code and its ARM9 binary count.
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(image), WordsOf) == &kTestRows[0]);
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(differs), WordsOf) == nullptr);
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(other), WordsOf) == nullptr);
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(release), WordsOf) == &kTestRows[2]);
+
+    // A test of the header leaves out the rows that it refuses: the second release's row is found only in an image of
+    // version 1.
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(release), WordsOf, version) == nullptr);
+    XSFLIB_CHECK(ntr::GameRowOf(rows, ntr::Rom::Parse(release_1), WordsOf, version) == &kTestRows[2]);
+    const ntr::GameRowMatch<TestRow> refused = ntr::MatchGameRow(rows, ntr::Rom::Parse(release), WordsOf, version);
+    XSFLIB_CHECK(refused.row == nullptr && refused.missing == WordsOf(kTestRows[1])[0]);
+    const ntr::GameRowMatch<TestRow> none = ntr::MatchGameRow(rows, ntr::Rom::Parse(differs), WordsOf, version);
+    XSFLIB_CHECK(none.row == nullptr && none.missing == WordsOf(kTestRows[1])[0]);
+    spec.arm9 = ntdlib::testing::CodeOf(kTestRows[0]).bytes;
+    const Bytes differs_1 = nds_files::BuildImage(spec).first;
+    const ntr::GameRowMatch<TestRow> second_missing =
+        ntr::MatchGameRow(rows, ntr::Rom::Parse(differs_1), WordsOf, version);
+    XSFLIB_CHECK(second_missing.row == nullptr && second_missing.missing == WordsOf(kTestRows[2])[0]);
 }
 
 void TestArm9Code()
@@ -316,6 +476,10 @@ int main()
     TestDamagedData();
     TestWordAt();
     TestMissingWord();
+    TestTextWords();
+    TestRoutineWords();
+    TestGameRowOf();
+    TestGameRowOfImage();
     TestArm9Code();
     TestModuleParams();
     TestUncompressedArm9();

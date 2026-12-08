@@ -37,4 +37,9 @@ std::vector<int16_t> DecodeWave(const Wave& wave);
 std::vector<int16_t> DecodeStream(const Stream& stream, uint32_t channel);
 std::vector<int16_t> DecodeStream(const Stream& stream, uint32_t channel, wave::ImaAdpcmStep step);
 
+// Whether the stream `index` of `archive` makes a sound: its record's volume is above 0, and a sample of one of its
+// channels (DecodeStream) is louder than -72 dB (xsflib::rip::Audible). False for an index without a record, and for a
+// file that the archive doesn't have or that doesn't read as a stream.
+bool StreamAudible(const Archive& archive, uint32_t index);
+
 } // namespace ntdlib::sdat

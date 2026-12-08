@@ -4,6 +4,7 @@
 
 #include <span>
 
+#include "ntdlib/dse/known_bugs.h"
 #include "ntdlib/sequence_export/steps/reverb_times.h"
 #include "performance_internal.h"
 
@@ -384,6 +385,12 @@ Performance Performer::Run()
 
     detail::AddRecorderNotes(s_.out, s_.recorder);
     WarnOfSilentNotes();
+
+    // A run whose driver played the fix of a known bug where the game's code plays the bug lists the fix.
+    if (Driver().FixedKeyGroupOverflow())
+    {
+        s_.out.AddFixedBug(ntdlib::dse::kKeyGroupOverflow);
+    }
 
     // Each track takes the changes of its channel.
     s_.out.stretches.resize(std::max(s_.out.stretches.size(), track_channels_.size()));

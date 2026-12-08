@@ -27,10 +27,10 @@
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/rom.h"
@@ -39,11 +39,7 @@ namespace ntdlib::nspace
 {
 
 // A routine of a game's code.
-struct Routine
-{
-    uint32_t address = 0;               // with bit 0 set for Thumb
-    std::array<uint32_t, 2> words = {}; // its first two words, from its address with bit 0 clear, a multiple of 4
-};
+using Routine = ntr::GameRoutine;
 
 struct Game
 {
@@ -67,8 +63,11 @@ struct Game
 // Every game read, in the order of their rows.
 std::span<const Game> Games();
 
-// The row of `game_code` when `arm9`, the ARM9 binary decompressed at its address, contains each routine's words and
-// the state's literal. Null for another game, or for code that differs, such as another release's.
+// The words of the ARM9 binary that `game`'s row expects: each routine's first two words and the state's literal.
+std::vector<ntr::GameWord> WordsOf(const Game& game);
+
+// The row of `game_code` when `arm9`, the ARM9 binary decompressed at its address, contains every word of the row
+// (WordsOf). Null for another game, or for code that differs, such as another release's.
 const Game* GameOf(std::string_view game_code, const ntr::LoadedCode& arm9);
 
 // The row of `rom`'s game, with its ARM9 binary decompressed (ntr::Arm9Code). Throws xsflib::FormatError when the ARM9

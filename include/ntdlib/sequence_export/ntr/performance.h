@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "seqlib/midi/performance.h"
+#include "xsflib/known_bugs.h"
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/ntr/archive_player.h"
@@ -170,6 +171,12 @@ struct PerformOptions
     // The model of DSE's driver for the songs and sound effects of a cartridge image whose build of DSE no model covers
     // (dse::BuildOf). Nothing leaves them out. The model of another build only approximates the game.
     std::optional<ntdlib::dse::Build> dse_model = {};
+
+    // How the conversion plays the known bugs of DSE's driver (ntdlib/dse/known_bugs.h), from --fix-driver-bugs: as
+    // the game does by default, or their fixes with kFix. The cartridge image's DSE songs and sound effects use it
+    // (dse::PerformOptions::known_bugs). No known bug of the other drivers is listed, and the setting doesn't change
+    // their conversions.
+    xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
 };
 
 // The pan of the DS's mixer is linear (ntdlib/sequence_export/linear_pan.h).

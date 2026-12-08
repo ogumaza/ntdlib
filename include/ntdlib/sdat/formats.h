@@ -362,6 +362,10 @@ struct Archive
     std::span<const uint8_t> bytes;
 };
 
+// The stream of `archive` with the index `index`, from its record's file. Throws xsflib::FormatError for an index
+// without a record, or a file that the archive doesn't have.
+Stream StreamOf(const Archive& archive, uint32_t index);
+
 // Every sound archive in `file` that reads: at its start, or at a multiple of 4 bytes inside it. Games keep them in
 // files of any name, and some in a larger file. Each archive points into `file`.
 std::vector<Archive> FindArchives(std::span<const uint8_t> file);

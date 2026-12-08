@@ -21,16 +21,6 @@ namespace ntdlib::nspace
 namespace
 {
 
-sdat::Stream StreamOf(const sdat::Archive& archive, uint32_t index)
-{
-    if (index >= archive.streams.size() || !archive.streams[index])
-    {
-        throw xsflib::FormatError("the sound archive has no stream " + std::to_string(index));
-    }
-
-    return sdat::Stream::Parse(archive.File(archive.streams[index]->file_id & sdat::kFileIdBits));
-}
-
 // The streams of a playlist, each once, and their common rate.
 std::vector<sdat::Stream> StreamsOf(const sdat::Archive& archive, const Playlist& playlist, uint16_t& sample_rate)
 {
@@ -43,7 +33,7 @@ std::vector<sdat::Stream> StreamsOf(const sdat::Archive& archive, const Playlist
     streams.reserve(playlist.streams.size());
     for (const uint32_t index : playlist.streams)
     {
-        streams.push_back(StreamOf(archive, index));
+        streams.push_back(sdat::StreamOf(archive, index));
         if (streams.back().channels < 1 || streams.back().channels > 2)
         {
             throw xsflib::FormatError("stream " + std::to_string(index) + " has " +

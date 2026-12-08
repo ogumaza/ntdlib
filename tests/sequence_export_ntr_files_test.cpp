@@ -684,6 +684,46 @@ void TestDseSongStates()
     Check(second == 0 && second_alone && first == 0 && first_alone, "--only selects one state of a song by its name");
 }
 
+// --fix-driver-bugs reaches the DSE songs of a cartridge image (PerformOptions::known_bugs). bgm0156 reaches
+// dse::kKeyGroupOverflow (dse_song_files::KeyGroupOverflowSong). By default its MIDI file contains track 2's note
+// alone, as the game plays it. With --fix-driver-bugs, it contains track 1's note too.
+void TestDseKnownBugs()
+{
+    const ntdlib::testing::TempFolder folder("sequence_export_ntr_dse_bugs_test");
+    const dse_song_files::KeyGroupOverflowFiles overflow = dse_song_files::KeyGroupOverflowSong(15);
+    nds_files::Image spec;
+    spec.files = {{"SOUND/BGM/bgm0156.smd", overflow.song},
+                  {"SOUND/BGM/bgm0156.swd", overflow.bank},
+                  {"SOUND/BGM/bgm.swd", dse_song_files::MainBankFile()}};
+    const std::string image =
+        ntdlib::sequence_export::Utf8(folder.Write("overflow.nds", nds_files::BuildImage(spec).first));
+    ArchiveConverter converter;
+    converter.program = kProgram;
+    converter.version_line = "xyz2midi 1.0";
+    // The notes of bgm0156's MIDI file in the output folder `name`, after a run with the options `extra`, or -1.
+    const auto notes = [&](const std::string& name, const std::vector<std::string>& extra)
+    {
+        std::vector<std::string> args = {kProgram, "--quiet",  "--dse-model",
+                                         "later",  "--output", ntdlib::sequence_export::Utf8(folder.Path() / name)};
+        args.insert(args.end(), extra.begin(), extra.end());
+        args.push_back(image);
+        if (RunArchiveConverter(args, converter) != 0)
+        {
+            return -1;
+        }
+
+        const std::optional<std::vector<uint8_t>> midi =
+            ntdlib::sequence_export::ReadFile(folder.Path() / name / "BGM" / "bgm0156.mid");
+        return midi ? static_cast<int>(seqlib::midi::Notes(seqlib::midi::Read(*midi)).size()) : -1;
+    };
+
+    const int played = notes("played", {});
+    const int fixed = notes("fixed", {"--fix-driver-bugs"});
+
+    Check(played == 1 && fixed == 2, "--fix-driver-bugs writes the note that the key group's fault cuts: " +
+                                         std::to_string(played) + " and " + std::to_string(fixed) + " notes");
+}
+
 // The help names the inputs "input", because an input is a sound archive or a cartridge image. --fix-driver-bugs
 // follows --loops.
 void TestUsage()
@@ -712,6 +752,7 @@ int main()
     TestConvertBank();
     TestFrame();
     TestDseSongStates();
+    TestDseKnownBugs();
     TestUsage();
 
     return xsflib::testing::Summary("DS conversion: files");

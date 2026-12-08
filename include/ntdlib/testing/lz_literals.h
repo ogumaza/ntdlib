@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 // Data compressed with literals only, for tests: the formats with a flag byte before each 8 items, and LZ77 (type
-// 0x10). The BIOS of the GBA and the DS and the CX library decompress LZ77.
+// 0x10). The BIOS of the GBA and the DS and the CX library decompress LZ77. LZO1X streams of literals are in
+// lzo1x_literals.h.
 
 #pragma once
 

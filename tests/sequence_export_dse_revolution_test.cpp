@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/known_bugs.h"
 #include "xsflib/testing/check.h"
 #include "xsflib/testing/temp_folder.h"
 
@@ -678,7 +679,7 @@ void TestFrontEnd()
         std::set<std::string> folders;
         const GameInput input("title", named.files, {.build = kRevolution, .main_program_sha1 = sha1}, std::regex(""),
                               folders, true);
-        const int failed = input.Convert(folder.Path(), 1, kProgram, "samples");
+        const int failed = input.Convert(folder.Path(), 1, kProgram, "samples", xsflib::KnownBugSetting::kFollowMode);
         return failed == 0 ? WrittenMidi(folder.Path()) : Bytes{};
     };
     const auto direct = [&inputs](std::array<uint8_t, 2> bus_levels, const ntdlib::dse::StartParameters& song_start)

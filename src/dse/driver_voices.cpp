@@ -206,11 +206,17 @@ Voice* Driver::State::TakeVoice(Channel& channel, const std::array<uint8_t, 8>& 
                 }
             }
         }
-        if (count >= group[2] && lowest != kNone)
+        if (count >= group[2])
         {
-            Voice& voice = VoiceAt(lowest);
-            FreeVoice(voice);
-            return &voice;
+            if (lowest != kNone)
+            {
+                Voice& voice = VoiceAt(lowest);
+                FreeVoice(voice);
+                return &voice;
+            }
+
+            // Only the fix leaves the candidate at none in a full group. The game's code frees voice `high` here.
+            fixed_key_group_overflow = true;
         }
     }
 

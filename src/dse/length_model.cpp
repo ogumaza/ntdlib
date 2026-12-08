@@ -2,6 +2,7 @@
 
 #include "ntdlib/dse/length_model.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -231,7 +232,7 @@ void LengthModel::RunDriverTick()
 
 std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, Build build, xsflib::rip::Limit limit,
                                                    const StartParameters& song_start, int tick_microseconds,
-                                                   uint16_t held_voices, int revolution_voices)
+                                                   uint16_t held_voices, int voices)
 {
     const xsflib::rip::LengthRules tick_rules = LengthRules(tick_microseconds);
     const xsflib::rip::LengthRules rules =
@@ -245,7 +246,7 @@ std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, B
 
         // SSD loads every bank, and a channel selects one by its id.
         Driver driver(build, tick_microseconds);
-        driver.SetVoiceCount(revolution_voices);
+        driver.SetVoiceCount(voices);
         driver.HoldVoices(held_voices);
         LoadBanks(driver, files);
         if (!StartSequence(driver, files, song_start))
@@ -256,7 +257,10 @@ std::optional<xsflib::rip::Timing> MeasureSequence(const SequenceFiles& files, B
         return xsflib::rip::MeasureLength(model, rules);
     }
 
-    Player player({.build = build, .tick_microseconds = tick_microseconds, .held_voices = held_voices});
+    Player player({.build = build,
+                   .tick_microseconds = tick_microseconds,
+                   .held_voices = held_voices,
+                   .voices = std::min(voices, Driver::kVoices)});
     player.LoadBanks(files);
     if (!player.Start(files, song_start))
     {

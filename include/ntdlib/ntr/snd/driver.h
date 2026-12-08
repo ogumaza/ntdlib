@@ -53,6 +53,18 @@ constexpr uint32_t kFrameClocks = 2728 * 64;
 // outside 0x10 to 0xFFFF stops at the nearer end.
 uint16_t Timer(int timer, int pitch);
 
+// SOUNDxCNT's volume (the low byte) and divider (the high byte) for a level in 0.1 dB (SND_CalcChannelVolume). A level
+// under -72.3 dB gives the level of -72.3 dB, volume 0 with the divider 3, and one over 0 dB gives 0 dB. The volume
+// comes from the BIOS's table (tables::kVolume), and the divider is 3 under -24.0 dB, 2 under -12.0 dB and 1 under
+// -6.0 dB.
+uint16_t ChannelVolume(int level);
+
+// SOUNDxCNT's volume and divider that the SDK's stream player sets for a stream's volume `volume`, 0 to 127, with no
+// fade: ChannelVolume of the volume's level in tables::kDecibel. A volume over 127 counts as 127. Each frame the
+// player's update adds the levels of the stream's volume and of its fade, each from the same table, and sets the sum
+// on the stream's channels when it changes.
+uint16_t StreamChannelVolume(uint8_t volume);
+
 // The commands, by their numbers in a command's id.
 enum class CommandId : uint32_t
 {
