@@ -7,6 +7,7 @@
 // the noise's shift register, the driver's tempo, its rates of attack, decay and release, and its table of levels.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,16 +20,21 @@
 #include <vector>
 
 #include "seqlib/midi/performance.h"
+#include "seqlib/midi/recorder.h"
+#include "seqlib/sf2/units.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/ntr/archive_player.h"
 #include "ntdlib/sequence_export/frame.h"
+#include "ntdlib/sequence_export/linear_pan.h"
 #include "ntdlib/sequence_export/ntr/convert.h"
 #include "ntdlib/sequence_export/ntr/instruments.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
 #include "ntdlib/testing/sdat_files.h"
 #include "ntdlib/testing/sequence_export_check.h"
+#include "sequence_export/ntr/region_zone.h"
 #include "sequence_export_ntr_cases.h"
+#include "summed_pan_checks.h"
 
 namespace
 {
@@ -139,6 +145,248 @@ void TestPresetZones()
     Check(track_envelope.size() == 1 && track_envelope[0].envelope.attack == 127 &&
               track_envelope[0].envelope.decay == 30 && track_envelope[0].envelope.release == 50,
           "the track's values take the place of the region's");
+}
+
+// The summed pan. The driver adds a region's pan to its track's pan and clamps the sum: S = clamp(r + q - 64, 0, 127)
+// for a region's pan r and a track's pan q. CC10 places the track at (PanController(q) - 64) / 64, and CC11 gives it
+// PanGain(q). The position of a zone plus the position of CC10 gives PanPosition(S), and the gain of the zone times the
+// gain of CC11 gives PanGain(S), for every pair of pans. The gain never passes 1.414, the gain of a side against the
+// centre that PanCut leaves room for. On a track at the centre, a zone keeps the position and the gain of its region's
+// pan against the centre, bit for bit.
+void TestSummedPans()
+{
+    const auto balance_of = [](int r, int q)
+    {
+        PresetZone zone;
+        zone.region.pan = static_cast<uint8_t>(r);
+        zone.track_pan = static_cast<uint8_t>(q);
+        return ZoneBalanceOf(zone);
+    };
+    const auto controller_of = [](int q)
+    {
+        return ntdlib::sequence_export::PanController(q);
+    };
+    const auto also = [](int r, int q, const ntdlib::sequence_export::ZoneBalance& balance)
+    {
+        PresetZone zone;
+        zone.region.pan = static_cast<uint8_t>(r);
+        zone.track_pan = static_cast<uint8_t>(q);
+        return ntdlib::ntr::snd::ChannelPan(r - 64, 127, q - 64) == std::clamp(r + q - 64, 0, 127) &&
+               (q != 64 || ZoneGain(zone) == balance.gain);
+    };
+
+    const ntdlib::testing::SummedPans found =
+        ntdlib::testing::CheckSummedPans(balance_of, PanPosition, PanGain, controller_of, also);
+
+    Check(found.also, "the driver's sum of a region's pan and a track's pan, clamped, and ZoneGain at the centre");
+    Check(found.zones, "zone and controllers together give the sum's position and gain for every pair of pans");
+    Check(found.loudest <= PanGain(0) / PanGain(64) + 1e-12,
+          "no zone's gain passes the gain of a side against the centre");
+    Check(found.centred, "on a track at the centre, a zone keeps its region's position and gain");
+
+    // A region at 0 under a track at 96: the sum, 32, is 0.59 left. CC10 at 102 places the track 0.59 right. The zone
+    // then sits 1.18 left, beyond the pan generator's 500.
+    PresetZone beyond;
+    beyond.region.pan = 0;
+    beyond.track_pan = 96;
+    Check(std::abs(ZoneBalanceOf(beyond).position - (PanPosition(32) - 38.0 / 64.0)) < 1e-12 &&
+              ZoneBalanceOf(beyond).position < -1.18,
+          "a zone beyond full left");
+}
+
+// The key's pan at a pan step: the nearest multiple of the step from the centre, ties away from the centre, clamped to
+// 0 to 127. A step of 128 leaves only the centre. A note plays the zones of the key's pan at CC11 of the track's pan.
+// Over every pair of pans, the worst level error at steps 2, 4, 8 and 16 is 0.13, 0.22, 0.43 and 0.86 dB. A model of
+// the design apart from this code gave those figures.
+void TestKeyTrackPan()
+{
+    Check(KeyTrackPan(0, 1) == 0 && KeyTrackPan(97, 1) == 97 && KeyTrackPan(127, 1) == 127,
+          "a step of 1 keeps the pan");
+    Check(KeyTrackPan(65, 2) == 66 && KeyTrackPan(63, 2) == 62 && KeyTrackPan(66, 2) == 66 && KeyTrackPan(0, 2) == 0,
+          "a step of 2: ties away from the centre");
+    Check(KeyTrackPan(70, 4) == 72 && KeyTrackPan(69, 4) == 68 && KeyTrackPan(58, 4) == 56 && KeyTrackPan(1, 4) == 0,
+          "a step of 4");
+    Check(KeyTrackPan(127, 2) == 127 && KeyTrackPan(127, 4) == 127 && KeyTrackPan(127, 8) == 127 &&
+              KeyTrackPan(127, 16) == 127,
+          "a track at 127 keeps 127 at steps 2, 4, 8 and 16: 128 clamped");
+    Check(KeyTrackPan(96, 64) == 127 && KeyTrackPan(0, 64) == 0 && KeyTrackPan(127, 64) == 127 &&
+              KeyTrackPan(31, 64) == 0 && KeyTrackPan(95, 64) == 64,
+          "a step of 64: full left, the centre or full right");
+    bool centre = true;
+    for (int pan = 0; pan < 128; pan++)
+    {
+        centre = centre && KeyTrackPan(pan, kWidestPanStep) == 64;
+    }
+    Check(centre, "the widest step leaves only the centre");
+
+    struct StepError
+    {
+        int step;
+        double worst_db;
+    };
+    constexpr StepError kSteps[] = {{2, 0.13252}, {4, 0.21702}, {8, 0.4333}, {16, 0.86067}};
+    for (const StepError& expected : kSteps)
+    {
+        double worst = 0.0;
+        for (int r = 0; r < 128; r++)
+        {
+            for (int q = 0; q < 128; q++)
+            {
+                PresetZone zone;
+                zone.region.pan = static_cast<uint8_t>(r);
+                zone.track_pan = static_cast<uint8_t>(KeyTrackPan(q, expected.step));
+                const double played = ZoneBalanceOf(zone).gain * PanGain(q);
+                const double sum = PanGain(std::clamp(r + q - 64, 0, 127));
+                worst = std::max(worst, std::abs(20.0 * std::log10(played / sum)));
+            }
+        }
+        Check(std::abs(worst - expected.worst_db) < 5e-5,
+              "the worst level error of a key's pan at step " + std::to_string(expected.step));
+    }
+}
+
+// The track's pan in the presets' keys. A program with a region off the centre takes the track's pan at each note's
+// start. A program whose regions are all at the centre keeps 64. A change of the track's pan while a region off the
+// centre plays is an approximation: the note's zone keeps the sum at its start. A wider pan step rounds the key's pan.
+void TestPresetTrackPans()
+{
+    const TestArchive panned(PannedNotes(), 0, 127, PanBank());
+    // Without the wait for each note (0xC7 0): note 30 (the region at 0) or 60 (the region at 64) for 48 ticks, and a
+    // change of the track's pan 12 ticks into it.
+    const Bytes moved_pan = {0x81, 0x00, 0xC7, 0x00, 0x1E, 0x7F, 0x30, 0x80, 0x0C, 0xC0, 0x60, 0x80,
+                             0x24, 0x3C, 0x7F, 0x30, 0x80, 0x0C, 0xC0, 0x20, 0x80, 0x24, 0xFF};
+    const Bytes centred_moved_pan = {0x81, 0x00, 0xC7, 0x00, 0x3C, 0x7F, 0x30,
+                                     0x80, 0x0C, 0xC0, 0x60, 0x80, 0x24, 0xFF};
+    const TestArchive moved(moved_pan, 0, 127, PanBank());
+    const TestArchive centred_moved(centred_moved_pan, 0, 127, PanBank());
+    const Bytes odd_pan = {0x81, 0x00, 0xC0, 0x61, 0x1E, 0x7F, 0x0C, 0x80, 0x0C, 0xFF};
+    const TestArchive odd(odd_pan, 0, 127, PanBank());
+
+    const Performance p = Perform(panned.archive, {0});
+    const Performance moving = Perform(moved.archive, {0});
+    const Performance centred_moving = Perform(centred_moved.archive, {0});
+    const Performance stepped = Perform(odd.archive, {0}, {.pan_step = 2});
+    const Performance unstepped = Perform(odd.archive, {0});
+
+    std::vector<PresetKey> expected;
+    for (const uint8_t pan : kTrackPans)
+    {
+        expected.push_back({.track_pan = pan});
+    }
+    expected.push_back({.program = 1});
+    Check(p.presets == expected, "a preset of program 0 for each track pan, and program 1 at the centre");
+    Check(p.approximations.empty(), "no approximations when the track's pan stays through each note");
+    const std::string kMoved =
+        "track pan changed during a note of a region off the centre (its zones keep the note-on pan)";
+    Check(moving.approximations.size() == 1 && moving.approximations.contains(kMoved) &&
+              centred_moving.approximations.empty(),
+          "a change of the track's pan during a note: an approximation only for the region off the centre");
+    Check(stepped.presets == std::vector<PresetKey>{{.track_pan = 98}} &&
+              stepped.approximations.contains("track pan at a note's start in steps of 2 (the SoundFont's limits)"),
+          "a pan step of 2: 97 takes 98, an approximation");
+    Check(unstepped.presets == std::vector<PresetKey>{{.track_pan = 97}} && unstepped.approximations.empty(),
+          "a pan step of 1: 97 stays");
+}
+
+// A conversion of `bytecode` with PanBank.
+Conversion PanBankConversion(const Bytes& bytecode)
+{
+    const TestArchive test(bytecode, 0, 127, PanBank());
+
+    return ConvertSequence(test.archive, {0}, "BGM_TEST", {}, "xyz2midi");
+}
+
+// A pan command after a note, in the tick of the note. The driver runs every tick of a frame, then copies the pan of
+// the track to its channels, and only then works out the sum. The note sounds at the pan that its tick leaves, and the
+// preset key of the note contains that pan. Where no other preset is first used in the tick, the files are those of
+// the pan before the note. The conversion removes the preset of the first key of the note once no note plays it. A pan
+// command in a later tick moves the pan under the note (rule 2's approximation).
+void TestPanAfterANoteInItsTick()
+{
+    const Bytes kNoteThenPan = {0x81, 0x00, 0xC7, 0x00, 0x1E, 0x7F, 0x30, 0xC0, 0x60, 0x80, 0x30, 0xFF};
+    const Bytes kPanThenNote = {0x81, 0x00, 0xC7, 0x00, 0xC0, 0x60, 0x1E, 0x7F, 0x30, 0x80, 0x30, 0xFF};
+    const Bytes kLaterPan = {0x81, 0x00, 0xC7, 0x00, 0x1E, 0x7F, 0x30, 0x80, 0x01, 0xC0, 0x60, 0x80, 0x2F, 0xFF};
+    // Notes 30 and 31 (the region at 0) in one tick, with pan 0x20 between them and 0x60 after them.
+    const Bytes kTwoNotes = {0x81, 0x00, 0xC7, 0x00, 0x1E, 0x7F, 0x30, 0xC0, 0x20,
+                             0x1F, 0x7F, 0x30, 0xC0, 0x60, 0x80, 0x30, 0xFF};
+    const Bytes kPanThenTwoNotes = {0x81, 0x00, 0xC7, 0x00, 0xC0, 0x60, 0x1E, 0x7F,
+                                    0x30, 0x1F, 0x7F, 0x30, 0x80, 0x30, 0xFF};
+    // clang-format off
+    const Bytes kSecondTrack = {
+        0xFE, 0x03, 0x00,             // 0: tracks 0 and 1
+        0x93, 0x01, 0x14, 0x00, 0x00, // 3: track 1 starts at 0x14
+        0x81, 0x00,                   // 8: program 0
+        0xC7, 0x00,                   // 10: no wait after a note
+        0x1E, 0x7F, 0x30,             // 12: note 30 for 48 ticks
+        0xC0, 0x60,                   // 15: pan 0x60
+        0x80, 0x30,                   // 17: a wait of 48 ticks
+        0xFF,                         // 19
+        0x81, 0x01,                   // 20: program 1, centred, in the same tick
+        0x3C, 0x7F, 0x30,             // 22: note 60 for 48 ticks
+        0xFF,                         // 25
+    };
+    // clang-format on
+    const std::string kMoved =
+        "track pan changed during a note of a region off the centre (its zones keep the note-on pan)";
+    const PresetKey kPanned{.track_pan = 0x60};
+
+    const Conversion note_then_pan = PanBankConversion(kNoteThenPan);
+    const Conversion pan_then_note = PanBankConversion(kPanThenNote);
+    const Conversion later_pan = PanBankConversion(kLaterPan);
+    const Conversion two_notes = PanBankConversion(kTwoNotes);
+    const Conversion pan_then_two_notes = PanBankConversion(kPanThenTwoNotes);
+    const Conversion second_track = PanBankConversion(kSecondTrack);
+
+    const Performance& p = note_then_pan.performance;
+    Check(p.presets == std::vector<PresetKey>{kPanned} && p.approximations.empty(),
+          "note, pan: one preset, of track pan 0x60, and no approximation");
+    Check(ntdlib::testing::NoteStands(p) ==
+              std::vector<std::pair<PresetKey, int>>{{kPanned, ntdlib::sequence_export::PanController(0x60)}},
+          "note, pan: CC10 of 0x60 before the note-on");
+    Check(pan_then_note.performance.presets == std::vector<PresetKey>{kPanned} &&
+              ntdlib::testing::SameFiles(note_then_pan, pan_then_note),
+          "note, pan: the files of pan, note");
+    Check(later_pan.performance.presets == std::vector<PresetKey>{PresetKey{}} &&
+              later_pan.performance.approximations == std::map<std::string, uint32_t>{{kMoved, 1}},
+          "note, a wait of a tick, pan: the key of the first pan, and a moved pan");
+    Check(two_notes.performance.presets == std::vector<PresetKey>{kPanned} &&
+              two_notes.performance.approximations.empty() && ntdlib::testing::SameFiles(two_notes, pan_then_two_notes),
+          "two notes of a tick with pans between and after them: the files of the pan before both");
+    Check(second_track.performance.presets == std::vector<PresetKey>{{.program = 1}, kPanned} &&
+              ntdlib::testing::NoteStands(second_track.performance) ==
+                  std::vector<std::pair<PresetKey, int>>{{kPanned, ntdlib::sequence_export::PanController(0x60)},
+                                                         {{.program = 1}, 64}} &&
+              second_track.performance.approximations.empty(),
+          "a preset of a second track in the tick: the preset of the first key is removed, and the presets above it "
+          "move down");
+}
+
+// Strikes whose key changes at the end of their tick, against the same sequences with the pan before the note: the
+// same presets, keys of the presets and files. Note 30 plays at pan 0x60, and note 31 takes pan 0x20 after it in its
+// tick. Note 30 ends in that tick, but its preset event keeps the preset that note 31 leaves: the preset stays, with
+// key 30 alone. In a loop, each pass plays note 30 with pan 0x60 after it. The first pass starts from the initial pan
+// 0x40, and each later pass from pan 0x40 at the end of the pass before.
+void TestSettledStrikesAgainstPanFirst()
+{
+    const Bytes kLeftPresetPlayed = {0x81, 0x00, 0xC7, 0x00, 0xC0, 0x60, 0x1E, 0x7F, 0x18, 0x80,
+                                     0x18, 0x1F, 0x7F, 0x18, 0xC0, 0x20, 0x80, 0x18, 0xFF};
+    const Bytes kLeftPresetPanFirst = {0x81, 0x00, 0xC7, 0x00, 0xC0, 0x60, 0x1E, 0x7F, 0x18, 0x80,
+                                       0x18, 0xC0, 0x20, 0x1F, 0x7F, 0x18, 0x80, 0x18, 0xFF};
+    // The loop jumps back to offset 4.
+    const Bytes kLoop = {0x81, 0x00, 0xC7, 0x00, 0x1E, 0x7F, 0x30, 0xC0, 0x60, 0x80,
+                         0x18, 0xC0, 0x40, 0x80, 0x18, 0x94, 0x04, 0x00, 0x00};
+    const Bytes kLoopPanFirst = {0x81, 0x00, 0xC7, 0x00, 0xC0, 0x60, 0x1E, 0x7F, 0x30, 0x80,
+                                 0x18, 0xC0, 0x40, 0x80, 0x18, 0x94, 0x04, 0x00, 0x00};
+
+    const Conversion left_preset = PanBankConversion(kLeftPresetPlayed);
+    const Conversion left_preset_pan_first = PanBankConversion(kLeftPresetPanFirst);
+    const Conversion loop = PanBankConversion(kLoop);
+    const Conversion loop_pan_first = PanBankConversion(kLoopPanFirst);
+
+    Check(left_preset.performance.presets == std::vector<PresetKey>{{.track_pan = 0x60}, {.track_pan = 0x20}} &&
+              left_preset.performance.preset_keys == std::vector<std::set<uint8_t>>{{30}, {31}},
+          "a left preset that another note plays: the preset stays, with the key of that note alone");
+    ntdlib::testing::CheckAgainstPanFirst(left_preset, left_preset_pan_first, loop, loop_pan_first);
 }
 
 // The waves. A PCM wave plays at the rate of its timer: 16,756,991 Hz over the timer. The PSG's duty d holds its last
@@ -444,6 +692,158 @@ void TestPanLfoEndsLateInATick()
     Check(!levels.empty() && levels.front().tick == 0 &&
               ValueAtNote(p, 0, EventKind::kExpression, 64) == levels.front().value,
           "and at the track's level");
+}
+
+// A pan LFO on a note whose zone contains a part of the sum: a region off the centre, or a key of a track off the
+// centre. The zone contains the sum at the key's track pan (RegionZoneBalance). CC10 and CC11 give the rest of the
+// channel's pan in every frame. Together they play the driver's sum within half of CC10's step in position, and
+// within CC11's rounding in level. The tempo of 120 gives a tick every two frames. The pan of 48 and the depth of 64
+// swing the sum of the region at 127 from 80 up to its clamp at 127.
+void TestPanLfoOnASummedZone()
+{
+    struct Case
+    {
+        uint8_t key = 0;
+        int region = 0; // the region's pan as the driver reads it, from -64 to 63 with 0 at the centre
+        const char* what = "";
+    };
+    const std::array<Case, 2> kCases = {{
+        {.key = 100, .region = 63, .what = "a region at 127 on a track at 48"},
+        {.key = 60, .region = 0, .what = "a region at the centre under the key of a track at 48"},
+    }};
+
+    for (const Case& c : kCases)
+    {
+        // 0: a pan of 48; 2: the LFO moves the pan; 4: a depth of 64; 6: the note for 48 ticks; 9: a wait of 48 ticks;
+        // 11: the end.
+        const TestArchive test({0xC0, 0x30, 0xCC, 0x02, 0xCA, 0x40, c.key, 0x7F, 0x30, 0x80, 0x30, 0xFF}, 0, 127,
+                               PanBank());
+
+        // The driver's pan of the note's channel in each frame while the note is held, from the note's start.
+        ntdlib::ntr::ArchivePlayer player(test.archive);
+        player.Start({0});
+        std::vector<int> game;
+        for (int frame = 0; frame < 400; frame++)
+        {
+            player.RunFrame();
+            for (int ch = 0; ch < 16; ch++)
+            {
+                const ntdlib::ntr::snd::Channel& channel = player.Driver().GetChannel(ch);
+                if (channel.active && channel.envelope_stage != 3)
+                {
+                    game.push_back(channel.pan);
+                }
+            }
+        }
+
+        const Performance p = Perform(test.archive, {0});
+
+        // The file's CC10 and CC11 in each frame from the note's start: the last value at or before the frame.
+        const auto value_at = [&](EventKind kind, std::size_t frame)
+        {
+            int value = -1;
+            for (const seqlib::midi::TrackEvent& e : EventsOf(p, 0, kind))
+            {
+                if (std::lround(2.0 * (e.tick + e.after)) <= static_cast<long>(frame))
+                {
+                    value = e.value;
+                }
+            }
+
+            return value;
+        };
+
+        const ntdlib::sequence_export::ZoneBalance zone = RegionZoneBalance(c.region, 0x30);
+        bool positions = true;
+        bool levels = true;
+        for (std::size_t frame = 0; frame < game.size(); frame++)
+        {
+            const double position =
+                zone.position + seqlib::sf2::Cc10Position(value_at(EventKind::kPan, frame)) - PanPosition(game[frame]);
+            positions = positions && std::abs(position) <= 0.5 / 64.0 + 1e-12;
+            // Neither case takes CC11 above 127. A gain above 1 would cut the level of the whole MIDI file (R-12E),
+            // and a CC11 of 127 then fails this check.
+            const double expected = 127.0 * std::sqrt(PanGain(game[frame]) / zone.gain);
+            levels = levels && std::abs(value_at(EventKind::kExpression, frame) - expected) <= 0.5;
+        }
+
+        Check(p.presets == std::vector<PresetKey>{{.lfo_target = 2, .track_pan = 0x30}} && game.size() == 96,
+              std::string(c.what) + ": the key of the track's pan, and 96 frames of the note");
+        Check(positions, std::string(c.what) + ": the zone and CC10 give the driver's position in every frame");
+        Check(levels, std::string(c.what) + ": the zone and CC11 give the driver's level in every frame");
+    }
+}
+
+// Whether CC11 takes the same value for the gains `a` and `b` of the pan at every expression and volume from 1 to 127,
+// as SyncTrack and SendPanLfos work out its level without a fader.
+bool SameExpressions(double a, double b)
+{
+    if (std::sqrt(a) == std::sqrt(b))
+    {
+        return true;
+    }
+
+    const seqlib::midi::Recorder recorder;
+    for (int expression = 1; expression < 128; expression++)
+    {
+        for (int volume = 1; volume < 128; volume++)
+        {
+            const double level = expression * volume / 127.0;
+            if (recorder.Expression(level * std::sqrt(a)) != recorder.Expression(level * std::sqrt(b)))
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// ControllersOfSum against the driver's sum, over every region's pan r from -64 to 63 (as the driver reads it), track
+// pan q and sum s from 0 to 127. The zone is RegionZoneBalance(r, q), and the driver plays the sum clamp(q + r, 0, 127)
+// at the gain PanGain of it. At the strike, the sum is that of q: CC10 and CC11 are those that SyncTrack writes for the
+// track's pan. A delay or a depth of 0 then adds no event. While CC10 stays in its range, the zone and CC10 give the
+// position of any sum within half of CC10's step. The zone and CC11 give its gain. A sum further from the zone than
+// CC10 reaches puts CC10 at the nearest end (R-12E).
+void TestControllersOfSum()
+{
+    namespace pan = ntdlib::sequence_export;
+
+    bool strikes = true;
+    bool positions = true;
+    bool gains = true;
+    bool ends = true;
+    for (int r = -64; r < 64; r++)
+    {
+        for (int q = 0; q < 128; q++)
+        {
+            const pan::ZoneBalance zone = RegionZoneBalance(r, q);
+            const int strike = std::clamp(q + r, 0, 127);
+            const pan::SumControllers at_strike = pan::ControllersOfSum(PanPosition(strike), PanGain(strike), zone);
+            strikes =
+                strikes && at_strike.controller == pan::PanController(q) && SameExpressions(at_strike.gain, PanGain(q));
+
+            for (int s = 0; s < 128; s++)
+            {
+                const pan::SumControllers c = pan::ControllersOfSum(PanPosition(s), PanGain(s), zone);
+                const double rest = PanPosition(s) - zone.position;
+                gains = gains && std::abs(zone.gain * c.gain - PanGain(s)) < 1e-12;
+                if (rest < -1.0 || rest > 63.0 / 64.0)
+                {
+                    ends = ends && c.controller == (rest < 0.0 ? 0 : 127);
+                    continue;
+                }
+
+                const double position = zone.position + seqlib::sf2::Cc10Position(c.controller);
+                positions = positions && std::abs(position - PanPosition(s)) <= 0.5 / 64.0 + 1e-12;
+            }
+        }
+    }
+
+    Check(strikes, "at the strike, CC10 and CC11 are those of the track's pan");
+    Check(positions, "the zone and CC10 give the position of every sum within half of CC10's step");
+    Check(gains, "the zone and CC11 give the gain of every sum");
+    Check(ends, "a sum past the range of CC10 puts CC10 at the nearest end");
 }
 
 // The performer. The driver's tempo of 120 adds 120 a frame, and a tick takes 240: a tick every two frames.
@@ -870,15 +1270,22 @@ void TestStolenChannel()
 int main()
 {
     TestPanLaw();
+    TestSummedPans();
+    TestKeyTrackPan();
     TestEnvelopes();
     TestPresetZones();
     TestWaves();
     TestTimerTuning();
     TestPanLfo();
     TestPanLfoEndsLateInATick();
+    TestPanLfoOnASummedZone();
+    TestControllersOfSum();
     TestPerform();
     TestChanges();
     TestStolenChannel();
+    TestPresetTrackPans();
+    TestPanAfterANoteInItsTick();
+    TestSettledStrikesAgainstPanFirst();
 
     return xsflib::testing::Summary("DS conversion");
 }

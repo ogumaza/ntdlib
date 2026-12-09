@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,8 @@
 #include "seqlib/sf2/writer.h"
 #include "seqlib/sfz/track_file.h"
 #include "xsflib/binary.h"
+
+#include "ntdlib/sequence_export/linear_pan.h"
 
 namespace ntdlib::sequence_export
 {
@@ -134,6 +137,32 @@ void CollectWarnings(Conversion& c, const seqlib::midi::MidiReport& midi, const 
     c.warnings.insert(c.warnings.end(), builder.begin(), builder.end());
     c.warnings.insert(c.warnings.end(), banks.begin(), banks.end());
     c.warnings.insert(c.warnings.end(), c.performance.warnings.begin(), c.performance.warnings.end());
+}
+
+// The step of the pans in the presets' keys (KeyTrackPan) at which a sequence's SoundFont `sf` fits the format's
+// limits. A preset for each pan that a strike's tick leaves can pass them. `attempt(step)` performs the sequence with
+// the step and builds `sf`, the conversion's other files and its warnings in `warnings`. It returns whether a preset's
+// key takes a pan off the centre. The step starts at `step` and doubles while `sf` passes the limits and a key takes a
+// pan off the centre, up to kWidestPanStep, where every key takes the centre. A wider step than `step` then adds a
+// warning to `warnings`. Returns the step of the last attempt.
+template <typename Attempt>
+int SettlePanStep(int step, const seqlib::sf2::SoundFont& sf, const Attempt& attempt,
+                  std::vector<std::string>& warnings)
+{
+    int settled = step;
+    while (attempt(settled) && !seqlib::sf2::FitsWriteLimits(sf) && settled < kWidestPanStep)
+    {
+        settled = std::min(std::max(settled, 1) * 2, kWidestPanStep);
+    }
+    if (settled > std::max(step, 1))
+    {
+        const std::string kWhat =
+            "a preset for each pan doesn't fit in a SoundFont. The presets use the pans rounded to "
+            "steps of ";
+        warnings.push_back(kWhat + std::to_string(settled));
+    }
+
+    return settled;
 }
 
 // Runs `convert` and returns its Conversion. `errors` lists the errors that the input's reader has collected, and the

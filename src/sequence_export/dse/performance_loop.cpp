@@ -383,6 +383,8 @@ Performance Performer::Run()
         }
     }
 
+    // Last, once the passes have their preset events: PassStartAt took the next pass's presets before EndPerformance.
+    detail::DropLeftPresets(s_.out, s_.left_presets);
     detail::AddRecorderNotes(s_.out, s_.recorder);
     WarnOfSilentNotes();
 

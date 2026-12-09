@@ -37,6 +37,7 @@
 #include "ntdlib/sequence_export/convert.h"
 #include "ntdlib/sequence_export/dse/instruments.h"
 #include "ntdlib/sequence_export/dse/performance.h"
+#include "ntdlib/sequence_export/linear_pan.h"
 
 namespace ntdlib::sequence_export::dse
 {
@@ -61,8 +62,16 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
 // ("b1 p5 #2").
 std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys);
 
-// The zone's level against full level, in amplitude: the square of its volume, and the gain of its pan against the
-// centre's (PanGainOf). On the DS, a zone off the centre plays above full level.
+// `zone`'s part of the pan that the driver plays: the sum of its split's pan and its channel's pan (dse::VoicePan),
+// against the part's pan that CC10 and CC11 contain (SummedPanZone), by the pan law of the zone's build (PanPositionOf,
+// PanGainOf and PanControllerOf). With a part at the centre, the zone's position and gain are those of its split's pan
+// against the pan at the centre.
+ntdlib::sequence_export::ZoneBalance ZoneBalanceOf(const PresetZone& zone);
+
+// The zone's level against full level, in amplitude: the square of its volume, and the gain of ZoneBalanceOf. On the
+// DS, a zone whose sum is further off the centre than its part plays above full level. In the revolution build, a zone
+// whose sum is nearer the centre than its part plays up to 0.7 dB above full level, and its SoundFont zone stops at
+// full level (ZoneHeadroomDb).
 double ZoneLevel(const PresetZone& zone);
 
 // The most in dB that a zone of the SoundFont can play above its level: the cut that its attenuation contains before it

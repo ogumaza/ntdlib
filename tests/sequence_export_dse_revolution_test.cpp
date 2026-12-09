@@ -115,13 +115,13 @@ Bytes WiiBank()
                                {2, files::Program(2, 0x7F, {}, {{.wave = 3, .pan = 0x20}}, kBig)}});
 }
 
-// A conductor at 120 BPM that waits 96 ticks, and a track that plays key 60 of `program` for 96 ticks with a send of
-// 0x50 to bus A.
-std::vector<Bytes> WiiTracks(uint8_t program)
+// A conductor at 120 BPM that waits 96 ticks, and a track that plays key 60 of `program` for 96 ticks at the channel's
+// pan `pan` with a send of 0x50 to bus A.
+std::vector<Bytes> WiiTracks(uint8_t program, uint8_t pan = 0x40)
 {
     return {files::Join({{0, 0, 0, 0, 0xA4, 0x78, 0x92, 0x60, 0x98}}),
             files::Join({{1, 1, 0, 0},
-                         {0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F, 0xE8, 0x40, 0xCB, 0x00, 0x50, 0xA0, 0x05},
+                         {0xA9, 0x7F, 0xAA, 0x00, 0xAC, program, 0xE0, 0x7F, 0xE8, pan, 0xCB, 0x00, 0x50, 0xA0, 0x05},
                          files::Note(0x7F, 0, 0, 0x60, 1),
                          {0x92, 0x60, 0x98}})};
 }
@@ -129,8 +129,8 @@ std::vector<Bytes> WiiTracks(uint8_t program)
 // A big-endian song of WiiTracks and the Wii's bank, read.
 struct WiiFiles
 {
-    explicit WiiFiles(uint8_t program)
-        : song(ntdlib::dse::Song::Parse(files::SongFile(WiiTracks(program), ByteOrder::kBig))),
+    explicit WiiFiles(uint8_t program, uint8_t pan = 0x40)
+        : song(ntdlib::dse::Song::Parse(files::SongFile(WiiTracks(program, pan), ByteOrder::kBig))),
           bank(ntdlib::dse::WaveBank::Parse(WiiBank()))
     {
     }
@@ -424,16 +424,20 @@ void TestBusAEffectHasNoTime()
 }
 
 // A split's pan and level in the SoundFont of the revolution build: pan 0x20 at -0.4992 × 500, and an attenuation of
-// 2.5 times the gain against the centre's. The centre's zone takes no attenuation.
+// 2.5 times the gain against the centre's. The centre's zone takes no attenuation. The split at 0x20 under a channel
+// at 0x60 plays at the centre, 1.003 / 0.925 of its part: its zone stops at full level, an approximation.
 void TestZonePans()
 {
     const WiiFiles side(2);
     const WiiFiles centre(1);
+    const WiiFiles summed(2, 0x60);
     const PerformOptions options = {.build = kRevolution, .tick_microseconds = kAxTick};
     const Conversion side_c = ConvertSequence(side.Get(), "side", options, kProgram);
     const Conversion centre_c = ConvertSequence(centre.Get(), "centre", options, kProgram);
+    const Conversion summed_c = ConvertSequence(summed.Get(), "summed", options, kProgram);
     CheckFiles(side_c, "the song at pan 0x20");
     CheckFiles(centre_c, "the song at the centre");
+    CheckFiles(summed_c, "the split at 0x20 under a channel at 0x60");
 
     const double gain = PanGainOf(kRevolution, 0x20) / PanGainOf(kRevolution, 64);
     const auto expected = std::pair<int, int>{-250, static_cast<int>(std::lround(2.5 * -200.0 * std::log10(gain)))};
@@ -445,6 +449,17 @@ void TestZonePans()
           "the centre without a cut");
     Check(side_c.sfz.files.size() == 1 && side_c.sfz.files[0].text.find(" pan=-49.9") != std::string::npos,
           "the SFZ region of pan 0x20 at SSD's position");
+
+    constexpr char kAboveFull[] = "zone above full level (stops at full level in SoundFont)";
+    const std::vector<std::pair<int, int>> summed_zones = PansAndAttenuations(summed_c.sf2, "w32512_3");
+    Check(PanGainOf(kRevolution, 64) > PanGainOf(kRevolution, 0x60) && !summed_zones.empty() &&
+              std::ranges::all_of(summed_zones, [](const auto& z) { return z.second == 0; }),
+          "a zone above full level: no attenuation");
+    Check(summed_c.performance.approximations.contains(kAboveFull) &&
+              summed_c.performance.approximations.at(kAboveFull) == 1 &&
+              !side_c.performance.approximations.contains(kAboveFull) &&
+              !centre_c.performance.approximations.contains(kAboveFull),
+          "the zone above full level is an approximation, and only there");
 }
 
 // The times in ms of the note-offs of a performance.

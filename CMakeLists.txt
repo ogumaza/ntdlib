@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.1.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.2.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -50,7 +50,7 @@ endif()
 # seqlib, for ntdlib::sequence_export and the steps. The project that uses ntdlib adds seqlib first. A build of ntdlib
 # alone takes the copy that xsflib adds from its submodule, or finds an installed seqlib.
 if (NTDLIB_EXPORT_STEPS AND NOT TARGET seqlib::seqlib)
-    find_package(seqlib 2.3 REQUIRED)
+    find_package(seqlib 2.4 REQUIRED)
 endif()
 
 if (NTDLIB_TESTS)
@@ -693,9 +693,10 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_zone_low_pass ntdlib::sequence_export)
     if (NTDLIB_TESTS)
         # These tests read private headers of sequence_export: the Wii's wii_pan.h, the zones' low-passes in
-        # sf2_build.h and zone_low_pass.h, and the DS pass test's list in ntr/stands.h.
+        # sf2_build.h and zone_low_pass.h, the DS pass test's list in ntr/stands.h, and the zone of a DS region's pan in
+        # ntr/region_zone.h.
         foreach (test IN ITEMS revolution revolution_loops revolution_filters revolution_files resampling zone_low_pass
-                               ntr_loops)
+                               ntr ntr_loops)
             target_include_directories(ntdlib_sequence_export_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
         endforeach()
     endif()

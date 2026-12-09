@@ -140,9 +140,6 @@ private:
     std::map<uint32_t, std::set<std::pair<int, int>>> notes_; // by preset: each note's key and velocity
 };
 
-// Whether `sf` stays within the SoundFont format's limits of 65,535 zones, generators and modulators.
-bool FitsSoundFont(const seqlib::sf2::SoundFont& sf);
-
 // Names presets by bank slot and program ("b0 p12"), or by program alone ("p12") without `bank_slots`. Adds a number
 // when different track settings produce several presets from the same instrument (seqlib::sf2::PresetNames).
 std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys, bool bank_slots);

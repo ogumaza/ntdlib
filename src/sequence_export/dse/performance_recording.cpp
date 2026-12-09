@@ -24,6 +24,41 @@ void Performer::SyncTempo()
     s_.recorder.SetTempo(s_.out, s_.tick, 60000.0 / s_.ms_per_tick / s_.out.timebase);
 }
 
+void Performer::SettleStrikes()
+{
+    const bool oldest = ntdlib::dse::RulesOf(options_.build) == ntdlib::dse::Build::kOldest;
+    for (auto& [number, note] : s_.notes)
+    {
+        if (!note.settling)
+        {
+            continue;
+        }
+
+        // The driver sets the voices' pans once the sequence's ticks have run.
+        note.settling = false;
+        const int pan = oldest ? note.strike_pan : ChannelPan(note.track);
+        note.strike_pan = static_cast<uint8_t>(pan);
+        PresetKey key = s_.out.presets[note.preset];
+        const bool off_centre = !options_.linear_pans && PlaysOffCentre(key.bank, key.program);
+        if (off_centre && KeyTrackPan(pan, options_.pan_step) != pan)
+        {
+            note.start_lines["channel pan at a note's start in steps of " + std::to_string(options_.pan_step) +
+                             " (the SoundFont's limits)"]++;
+        }
+
+        // The note-on moves to the preset of the new key, as if the strike had taken it.
+        if (off_centre && KeyTrackPan(pan, options_.pan_step) != key.channel_pan)
+        {
+            key.channel_pan = static_cast<uint8_t>(KeyTrackPan(pan, options_.pan_step));
+            note.preset =
+                detail::MoveNoteToPreset(s_, s_.out, note.track, note.part, note.id, note.key, note.preset, key);
+        }
+
+        const auto velocity = static_cast<uint8_t>(std::clamp<int>(note.event.velocity, 1, 127));
+        note.zones = ListZones(key, note.preset, note.key, velocity, note.start_lines);
+    }
+}
+
 void Performer::SyncChannels(double after)
 {
     const int count = std::min(Driver().ChannelCount(), kMidiTracks);
@@ -58,6 +93,27 @@ void Performer::SyncChannel(int number, double after)
                               kAxFullLevel),
                   127))
             : uint8_t{0};
+
+    // A note keeps the zones of the part's pan that its strike's tick leaves (SettleStrikes), and CC10 and CC11 follow
+    // the channel. A note of a split off the centre then plays the sum of the split's pan and the channel's pan only
+    // while the channel stays at that pan. A change in the strike's tick doesn't count. The voices of the oldest build
+    // keep their pan (PartPan), and files for a mixer that pans linearly keep the pans apart.
+    const auto off_centre = [](const ZoneFit& zone)
+    {
+        return zone.pan != 0x40;
+    };
+    if (!options_.linear_pans && ntdlib::dse::RulesOf(options_.build) != ntdlib::dse::Build::kOldest)
+    {
+        for (auto& [number_of_note, note] : s_.notes)
+        {
+            if (note.track == number && !note.settling && !note.pan_reported && note.strike_pan != channel_pan &&
+                std::ranges::any_of(note.zones, off_centre))
+            {
+                note.pan_reported = true;
+                Approximate(kMovedPanLine);
+            }
+        }
+    }
 
     // The part that new notes go to, and every part on which a note of the channel sounds. The voices that release
     // follow the channel's settings, as MIDI's notes do. The oldest build's voices keep the pan that they start with: a
@@ -892,6 +948,8 @@ void Performer::EndFrame()
         s_.frame++;
         return;
     }
+
+    SettleStrikes();
 
     // A voice that the driver has freed, stopped or given to another note no longer plays its note. The notes leave
     // their parts once every voice that goes on has its volume: a voice that sounds again in this tick keeps its part

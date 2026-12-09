@@ -85,7 +85,7 @@ struct Envelope
 };
 
 // A zone of a preset: a region of the program's instrument, the keys that play it, its envelope with the track's
-// values, and its tuning in cents (KeyTuning, TunedZones).
+// values, its tuning in cents (KeyTuning, TunedZones), and the track's pan of the preset's key (PresetKey::track_pan).
 struct PresetZone
 {
     uint8_t low_key = 0;
@@ -93,12 +93,16 @@ struct PresetZone
     sdat::Region region;
     Envelope envelope;
     int tuning = 0;
+    uint8_t track_pan = 64;
 };
 
 // The zones of `key`'s program in `bank`. A drum set gives each of its keys a zone, and a key split each of its ranges
 // of keys. A region that plays nothing has no zone: one of no type, a dummy, or one that plays the wave at an address
 // that the game's code sets (InstrumentType::kDirectPcm).
 std::vector<PresetZone> PresetZones(const sdat::Bank& bank, const PresetKey& key);
+
+// Whether a zone of program `program` of `bank` has a region whose pan isn't the centre, 64 (PresetZones).
+bool PlaysOffCentre(const sdat::Bank& bank, uint16_t program);
 
 // `zone`, in runs of its keys that take one tuning (KeyTuning) when a channel plays `wave`, each run a zone of its own.
 // The SoundFont's zones and the SFZ files' regions then play each key at the channel's rate, within half a cent. Where

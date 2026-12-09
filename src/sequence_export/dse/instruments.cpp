@@ -609,6 +609,7 @@ std::vector<PresetZone> PresetZones(const ntdlib::dse::WaveBank& bank, const Pre
             zone.volume = static_cast<uint8_t>(program[4] * split.Volume() / 127);
             zone.pan = split.Pan();
             zone.build = key.build;
+            zone.channel_pan = key.channel_pan;
 
             // The oldest build plays a split's multiplier of 16 or more as 1 (0x020C44B4 in Luminous Arc's ARM9
             // binary).

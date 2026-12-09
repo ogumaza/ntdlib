@@ -313,7 +313,8 @@ std::string RegionLine(const TunedZone& tuned, const SfzSamples::Wave& wave, dou
     const double volume = level > 0.0 ? 20.0 * std::log10(level) + VolumeShiftDb(shapes, z) + gain_db : -144.0;
     s += seqlib::sfz::VolumeOpcode(volume) + VelocityCurve(z, shapes);
 
-    const double pan = std::clamp(100.0 * PanPositionOf(z.build, z.pan), -100.0, 100.0);
+    // A pan beyond ±100 stays as it is: the player adds CC10's pan to it.
+    const double pan = 100.0 * ZoneBalanceOf(z).position;
     if (std::abs(pan) >= 0.05)
     {
         s += " pan=" + Number(pan, 1);

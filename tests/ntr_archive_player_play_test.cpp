@@ -206,6 +206,9 @@ void TestMutes()
     std::vector<ntr::SoundOutput> set_up;
     player.RunFrame(set_up);
     XSFLIB_CHECK(!Silent(set_up));
+    std::vector<ntr::SoundOutput> set_up_later;
+    player.RunFrame(set_up_later);
+    XSFLIB_CHECK(!Silent(set_up_later));
     player.MuteTrack(0, 0, false);
     player.Restore(snapshot);
     XSFLIB_CHECK(!player.IsTrackMuted(0, 0));
@@ -299,6 +302,152 @@ void TestMeters()
 
     XSFLIB_CHECK(ErrorOf<std::out_of_range>([&] { other.MeterTracks(16); }) == "no player 16");
     XSFLIB_CHECK(ErrorOf<std::out_of_range>([&] { other.TrackPeaks(16); }) == "no track 16");
+}
+
+// A sequence whose track 1 takes the channel of track 0's note while that note is in its release. Both tracks may take
+// only channel 4.
+const Bytes kTakenChannel = {
+    0xFE, 0x03, 0x00,             // 0: tracks 0 and 1
+    0x93, 0x01, 0x0E, 0x00, 0x00, // 3: track 1 starts at 0x0E
+    0x3C, 0x7F, 0x18,             // 8: key 60, 24 ticks
+    0x80, 0x60,                   // 11: a wait of 96 ticks
+    0xFF,                         // 13
+    0x80, 0x1E,                   // 14: a wait of 30 ticks
+    0x43, 0x7F, 0x18,             // 16: key 67, 24 ticks, on channel 4
+    0x80, 0x60,                   // 19: a wait of 96 ticks
+    0xFF,                         // 21
+};
+constexpr int kTakenChannelFrames = 500;
+
+ntr::GameSettings TakenChannelSettings()
+{
+    ntr::GameSettings settings;
+    settings.track_channels = {{.tracks = 0x3, .channels = 1u << 4}};
+
+    return settings;
+}
+
+// What a player of kTakenChannel gives: each frame's samples and the peaks of the meters of tracks 0 and 1, the frame
+// whose driver frame plays track 1's note, and the frame whose driver frame starts the note's voice. The start is the
+// driver's write of the start bit to channel 4's control register.
+struct TakenChannelRender
+{
+    std::vector<std::vector<ntr::SoundOutput>> frames;
+    std::vector<std::array<std::array<int32_t, 2>, 2>> peaks;
+    int take = -1;
+    int start = -1;
+};
+
+// Plays kTakenChannel with the tracks in `muted` muted and every track metered. A snapshot of the player in frame
+// `saved` is restored at the end and played to the end again, in place of the first pass from that frame on.
+TakenChannelRender RenderTakenChannel(std::initializer_list<int> muted, int saved = -1)
+{
+    const Bytes file = ArchiveFile(kTakenChannel, 100);
+    const sdat::Archive archive = sdat::Archive::Parse(file);
+    ntr::ArchivePlayer player(archive);
+    TakenChannelRender render;
+    int frame = 0;
+    player.on_note = [&render, &frame](const snd::NoteEvent& note)
+    {
+        if (note.track == 1 && note.channel == 4 && render.take < 0)
+        {
+            render.take = frame;
+        }
+    };
+
+    player.on_sound_access = [&render, &frame](const ntr::RegisterAccess& access)
+    {
+        const bool started = access.write && access.address == ntr::ChannelRegister(4, 3) && (access.value & 0x80);
+        if (started && render.take >= 0 && render.start < 0)
+        {
+            render.start = frame;
+        }
+    };
+
+    for (const int track : muted)
+    {
+        player.MuteTrack(0, track, true);
+    }
+    player.MeterTracks(0);
+    player.Start({0}, TakenChannelSettings());
+
+    std::optional<ntr::ArchivePlayer::Snapshot> snapshot;
+    const auto play_to_end = [&]
+    {
+        for (; frame < kTakenChannelFrames; frame++)
+        {
+            if (frame == saved && !snapshot)
+            {
+                snapshot = player.Save(nullptr);
+            }
+
+            std::vector<ntr::SoundOutput> samples;
+            player.RunFrame(samples);
+            render.frames.push_back(std::move(samples));
+            render.peaks.push_back({player.TrackPeaks(0), player.TrackPeaks(1)});
+        }
+    };
+    play_to_end();
+    if (snapshot)
+    {
+        player.Restore(*snapshot);
+        frame = saved;
+        render.frames.resize(static_cast<std::size_t>(saved));
+        render.peaks.resize(static_cast<std::size_t>(saved));
+        play_to_end();
+    }
+
+    return render;
+}
+
+// Where a note takes a channel from another track's note, the channel belongs to the old track until the driver starts
+// the new note's voice, in the frame after the note. A muted track then sends no sample of its note after the take, and
+// the other track's release sounds whole. The meters follow the same tracks, and so does a snapshot taken before the
+// take or between the take and the start.
+void TestTakenChannel()
+{
+    const TakenChannelRender played = RenderTakenChannel({});
+    const TakenChannelRender old_muted = RenderTakenChannel({0});
+    const TakenChannelRender new_muted = RenderTakenChannel({1});
+
+    // The old voice sounds through the frame whose driver frame starts the new voice. The new voice sounds from the
+    // next frame on.
+    XSFLIB_CHECK(played.take > 10 && played.start == played.take + 1);
+    if (played.start < 0 || played.take <= 10)
+    {
+        return;
+    }
+
+    const auto start = static_cast<std::size_t>(played.start);
+    XSFLIB_CHECK(!Silent(played.frames[start]) && !Silent(played.frames[start + 1]));
+    bool old_whole = true;
+    bool old_silent = true;
+    for (std::size_t frame = 0; frame <= start; frame++)
+    {
+        old_whole = old_whole && new_muted.frames[frame] == played.frames[frame];
+        old_silent = old_silent && Silent(old_muted.frames[frame]);
+    }
+    bool new_whole = true;
+    bool new_silent = true;
+    for (std::size_t frame = start + 1; frame < played.frames.size(); frame++)
+    {
+        new_whole = new_whole && old_muted.frames[frame] == played.frames[frame];
+        new_silent = new_silent && Silent(new_muted.frames[frame]);
+    }
+    XSFLIB_CHECK(old_whole && old_silent && new_whole && new_silent);
+
+    // Each meter shows its track's voice alone.
+    XSFLIB_CHECK(played.peaks[start][0] != kNoPeaks && played.peaks[start][1] == kNoPeaks);
+    XSFLIB_CHECK(played.peaks[start + 1][0] == kNoPeaks && played.peaks[start + 1][1] != kNoPeaks);
+
+    // A snapshot taken before the note keeps the channel's tracks. So does one taken between the note and the start of
+    // its voice, where the track of the channel differs from the track of the note.
+    const TakenChannelRender restored = RenderTakenChannel({1}, played.take - 10);
+    XSFLIB_CHECK(restored.frames == new_muted.frames && restored.peaks == new_muted.peaks);
+    const TakenChannelRender between_new = RenderTakenChannel({1}, played.take + 1);
+    XSFLIB_CHECK(between_new.frames == new_muted.frames && between_new.peaks == new_muted.peaks);
+    const TakenChannelRender between_old = RenderTakenChannel({0}, played.take + 1);
+    XSFLIB_CHECK(between_old.frames == old_muted.frames && between_old.peaks == old_muted.peaks);
 }
 
 // Frames without mixing leave the player where mixed frames do.
@@ -638,6 +787,7 @@ int RunTests()
     TestNotes();
     TestMutes();
     TestMeters();
+    TestTakenChannel();
     TestFramesWithoutMixing();
     TestHang();
 

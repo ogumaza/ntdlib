@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -54,6 +55,41 @@ inline Bytes TestBank()
     });
 }
 
+// A bank of pans, by program:
+//   0: a key split up to keys 40, 80 and 127: wave 0 at pans 0, 64 and 127
+//   1: wave 0 at the centre
+inline Bytes PanBank()
+{
+    return files::Bank({
+        {.type = 17, .split_keys = {40, 80, 127}, .regions = {{.pan = 0}, {}, {.pan = 127}}},
+        {.type = 1},
+    });
+}
+
+// The pans of the tracks that kPannedNotes plays program 0 at. 96 puts a zone at 0 beyond full left.
+inline constexpr std::array<uint8_t, 4> kTrackPans = {0, 64, 96, 127};
+
+// The keys that play the regions of PanBank's program 0, from the region at 0 to the region at 127.
+inline constexpr std::array<uint8_t, 3> kRegionKeys = {30, 60, 100};
+
+// Program 0 on a track at each pan of kTrackPans: notes 30, 60 and 100 for 12 ticks each, a wait of 12 ticks after
+// each. Then program 1 on a track at 0: note 60 for 12 ticks, a wait of 12 ticks, and the end.
+inline Bytes PannedNotes()
+{
+    Bytes bytecode = {0x81, 0x00};
+    for (const uint8_t pan : kTrackPans)
+    {
+        bytecode.insert(bytecode.end(), {0xC0, pan});
+        for (const uint8_t key : kRegionKeys)
+        {
+            bytecode.insert(bytecode.end(), {key, 0x7F, 0x0C, 0x80, 0x0C});
+        }
+    }
+    bytecode.insert(bytecode.end(), {0x81, 0x01, 0xC0, 0x00, 0x3C, 0x7F, 0x0C, 0x80, 0x0C, 0xFF});
+
+    return bytecode;
+}
+
 // The waves: 0, a PCM8 square at about 32,768 Hz that loops from its start, and 1, eight PCM16 samples at about
 // 16,384 Hz that play once. A wave's length is its loop's start and length, in 32-bit words.
 inline Bytes TestWaveArchive()
@@ -94,8 +130,9 @@ inline Bytes TestArchiveBytes(const Bytes& bytecode, const std::string& name = "
 
 struct TestArchive
 {
-    explicit TestArchive(const Bytes& bytecode, uint16_t channels = 0, uint8_t volume = 127)
-        : bytes(TestArchiveBytes(bytecode, "BGM_TEST", channels, volume)), archive(sdat::Archive::Parse(bytes))
+    explicit TestArchive(const Bytes& bytecode, uint16_t channels = 0, uint8_t volume = 127,
+                         const Bytes& bank = TestBank())
+        : bytes(TestArchiveBytes(bytecode, "BGM_TEST", channels, volume, bank)), archive(sdat::Archive::Parse(bytes))
     {
     }
 

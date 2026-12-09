@@ -133,7 +133,23 @@ uint16_t DecayRate(int value)
     return static_cast<uint16_t>(0x1E00 / (126 - value));
 }
 
+// `pan` scaled by a track's pan range `range`, out of 127 (Driver::UpdateTrackChannels, Driver::StepChannels).
+int32_t ScaledPan(int32_t pan, int range)
+{
+    return range != 127 ? (pan * range + 0x40) >> 7 : pan;
+}
+
 } // namespace
+
+int TrackChannelPan(const Track& track)
+{
+    return std::clamp(ScaledPan(track.pan, track.pan_range) + track.external_pan, -128, 127);
+}
+
+int ChannelPan(int pan, int pan_range, int user_pan)
+{
+    return std::clamp(ScaledPan(pan, pan_range) + user_pan + 0x40, 0, 127);
+}
 
 uint16_t ChannelVolume(int level)
 {
@@ -520,12 +536,7 @@ void Driver::StepChannels(bool step)
             break;
         }
 
-        pan += channel.initial_pan;
-        if (channel.pan_range != 127)
-        {
-            pan = (pan * channel.pan_range + 0x40) >> 7;
-        }
-        pan += channel.user_pan;
+        pan = ChannelPan(pan + channel.initial_pan, channel.pan_range, channel.user_pan);
 
         if (channel.envelope_stage == kRelease && volume <= kSilent)
         {
@@ -549,7 +560,6 @@ void Driver::StepChannels(bool step)
         {
             timer &= 0xFFFC;
         }
-        pan = std::clamp(pan + 0x40, 0, 127);
 
         if (new_volume != channel.volume)
         {

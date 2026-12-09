@@ -13,8 +13,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -189,7 +192,94 @@ struct FrameState
     std::vector<double> tick_ms; // each tick's nominal time
     uint64_t last_sound_frame = 0;
     double last_change_ms = 0.0; // the time of the last note-on or setting
+
+    // The presets of the first keys of the strikes that took another key at their tick's end, for DropLeftPresets.
+    std::vector<uint32_t> left_presets;
 };
+
+// Moves the note-on of the recorder's note `note` on part `part` of MIDI track `track`, recorded in the current tick,
+// from preset `first` to the preset of `key` (Recorder::ChangeNotePreset), as if its strike had taken that key. MIDI
+// key `midi_key` joins the keys of the new preset, and `first` joins FrameState::left_presets (DropLeftPresets).
+// Returns the index of the new preset. `Out` is a performance with `presets` and `preset_keys` by the preset's index.
+template <typename Out, typename Key>
+uint32_t MoveNoteToPreset(FrameState& state, Out& out, int track, uint8_t part, uint32_t note, uint8_t midi_key,
+                          uint32_t first, const Key& key)
+{
+    const uint32_t preset = seqlib::midi::PresetIndex(out.presets, key);
+    out.preset_keys.resize(out.presets.size());
+    out.preset_keys[preset].insert(midi_key);
+    seqlib::midi::TrackOutput& output = state.outputs[static_cast<std::size_t>(track)];
+    if (!state.recorder.ChangeNotePreset(out, output, state.tick, part, note, preset))
+    {
+        throw std::logic_error("the recorder has no preset of note " + std::to_string(note) + " in tick " +
+                               std::to_string(state.tick));
+    }
+    state.left_presets.push_back(first);
+
+    return preset;
+}
+
+// Settles the presets that strikes left when they took another key at their tick's end (FrameState::left_presets). The
+// keys of each such preset become the keys of the note-ons that still play it. A preset that no preset event selects
+// any more is removed, and the preset events of the presets above it are renumbered. Without left presets, nothing
+// changes. `Out` is a performance with `presets` and `preset_keys` by the preset's index.
+template <typename Out>
+void DropLeftPresets(Out& out, const std::vector<uint32_t>& left)
+{
+    using seqlib::midi::EventKind;
+    if (left.empty())
+    {
+        return;
+    }
+
+    // The presets that preset events select, and the keys of the note-ons of each left preset.
+    const std::set<uint32_t> listed(left.begin(), left.end());
+    std::set<uint32_t> selected;
+    std::map<uint32_t, std::set<uint8_t>> keys;
+    for (const std::vector<seqlib::midi::TrackEvent>& events : out.tracks)
+    {
+        std::map<uint8_t, uint32_t> parts;
+        for (const seqlib::midi::TrackEvent& e : events)
+        {
+            if (e.kind == EventKind::kPreset)
+            {
+                parts[e.part] = e.preset;
+                selected.insert(e.preset);
+            }
+            else if (const auto plays = parts.find(e.part);
+                     e.kind == EventKind::kNoteOn && plays != parts.end() && listed.contains(plays->second))
+            {
+                keys[plays->second].insert(e.key);
+            }
+        }
+    }
+    for (const uint32_t preset : listed)
+    {
+        out.preset_keys[preset] = keys[preset];
+    }
+
+    // Remove the highest first. The indexes below it then stay valid.
+    for (auto preset = listed.rbegin(); preset != listed.rend(); ++preset)
+    {
+        if (selected.contains(*preset))
+        {
+            continue;
+        }
+
+        out.presets.erase(out.presets.begin() + *preset);
+        out.preset_keys.erase(out.preset_keys.begin() + *preset);
+        for (std::vector<seqlib::midi::TrackEvent>& events : out.tracks)
+        {
+            for (seqlib::midi::TrackEvent& e : events)
+            {
+                if (e.kind == EventKind::kPreset && e.preset > *preset)
+                {
+                    e.preset--;
+                }
+            }
+        }
+    }
+}
 
 // Plays the copy that a probe makes of a performer on, one frame at a time through `advance`. `advance` returns false
 // once the sequence has ended. The copy plays on to tick `until` and kProbeSeconds at most. Where `enough` isn't 0, it

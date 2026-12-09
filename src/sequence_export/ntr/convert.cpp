@@ -5,10 +5,12 @@
 //
 // Each zone takes its region's keys, sample, root key, pan and envelope. A region's keys split into runs that each take
 // the tuning at which the driver's timer plays them (TunedZones). The DS pans linearly, and its level falls off the
-// sides. A zone's attenuation gives the level at its pan against the level at the centre (PanGain). The level of the
-// track's pan goes in CC11 (the performer). A zone panned off the centre then plays above full level. Every zone of
-// every SoundFont takes the cut of a zone panned fully to one side (PanCut), and the SFZ files keep the level. Presets
-// that MIDI channel 10 plays also get a copy in bank 128. Synthesizers look for drums there.
+// sides. The driver adds a region's pan to the track's pan. CC10 and CC11 contain the position and the level of the
+// track's pan (the performer). A zone contains the rest of the sum: its position against the position of CC10, and its
+// level against the level of CC11 (ZoneBalanceOf). A zone whose sum is further off the centre than its track then plays
+// above full level. Every zone of every SoundFont takes the cut of a zone panned fully to one side (PanCut), and the
+// SFZ files keep the level. Presets that MIDI channel 10 plays also get a copy in bank 128. Synthesizers look for drums
+// there.
 
 #include "ntdlib/sequence_export/ntr/convert.h"
 
@@ -18,6 +20,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -40,6 +43,7 @@
 #include "ntdlib/sequence_export/ntr/instruments.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
 #include "sequence_export/ntr/bank_programs.h"
+#include "sequence_export/ntr/region_zone.h"
 #include "sequence_export/sf2_build.h"
 
 namespace ntdlib::sequence_export::ntr
@@ -94,8 +98,9 @@ sf2::Zone RegionZone(const PresetZone& z, uint16_t sample, bool loop, double qui
     const Sf2Envelope e = ConvertEnvelope(z.envelope, build);
     sf2::ZoneValues values;
     values.keys = {z.low_key, z.high_key};
-    values.attenuation = quieter - 200.0 * std::log10(ZoneGain(z));
-    values.pan = std::clamp(static_cast<int>(std::lround(500.0 * PanPosition(z.region.pan))), -500, 500);
+    const ntdlib::sequence_export::ZoneBalance balance = ZoneBalanceOf(z);
+    values.attenuation = quieter - 200.0 * std::log10(balance.gain);
+    values.pan = static_cast<int>(std::lround(500.0 * balance.position));
     values.attack = e.attack;
     values.hold = e.hold;
     values.decay = e.decay;
@@ -196,11 +201,59 @@ std::optional<uint8_t> ArchiveVolume(const sdat::Archive& archive, const ntdlib:
     return parsed.sequences[*sequence.archived].volume;
 }
 
+// The SoundFont of a sequence's performance: a preset for each preset of the performance, named `names`, and the copies
+// that MIDI channel 10 plays. SoundFont zones can't amplify their samples. Every zone takes the cut of a zone panned
+// fully to one side. Only the keys that the sequence plays take their timer's tuning, and the other keys join their
+// runs (TunedZones). A zone for each run of keys of one tuning over every key comes near SoundFont's limit of 65,535
+// generators in a large sequence. Adds the builder's warnings to `warnings`.
+sf2::SoundFont SequenceSoundFont(const Performance& perf, const seqlib::midi::MidiReport& midi, BankSet& banks,
+                                 const std::vector<std::string>& names, const snd::Build& build,
+                                 std::vector<std::string>& warnings)
+{
+    const double quieter = ntdlib::sequence_export::PanCut();
+
+    sf2::SoundFont sf;
+    SoundFontSamples samples(sf);
+    for (std::size_t i = 0; i < perf.presets.size(); i++)
+    {
+        const PresetKey& key = perf.presets[i];
+        if (banks.Bank() != nullptr && PresetZones(*banks.Bank(), key).empty())
+        {
+            warnings.push_back(names[i] + ": bank " + std::to_string(perf.bank) +
+                               " has no instrument that plays for program " + std::to_string(key.program));
+        }
+        const std::set<uint8_t> none;
+        const std::set<uint8_t>& keys = i < perf.preset_keys.size() ? perf.preset_keys[i] : none;
+        sf2::AddInstrumentPreset(sf, static_cast<uint32_t>(i), names[i],
+                                 PresetInstrument(banks, samples, key, names[i], quieter, build, &keys));
+    }
+    for (const uint32_t index : midi.channel_10_presets)
+    {
+        sf2::AddChannel10Copy(sf, index, warnings);
+    }
+
+    return sf;
+}
+
 } // namespace
+
+ntdlib::sequence_export::ZoneBalance ZoneBalanceOf(const PresetZone& zone)
+{
+    // The driver reads a region's pan as a signed byte from the centre (Driver::ReadInstrument).
+    return RegionZoneBalance(static_cast<int8_t>(zone.region.pan - 0x40), zone.track_pan);
+}
+
+ntdlib::sequence_export::ZoneBalance RegionZoneBalance(int region_offset, int track_pan)
+{
+    const int sum = snd::ChannelPan(region_offset, 127, track_pan - 64);
+
+    return ntdlib::sequence_export::SummedPanZone(PanPosition(sum), PanGain(sum), PanController(track_pan),
+                                                  PanGain(track_pan));
+}
 
 double ZoneGain(const PresetZone& zone)
 {
-    return PanGain(zone.region.pan) / PanGain(64);
+    return ZoneBalanceOf(zone).gain;
 }
 
 double LfoHz(uint8_t speed)
@@ -222,46 +275,37 @@ std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys)
 Conversion ConvertSequence(const sdat::Archive& archive, const ntdlib::ntr::SequenceRef& sequence,
                            const std::string& name, const PerformOptions& options, const std::string& program)
 {
+    // A preset for each pan of a track at a strike can pass the SoundFont's limits. The performance then takes the
+    // tracks' pans in wider steps until the SoundFont fits (SettlePanStep).
     Conversion c;
-    c.performance = Perform(archive, sequence, options);
-
-    // The driver runs a tick at the start of a later frame than MIDI's tempo puts it.
-    const seqlib::midi::MidiReport midi =
-        ntdlib::sequence_export::WriteMidiFile(c, name, {seqlib::midi::FrameTiming::kFrameStart});
-
-    // SoundFont zones can't amplify their samples. Every zone takes the cut of a zone panned fully to one side. Only
-    // the keys that the sequence plays take their timer's tuning, and the other keys join their runs (TunedZones). A
-    // zone for each run of keys of one tuning over every key comes near SoundFont's limit of 65,535 generators in a
-    // large sequence.
-    BankSet banks(archive, c.performance.bank);
-    const double quieter = ntdlib::sequence_export::PanCut();
-
+    seqlib::midi::MidiReport midi;
+    std::optional<BankSet> banks;
     sf2::SoundFont sf;
-    SoundFontSamples samples(sf);
     std::vector<std::string> warnings;
-    const std::vector<std::string> names = PresetNames(c.performance.presets);
-    for (std::size_t i = 0; i < c.performance.presets.size(); i++)
+    std::vector<std::string> names;
+    const auto attempt = [&](int step)
     {
-        const PresetKey& key = c.performance.presets[i];
-        if (banks.Bank() != nullptr && PresetZones(*banks.Bank(), key).empty())
-        {
-            warnings.push_back(names[i] + ": bank " + std::to_string(c.performance.bank) +
-                               " has no instrument that plays for program " + std::to_string(key.program));
-        }
-        const std::set<uint8_t> none;
-        const std::set<uint8_t>& keys = i < c.performance.preset_keys.size() ? c.performance.preset_keys[i] : none;
-        sf2::AddInstrumentPreset(sf, static_cast<uint32_t>(i), names[i],
-                                 PresetInstrument(banks, samples, key, names[i], quieter, options.build, &keys));
-    }
-    for (const uint32_t index : midi.channel_10_presets)
-    {
-        sf2::AddChannel10Copy(sf, index, warnings);
-    }
+        PerformOptions perform = options;
+        perform.pan_step = step;
+        c = Conversion{};
+        c.performance = Perform(archive, sequence, perform);
+
+        // The driver runs a tick at the start of a later frame than MIDI's tempo puts it.
+        midi = ntdlib::sequence_export::WriteMidiFile(c, name, {seqlib::midi::FrameTiming::kFrameStart});
+
+        banks.emplace(archive, c.performance.bank);
+        warnings.clear();
+        names = PresetNames(c.performance.presets);
+        sf = SequenceSoundFont(c.performance, midi, *banks, names, options.build, warnings);
+
+        return std::ranges::any_of(c.performance.presets, [](const PresetKey& key) { return key.track_pan != 64; });
+    };
+    ntdlib::sequence_export::SettlePanStep(options.pan_step, sf, attempt, warnings);
 
     ntdlib::sequence_export::WriteSoundFont(c, sf, name, "Converted by " + program + " from sequence " + name + ".",
                                             program);
-    c.sfz = BuildSfz(c.performance, midi, banks, options.build, name, names, program);
-    ntdlib::sequence_export::CollectWarnings(c, midi, warnings, banks.Warnings());
+    c.sfz = BuildSfz(c.performance, midi, *banks, options.build, name, names, program);
+    ntdlib::sequence_export::CollectWarnings(c, midi, warnings, banks->Warnings());
 
     // The SDK plays a sequence of volume 0 silent (StartCommands in ntr/archive_player.h), and the files do too.
     if (ArchiveVolume(archive, sequence) == 0)

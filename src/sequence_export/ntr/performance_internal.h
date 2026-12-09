@@ -39,6 +39,7 @@
 #include "sequence_export/bend_changes.h"
 #include "sequence_export/lengths.h"
 #include "sequence_export/ntr/frame_performer.h"
+#include "sequence_export/ntr/region_zone.h"
 #include "sequence_export/ntr/stands.h"
 
 namespace ntdlib::sequence_export::ntr
@@ -90,16 +91,10 @@ int32_t BendUnits(const snd::Track& track)
     return pitch + track.external_pitch;
 }
 
-// A track's pan, from 0 to 127 with 64 at the centre (Driver::UpdateTrackChannels).
+// A track's pan, from 0 to 127 with 64 at the centre (snd::TrackChannelPan).
 int TrackPan(const snd::Track& track)
 {
-    int32_t pan = track.pan;
-    if (track.pan_range != 127)
-    {
-        pan = (pan * track.pan_range + 0x40) >> 7;
-    }
-    pan += track.external_pan;
-    return std::clamp(64 + pan, 0, 127);
+    return std::clamp(64 + snd::TrackChannelPan(track), 0, 127);
 }
 
 // The faders of a track and its player, in 0.1 dB (Driver::UpdateTrackChannels). The player's fader holds the level
@@ -160,6 +155,12 @@ struct Voice
     uint32_t struck = 0;
     int strike_range = 0;
     int32_t last_bend = 0;
+
+    // The track's pan that the strike's tick leaves (TrackPan), and whether a change of it during the note is counted.
+    // Until the tick's end the note is settling: its key and strike_pan have the pan at its command (SettleStrikes).
+    uint8_t strike_pan = 64;
+    bool pan_reported = false;
+    bool settling = false;
 };
 
 // The command that a track ran last, for the editor's stretches: whether it ran one, the offset after it, and its kind.
@@ -272,8 +273,18 @@ private:
     void RecordCommand(int number, const snd::Track& track);
     void RecordMix(int number, const snd::Track& track);
 
-    // Records the settings of each track after the commands of the last tick.
+    // Records the settings of each track after the commands of the last tick. The strikes of the tick settle first.
     void SyncTracks();
+
+    // Sets the key of each strike of the last tick to the pan that the tick leaves on the track (Voice::settling). A
+    // strike of a program with a region off the centre whose key then contains another pan moves its note-on to the
+    // preset of the new key (Recorder::ChangeNotePreset), and adds the preset of the first key to
+    // FrameState::left_presets.
+    void SettleStrikes();
+
+    // Counts the approximation of a key's pan in steps (PerformOptions::pan_step) for a strike of `key` at the track's
+    // pan `pan`, for a program with a region off the centre.
+    void CountPanStep(const PresetKey& key, int pan);
     void SyncTrack(int number, const snd::Track& track);
     void SyncTempo();
 
@@ -296,6 +307,11 @@ private:
     // The pan, from 0 to 127, that CC10 gives `channel`'s voice: the track's pan in the channel, moved as far as the
     // channel's LFO moves the channel's pan.
     int LfoPan(int channel) const;
+
+    // The value of CC10 and the gain for CC11 of the voice on `channel` under its LFO. A voice of a region at the
+    // centre under the default key takes LfoPan and its level. Any other voice's zone contains a part of the sum at the
+    // key's track pan (RegionZoneBalance). CC10 and CC11 then give the rest of the channel's pan (ControllersOfSum).
+    ntdlib::sequence_export::SumControllers PanLfoControllers(int channel) const;
 
     // Records `kind` at `value` for track `number`'s part `part`, `after` the last tick, if the part's last value of it
     // is another (Recorder::SendSetting). Returns true if it was recorded.
@@ -406,6 +422,8 @@ private:
     // By the start and end of a pass that passed the pass test: the strikes that the test left out, whose twins got no
     // channel (Strikes::unstarted).
     std::map<std::pair<uint32_t, uint32_t>, std::size_t> excused_;
+    // By the program of the sequence's bank: whether it plays a region off the centre (PlaysOffCentre).
+    std::vector<bool> off_centre_;
 };
 
 } // namespace

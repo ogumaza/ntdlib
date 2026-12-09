@@ -118,6 +118,14 @@ inline Conversion ConvertEffect(const TestFiles& test, const Bytes& track, const
     return ConvertSequence(effect, "fx_000", options, kProgram);
 }
 
+// `song` on `test`'s banks, converted with `options`.
+inline Conversion ConvertSong(const TestFiles& test, const ntdlib::dse::Song& song, const PerformOptions& options = {})
+{
+    SequenceFiles input = test.Song();
+    input.song = &song;
+    return ConvertSequence(input, "song", options, kProgram);
+}
+
 // The ticks and keys of a track's note-offs.
 inline std::vector<std::pair<uint32_t, int>> NoteOffs(const Performance& p, std::size_t track)
 {

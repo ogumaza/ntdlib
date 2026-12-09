@@ -23,6 +23,7 @@
 #include "seqlib/sf2/samples.h"
 #include "seqlib/sf2/soundfont.h"
 #include "seqlib/sf2/units.h"
+#include "seqlib/sf2/writer.h"
 
 #include "ntdlib/sequence_export/conversion.h"
 #include "ntdlib/sequence_export/convert.h"
@@ -474,31 +475,6 @@ double SoundFontCut(Performance& perf, const RegionVolumeFunction& volume_of)
 namespace
 {
 
-// The SoundFont format numbers the zones, generators and modulators of its instruments and of its presets with 16
-// bits. A file holds at most 65,535 of each.
-constexpr std::size_t kSoundFontLimit = 0xffff;
-
-// The zones of some of a SoundFont's instruments or presets, with their generators and modulators.
-struct ZoneCount
-{
-    std::size_t zones = 0;
-    std::size_t generators = 0;
-    std::size_t modulators = 0;
-};
-
-// Adds `zones` to `count`. Returns whether the count stays within the format's limits.
-bool AddZones(ZoneCount& count, const std::vector<sf2::Zone>& zones)
-{
-    count.zones += zones.size();
-    for (const sf2::Zone& zone : zones)
-    {
-        count.generators += zone.generators.size();
-        count.modulators += zone.modulators.size();
-    }
-
-    return count.zones <= kSoundFontLimit && count.generators <= kSoundFontLimit && count.modulators <= kSoundFontLimit;
-}
-
 // Splits the presets of `sf` into runs that each fit in a SoundFont. Preset k plays instrument k. Returns the index
 // after each run's last preset. A preset whose instrument exceeds the limits by itself takes a run of its own. The
 // SoundFont's writer then refuses it.
@@ -506,22 +482,22 @@ std::vector<std::size_t> SoundFontRuns(const sf2::SoundFont& sf)
 {
     std::vector<std::size_t> ends;
     std::size_t start = 0;
-    ZoneCount instruments;
-    ZoneCount presets;
+    sf2::ZoneRecords instruments;
+    sf2::ZoneRecords presets;
     for (std::size_t k = 0; k < sf.presets.size(); k++)
     {
-        ZoneCount more_instruments = instruments;
-        ZoneCount more_presets = presets;
-        const bool instruments_fit = AddZones(more_instruments, sf.instruments[k].zones);
-        const bool presets_fit = AddZones(more_presets, sf.presets[k].zones);
-        if ((!instruments_fit || !presets_fit) && k > start)
+        sf2::ZoneRecords more_instruments = instruments;
+        sf2::ZoneRecords more_presets = presets;
+        more_instruments.Add(sf.instruments[k].zones);
+        more_presets.Add(sf.presets[k].zones);
+        if ((!more_instruments.Fits() || !more_presets.Fits()) && k > start)
         {
             ends.push_back(k);
             start = k;
             more_instruments = {};
             more_presets = {};
-            AddZones(more_instruments, sf.instruments[k].zones);
-            AddZones(more_presets, sf.presets[k].zones);
+            more_instruments.Add(sf.instruments[k].zones);
+            more_presets.Add(sf.presets[k].zones);
         }
         instruments = more_instruments;
         presets = more_presets;
@@ -532,23 +508,6 @@ std::vector<std::size_t> SoundFontRuns(const sf2::SoundFont& sf)
 }
 
 } // namespace
-
-bool FitsSoundFont(const sf2::SoundFont& sf)
-{
-    ZoneCount instruments;
-    ZoneCount presets;
-    bool fits = true;
-    for (const sf2::Instrument& instrument : sf.instruments)
-    {
-        fits = AddZones(instruments, instrument.zones) && fits;
-    }
-    for (const sf2::Preset& preset : sf.presets)
-    {
-        fits = AddZones(presets, preset.zones) && fits;
-    }
-
-    return fits;
-}
 
 std::vector<BankSoundFont> BankSoundFonts(sf2::SoundFont& whole, std::span<const uint32_t> programs,
                                           const std::function<sf2::SoundFont(std::span<const uint32_t>)>& part,

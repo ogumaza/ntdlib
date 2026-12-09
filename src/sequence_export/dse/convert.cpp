@@ -6,16 +6,18 @@
 // Each zone takes its split's keys, velocities, sample, pan and envelope. A split's keys split into runs that each take
 // the tuning at which the voice's timer plays them (TunedZones). A sequence's SoundFont tunes only the keys that the
 // sequence plays. A zone for each run of keys of one tuning over every key could pass SoundFont's limit of 65,535
-// generators in a large sequence. A bank's SoundFonts and every SFZ file tune every key. A zone's attenuation gives its
-// volume and the level at its pan against the level at the centre (linear_pan.h). The level of the channel's pan goes
-// in CC11 (the performer). A zone panned off the centre then plays above full level. Every zone of every SoundFont
-// takes the cut of a zone at full volume panned fully to one side (PanCut), and the SFZ files keep the level. For a
-// mixer that pans linearly (PerformOptions::linear_pans), a zone keeps the pan of its split and plays at its volume,
-// with no cut. A zone's velocity modulators give the volume LFO's shift and swing at velocities below 127
-// (AddVelocityModulators). For a target that plays no volume LFO (PerformOptions::volume_lfos_as_mean_power), a split
-// becomes a zone for each range of velocities whose mean power stays within 1 dB (MeanPowerRanges). The SoundFont then
-// holds no volume LFO. A zone can't play above full level, and the mean power stops at the zone's headroom
-// (ZoneHeadroomDb). Presets that MIDI channel 10 plays also get a copy in bank 128. Synthesizers look for drums there.
+// generators in a large sequence. A bank's SoundFonts and every SFZ file tune every key. The driver adds a split's pan
+// to the channel's pan. CC10 and CC11 contain the position and the level of the part's pan (the performer). A zone
+// contains the rest of the sum: its position against the position of CC10, and its level against the level of CC11
+// (ZoneBalanceOf, linear_pan.h). A zone's attenuation gives its volume and that level. A zone whose sum is further off
+// the centre than its part then plays above full level. Every zone of every SoundFont takes the cut of a zone at full
+// volume panned fully to one side (PanCut), and the SFZ files keep the level. For a mixer that pans linearly
+// (PerformOptions::linear_pans), a zone keeps the pan of its split and plays at its volume, with no cut. A zone's
+// velocity modulators give the volume LFO's shift and swing at velocities below 127 (AddVelocityModulators). For a
+// target that plays no volume LFO (PerformOptions::volume_lfos_as_mean_power), a split becomes a zone for each range of
+// velocities whose mean power stays within 1 dB (MeanPowerRanges). The SoundFont then holds no volume LFO. A zone can't
+// play above full level, and the mean power stops at the zone's headroom (ZoneHeadroomDb). Presets that MIDI channel 10
+// plays also get a copy in bank 128. Synthesizers look for drums there.
 
 #include "ntdlib/sequence_export/dse/convert.h"
 
@@ -141,14 +143,14 @@ sf2::Zone RegionZone(const TunedZone& tuned, uint16_t sample, bool loop, double 
     const ZoneTuning& tuning = tuned.tuning;
     const Sf2Envelope e = ConvertEnvelope(z.envelope, tick_microseconds);
     const double headroom = ZoneHeadroomDb(z, target.linear_pans);
-    const double position = target.linear_pans ? LinearPanPosition(z.pan) : PanPositionOf(z.build, z.pan);
     sf2::ZoneValues values;
     values.keys = {z.low_key, z.high_key};
     values.velocities = {z.low_velocity, z.high_velocity};
     values.attenuation = std::isfinite(headroom)
                              ? std::clamp<double>(10.0 * (headroom - lfo_db), 0.0, sf2::kMaxCentibels)
                              : double{sf2::kMaxCentibels};
-    values.pan = std::clamp(static_cast<int>(std::lround(500.0 * position)), -500, 500);
+    values.pan = target.linear_pans ? static_cast<int>(std::lround(500.0 * LinearPanPosition(z.pan)))
+                                    : static_cast<int>(std::lround(500.0 * ZoneBalanceOf(z).position));
     values.attack = e.attack;
     values.hold = e.hold;
     values.decay = e.decay;
@@ -238,11 +240,66 @@ private:
     std::map<std::pair<uint16_t, uint16_t>, std::optional<Sample>> samples_;
 };
 
+// The SoundFont of a sequence's performance for `target`: a preset for each preset of the performance, named `names`,
+// and the copies that MIDI channel 10 plays. Only the keys that the sequence plays take their timer's tuning, and the
+// other keys join their runs (TunedZones). Adds the builder's warnings to `warnings`.
+sf2::SoundFont SequenceSoundFont(const Performance& perf, const seqlib::midi::MidiReport& midi, BankSet& banks,
+                                 const std::vector<std::string>& names, ZoneTarget target,
+                                 std::vector<std::string>& warnings)
+{
+    sf2::SoundFont sf;
+    SoundFontSamples samples(sf);
+    for (std::size_t i = 0; i < perf.presets.size(); i++)
+    {
+        const PresetKey& key = perf.presets[i];
+        const std::vector<LfoShape> shapes = PresetLfos(key, perf.tick_microseconds);
+        sf2::Instrument instrument;
+        instrument.name = names[i];
+        instrument.zones.push_back(GlobalZone(shapes, target));
+        const ntdlib::dse::WaveBank* bank = banks.Bank(key.bank);
+        const std::vector<PresetZone> zones = bank != nullptr ? PresetZones(*bank, key) : std::vector<PresetZone>{};
+        if (zones.empty())
+        {
+            warnings.push_back(names[i] + ": bank " + std::to_string(key.bank) +
+                               " has no split that plays for program " + std::to_string(key.program));
+        }
+        const std::set<uint8_t> none;
+        const std::set<uint8_t>& keys = i < perf.preset_keys.size() ? perf.preset_keys[i] : none;
+        for (const PresetZone& z : zones)
+        {
+            if (const auto sample = samples.Get(banks, key.bank, z.wave))
+            {
+                for (const TunedZone& tuned : TunedZones(CentredZone(z, shapes, false), sample->rate, &keys))
+                {
+                    AddTunedZones(instrument, tuned, sample->id, sample->loop, shapes, perf.tick_microseconds, target);
+                }
+            }
+        }
+
+        sf2::AddInstrumentPreset(sf, static_cast<uint32_t>(i), names[i], std::move(instrument));
+    }
+    for (const uint32_t index : midi.channel_10_presets)
+    {
+        sf2::AddChannel10Copy(sf, index, warnings);
+    }
+
+    return sf;
+}
+
 } // namespace
+
+ntdlib::sequence_export::ZoneBalance ZoneBalanceOf(const PresetZone& zone)
+{
+    const int sum = ntdlib::dse::VoicePan(zone.pan, zone.channel_pan, 0);
+
+    return ntdlib::sequence_export::SummedPanZone(PanPositionOf(zone.build, sum), PanGainOf(zone.build, sum),
+                                                  PanControllerOf(zone.build, zone.channel_pan),
+                                                  PanGainOf(zone.build, zone.channel_pan));
+}
 
 double ZoneLevel(const PresetZone& zone)
 {
-    return VolumeLevel(zone) * PanGainOf(zone.build, zone.pan) / PanGainOf(zone.build, 64);
+    return VolumeLevel(zone) * ZoneBalanceOf(zone).gain;
 }
 
 double ZoneHeadroomDb(const PresetZone& zone, bool linear_pans)
@@ -272,58 +329,36 @@ Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, 
 Conversion ConvertSequence(const SequenceFiles& files, const std::string& name, const PerformOptions& options,
                            const std::string& program, const std::map<uint16_t, std::string>& sfz_bank_names)
 {
-    Conversion c;
-    c.performance = Perform(files, options);
-
-    // The driver runs a tick of the sequence in a later tick of its own than MIDI's tempo puts it.
-    const seqlib::midi::MidiReport midi =
-        ntdlib::sequence_export::WriteMidiFile(c, name, {seqlib::midi::FrameTiming::kFrameStart});
-
-    // SoundFont zones can't amplify their samples. Every zone takes the cut of a zone at full volume panned fully to
-    // one side. A zone for a mixer that pans linearly plays at its volume, and takes none (ZoneHeadroomDb).
+    // A preset for each pan of a part at a strike can pass the SoundFont's limits. The performance then takes the
+    // parts' pans in wider steps until the SoundFont fits (SettlePanStep). SoundFont zones can't amplify their samples.
+    // Every zone takes the cut of a zone at full volume panned fully to one side. A zone for a mixer that pans linearly
+    // plays at its volume, and takes none (ZoneHeadroomDb).
     BankSet banks(files);
     const ZoneTarget target{.linear_pans = options.linear_pans,
                             .volume_lfos_as_mean_power = options.volume_lfos_as_mean_power,
                             .one_velocity_range = options.one_velocity_range};
-
+    Conversion c;
+    seqlib::midi::MidiReport midi;
     sf2::SoundFont sf;
-    SoundFontSamples samples(sf);
     std::vector<std::string> warnings;
-    const std::vector<std::string> names = PresetNames(c.performance.presets);
-    for (std::size_t i = 0; i < c.performance.presets.size(); i++)
+    std::vector<std::string> names;
+    const auto attempt = [&](int step)
     {
-        const PresetKey& key = c.performance.presets[i];
-        const std::vector<LfoShape> shapes = PresetLfos(key, c.performance.tick_microseconds);
-        sf2::Instrument instrument;
-        instrument.name = names[i];
-        instrument.zones.push_back(GlobalZone(shapes, target));
-        const ntdlib::dse::WaveBank* bank = banks.Bank(key.bank);
-        const std::vector<PresetZone> zones = bank != nullptr ? PresetZones(*bank, key) : std::vector<PresetZone>{};
-        if (zones.empty())
-        {
-            warnings.push_back(names[i] + ": bank " + std::to_string(key.bank) +
-                               " has no split that plays for program " + std::to_string(key.program));
-        }
-        const std::set<uint8_t> none;
-        const std::set<uint8_t>& keys = i < c.performance.preset_keys.size() ? c.performance.preset_keys[i] : none;
-        for (const PresetZone& z : zones)
-        {
-            if (const auto sample = samples.Get(banks, key.bank, z.wave))
-            {
-                for (const TunedZone& tuned : TunedZones(CentredZone(z, shapes, false), sample->rate, &keys))
-                {
-                    AddTunedZones(instrument, tuned, sample->id, sample->loop, shapes, c.performance.tick_microseconds,
-                                  target);
-                }
-            }
-        }
+        PerformOptions perform = options;
+        perform.pan_step = step;
+        c = Conversion{};
+        c.performance = Perform(files, perform);
 
-        sf2::AddInstrumentPreset(sf, static_cast<uint32_t>(i), names[i], std::move(instrument));
-    }
-    for (const uint32_t index : midi.channel_10_presets)
-    {
-        sf2::AddChannel10Copy(sf, index, warnings);
-    }
+        // The driver runs a tick of the sequence in a later tick of its own than MIDI's tempo puts it.
+        midi = ntdlib::sequence_export::WriteMidiFile(c, name, {seqlib::midi::FrameTiming::kFrameStart});
+
+        warnings.clear();
+        names = PresetNames(c.performance.presets);
+        sf = SequenceSoundFont(c.performance, midi, banks, names, target, warnings);
+
+        return std::ranges::any_of(c.performance.presets, [](const PresetKey& key) { return key.channel_pan != 64; });
+    };
+    ntdlib::sequence_export::SettlePanStep(options.pan_step, sf, attempt, warnings);
 
     ntdlib::sequence_export::WriteSoundFont(
         c, sf, name, "Converted by " + program + (files.effects ? " from sound effect " : " from song ") + name + ".",

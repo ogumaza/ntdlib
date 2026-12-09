@@ -461,6 +461,16 @@ struct Track
     int channels = -1; // the first channel of the track's list
 };
 
+// The pan, from -128 for the left to 127 for the right with 0 at the centre, that `track` gives its channels
+// (Channel::user_pan, Driver::UpdateTrackChannels): its pan scaled by its pan range, plus its external pan.
+int TrackChannelPan(const Track& track);
+
+// The pan, from 0 for the left to 127 for the right with 64 at the centre, at which the sound unit plays a channel
+// (Driver::StepChannels). `pan` is the channel's LFO plus its region's pan (Channel::initial_pan), from -64 for the
+// left with 0 at the centre. The driver scales it by the track's pan range `pan_range`, adds the track's pan `user_pan`
+// (TrackChannelPan), and clamps the sum.
+int ChannelPan(int pan, int pan_range, int user_pan);
+
 // A player (SNDPlayer).
 struct Player
 {

@@ -179,9 +179,7 @@ void Driver::State::UpdateVoices()
         }
         if (voice.flags & 0x40)
         {
-            int32_t pan = voice.wave_pan - 0x40 + channel.pan + (voice.lfos.outputs[3] >> 6);
-            pan = std::clamp(pan, 0, 0x7F);
-            voice.pan = tables::kPanCurve[pan];
+            voice.pan = tables::kPanCurve[VoicePan(voice.wave_pan, channel.pan, voice.lfos.outputs[3])];
         }
     }
 }
@@ -424,9 +422,7 @@ void Driver::State::UpdateRevolutionVoices()
         }
         if (voice.flags & 0x40)
         {
-            // The output mode of stereo maps each pan to itself (0x801461B4).
-            const int32_t pan = voice.wave_pan - 0x40 + channel.pan + (voice.lfos.outputs[3] >> 6);
-            voice.pan_index = static_cast<uint8_t>(std::clamp(pan, 0, 0x7F));
+            voice.pan_index = static_cast<uint8_t>(VoicePan(voice.wave_pan, channel.pan, voice.lfos.outputs[3]));
         }
         if (voice.flags & 0x80)
         {
@@ -1126,6 +1122,11 @@ std::array<uint16_t, 2> RevolutionMix(uint16_t level, uint8_t pan)
     const std::size_t at = 2 * std::min<std::size_t>(pan, 0x7F);
     return {static_cast<uint16_t>(Wrap(int64_t{level} * tables::kRevolutionPanLevels[at]) / 0x8000),
             static_cast<uint16_t>(Wrap(int64_t{level} * tables::kRevolutionPanLevels[at + 1]) / 0x8000)};
+}
+
+int VoicePan(int wave_pan, int channel_pan, int lfo_output)
+{
+    return std::clamp(wave_pan - 0x40 + channel_pan + (lfo_output >> 6), 0, 0x7F);
 }
 
 int32_t VoiceTimer(uint16_t pitch, uint8_t format)

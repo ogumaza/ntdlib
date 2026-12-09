@@ -1483,8 +1483,7 @@ void TestPassEndsAtLoopEnd()
     files.song = &song;
     Check(LoopTicks(files, 1, 2100) == std::vector<int>{994, 1988}, "dse::Player: track 1 loops every 994 ticks");
 
-    const Conversion c =
-        ConvertSequence(files, "song", {.tick_microseconds = ntdlib::dse::Driver::kSlowTickMicroseconds}, kProgram);
+    const Conversion c = ConvertSong(test, song, {.tick_microseconds = ntdlib::dse::Driver::kSlowTickMicroseconds});
     const Performance& p = c.performance;
     Check(p.loop && p.loop->start == 0 && p.loop->end == 994 && p.end_tick == 994, "the loop: the first pass");
 
@@ -1857,7 +1856,7 @@ void TestDoubledNoteAtTheLoop()
     SequenceFiles single_files = test.Song();
     single_files.song = &single;
 
-    const Conversion c = ConvertSequence(files, "song", {}, kProgram);
+    const Conversion c = ConvertSong(test, doubled);
     const Performance& p = c.performance;
 
     Check(TickRenders(files, 300) == TickRenders(single_files, 300),
@@ -2068,7 +2067,7 @@ void TestTakenStrike(TakenStrike kind)
             std::ranges::all_of(out, [](const ntdlib::ntr::SoundOutput& s) { return s.right == 0x200; }));
     }
     const std::vector<int> driver_ticks = DriverTicksOfTrack(files, kTicks);
-    const Conversion c = ConvertSequence(files, "song", {}, kProgram);
+    const Conversion c = ConvertSong(test, song);
     const Performance& p = c.performance;
 
     if (kind == TakenStrike::kRefused)

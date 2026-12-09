@@ -84,6 +84,7 @@ void Performer::SyncTempo()
 
 void Performer::SyncTracks()
 {
+    SettleStrikes();
     SyncTempo();
     for (int number = 0; number < snd::kTracksPerPlayer; number++)
     {
@@ -92,6 +93,47 @@ void Performer::SyncTracks()
             SyncTrack(number, *track);
             RecordMix(number, *track);
         }
+    }
+}
+
+void Performer::SettleStrikes()
+{
+    for (Voice& v : s_.voices)
+    {
+        if (!v.settling)
+        {
+            continue;
+        }
+
+        // The driver copies the pan of the track to the channel once the ticks of the frame have run. The strike of a
+        // track that has ended keeps the pan of its command here. The driver gives the channel the last pan of the
+        // track at the release.
+        v.settling = false;
+        const snd::Track* track = TrackOf(v.track);
+        const int pan = track != nullptr && track->active ? TrackPan(*track) : v.strike_pan;
+        v.strike_pan = static_cast<uint8_t>(pan);
+        CountPanStep(v.preset, pan);
+        if (v.preset.program >= off_centre_.size() || !off_centre_[v.preset.program] ||
+            KeyTrackPan(pan, options_.pan_step) == v.preset.track_pan)
+        {
+            continue;
+        }
+
+        // The note-on moves to the preset of the new key, as if the strike had taken it.
+        PresetKey key = v.preset;
+        key.track_pan = static_cast<uint8_t>(KeyTrackPan(pan, options_.pan_step));
+        const uint32_t first = seqlib::midi::PresetIndex(s_.out.presets, v.preset);
+        detail::MoveNoteToPreset(s_, s_.out, v.track, v.part, v.note, v.key, first, key);
+        v.preset = key;
+    }
+}
+
+void Performer::CountPanStep(const PresetKey& key, int pan)
+{
+    if (key.program < off_centre_.size() && off_centre_[key.program] && KeyTrackPan(pan, options_.pan_step) != pan)
+    {
+        Approximate("track pan at a note's start in steps of " + std::to_string(options_.pan_step) +
+                    " (the SoundFont's limits)");
     }
 }
 
@@ -147,6 +189,20 @@ void Performer::SyncTrack(int number, const snd::Track& track)
         {
             int& range = s_.strikes.slides[{number, v.struck}];
             range = std::max(range, v.strike_range);
+        }
+    }
+
+    // A held note keeps the zones of the track's pan that its strike's tick leaves, and CC10 and CC11 follow the track.
+    // A note of a region off the centre then plays the sum of the region's pan and the track's pan only while the track
+    // stays at that pan. A pan command in the strike's tick still counts for the strike (SettleStrikes).
+    for (std::size_t c = 0; c < s_.voices.size(); c++)
+    {
+        Voice& v = s_.voices[c];
+        if (v.sounding && v.held && v.track == number && !v.settling && !v.pan_reported && v.strike_pan != pan &&
+            Driver().GetChannel(static_cast<int>(c)).initial_pan != 0)
+        {
+            v.pan_reported = true;
+            Approximate("track pan changed during a note of a region off the centre (its zones keep the note-on pan)");
         }
     }
 
@@ -350,14 +406,23 @@ int Performer::LfoPan(int channel) const
     // The channel's pan without the LFO, as Driver::StepChannels works it out. The difference from the channel's pan
     // is the LFO's.
     const snd::Channel& ch = Driver().GetChannel(channel);
-    int32_t pan = ch.initial_pan;
-    if (ch.pan_range != 127)
-    {
-        pan = (pan * ch.pan_range + 0x40) >> 7;
-    }
-    const int still = std::clamp(pan + ch.user_pan + 0x40, 0, 127);
+    const int still = snd::ChannelPan(ch.initial_pan, ch.pan_range, ch.user_pan);
 
     return std::clamp(64 + ch.user_pan + ch.pan - still, 0, 127);
+}
+
+ntdlib::sequence_export::SumControllers Performer::PanLfoControllers(int channel) const
+{
+    const snd::Channel& ch = Driver().GetChannel(channel);
+    const PresetKey& key = s_.voices[static_cast<std::size_t>(channel)].preset;
+    if (ch.initial_pan == 0 && key.track_pan == PresetKey{}.track_pan)
+    {
+        const int pan = LfoPan(channel);
+        return {PanController(pan), PanGain(pan)};
+    }
+
+    return ntdlib::sequence_export::ControllersOfSum(PanPosition(ch.pan), PanGain(ch.pan),
+                                                     RegionZoneBalance(ch.initial_pan, key.track_pan));
 }
 
 bool Performer::SendSettingAfter(int number, uint8_t part, EventKind kind, uint8_t value, double after)
@@ -448,11 +513,11 @@ void Performer::SendPanLfos(double after)
 
         const int expression = voice.held ? track->expression : voice.released_expression;
         const int volume = voice.held ? player.volume : voice.released_volume;
-        const int pan = LfoPan(channel);
-        const double level = std::min(expression, 127) * std::min(volume, 127) / 127.0 * std::sqrt(PanGain(pan)) *
+        const ntdlib::sequence_export::SumControllers pan = PanLfoControllers(channel);
+        const double level = std::min(expression, 127) * std::min(volume, 127) / 127.0 * std::sqrt(pan.gain) *
                              std::pow(10.0, TrackFader(*track, player) / 400.0);
         s_.recorder.RaiseLevelPeak(level);
-        SendSettingAfter(v.track, v.part, EventKind::kPan, PanController(pan), after);
+        SendSettingAfter(v.track, v.part, EventKind::kPan, pan.controller, after);
         SendSettingAfter(v.track, v.part, EventKind::kExpression, s_.recorder.Expression(level), after);
         SendSettingAfter(v.track, v.part, EventKind::kModulation, 0, after);
     }

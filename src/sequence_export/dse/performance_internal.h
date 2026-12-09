@@ -123,6 +123,8 @@ constexpr char kCutLine[] = "note cut short by another note's voice (rings on in
 constexpr char kTailLine[] =
     "note silent at the end of its envelope on a part that sounds (rings on in SoundFont and SFZ)";
 constexpr char kPhaseLine[] = "note over a sounding note of its key and wave (their sum depends on their phase)";
+constexpr char kMovedPanLine[] =
+    "channel pan changed during a note of a split off the centre (its zones keep the note-on pan)";
 
 // The most by which two sounds may differ for the quieter to count: 20 dB, a factor of 10 in the hardware's volumes. A
 // sound 20 dB under another moves their sum by under 1 dB. The phase of two voices of one wave at one pitch counts
@@ -146,11 +148,12 @@ constexpr std::array<const char*, 3> kStageLines = {
     "volume envelope's release (a fall linear in dB in SoundFont and SFZ)",
 };
 
-// A zone that plays a note, by its wave's slot in the bank, and the fit of its envelope (EnvelopeFitOf).
+// A zone that plays a note: its wave's slot in the bank, the fit of its envelope (EnvelopeFitOf) and its split's pan.
 struct ZoneFit
 {
     uint16_t wave = 0;
     EnvelopeFit fit;
+    uint8_t pan = 0x40;
 };
 
 // The comparison of a voice's envelope with the fit of its zone, in each of the driver's ticks
@@ -206,6 +209,12 @@ struct MidiNote
     uint8_t peak_volume = 0;      // the loudest hardware volume of its voices while it was held
     uint8_t release_volume = 0;   // the loudest hardware volume of its voices where it released
     uint64_t release_frame = 0;   // the driver's tick in which it released
+    // The pan of its part that its strike's tick leaves (Performer::ChannelPan), and whether a change of the channel's
+    // pan during the note is counted (Performer::SyncChannel). Until the strike's tick ends, the pan of its event, and
+    // `settling` is set (Performer::SettleStrikes).
+    uint8_t strike_pan = 64;
+    bool pan_reported = false;
+    bool settling = false;
     // The notes whose voices it took and that its exclusive class cuts in the MIDI file. They ring on in their release
     // where Unstart takes its note-on back.
     std::vector<ExclusiveCut> exclusive_cuts;
@@ -366,10 +375,21 @@ private:
 
     // Lists what the SoundFont and SFZ files can't follow in the zones of preset `preset` (`key`) that play MIDI key
     // `midi_key` at `velocity`: a level of the volume LFOs more than kVolumeLfoDepartureDb from the driver's in the
-    // SoundFont (VolumeLfoDepartureDb, or MeanPowerDepartureDb for a target that plays no LFO). The lines go in
-    // `lines`, the note's start (KeepStarts). Returns the zones with the fits of their envelopes (CompareEnvelope).
+    // SoundFont (VolumeLfoDepartureDb, or MeanPowerDepartureDb for a target that plays no LFO), and a zone above full
+    // level, whose SoundFont zone stops at full level (ZoneHeadroomDb below 0, in the revolution build). The lines go
+    // in `lines`, the note's start (KeepStarts). Returns the zones with the fits of their envelopes (CompareEnvelope).
     std::vector<ZoneFit> ListZones(const PresetKey& key, uint32_t preset, uint8_t midi_key, uint8_t velocity,
                                    std::map<std::string, uint32_t>& lines);
+
+    // Whether a split of program `program` of bank `bank` has a pan off the centre, 64 (off_centre_).
+    bool PlaysOffCentre(uint16_t bank, uint16_t program);
+
+    // Sets the key of each note struck since the last call to the pan that its tick leaves on its part, at the start of
+    // the next tick and at the end of the driver's tick. A note of a program with a split off the centre whose key then
+    // contains another pan moves its note-on to the preset of that key (FrameState::left_presets). The note then lists
+    // its zones (ListZones) and the step of the pan in its key. The voices of the oldest build keep the pan of their
+    // event (PartPan).
+    void SettleStrikes();
 
     // Compares the envelope of voice `voice` (`view`) with the fit of the zone that plays its wave, at the end of a
     // driver's tick (State::fits). A voice whose envelope hasn't stepped yet has no level. The fit is that of a note
@@ -573,6 +593,8 @@ private:
     std::optional<uint32_t> stop_tick_;
     std::optional<double> held_sound_end_;
     std::map<uint32_t, std::vector<PresetZone>> preset_zones_; // the zones of each preset, by its index (ListZones)
+    // By the bank and the program: whether a split of the program has a pan off the centre (PlaysOffCentre).
+    std::map<std::pair<uint16_t, uint16_t>, bool> off_centre_;
     // By the start and end of a pass that passed the pass test: the strikes that the test left out, whose twins the
     // driver never started (State::unstarted_strikes).
     std::map<std::pair<uint32_t, uint32_t>, std::size_t> excused_;

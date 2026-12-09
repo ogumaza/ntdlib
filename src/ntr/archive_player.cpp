@@ -667,7 +667,8 @@ void ArchivePlayer::RunFrame()
 void ArchivePlayer::Play(std::vector<SoundOutput>* out, std::vector<float>* enhanced_out)
 {
     const std::size_t channels = static_cast<std::size_t>(unit_.ChannelCount());
-    channel_tracks_.resize(std::max(channel_tracks_.size(), channels), -1);
+    noted_tracks_.resize(std::max(noted_tracks_.size(), channels), -1);
+    channel_tracks_.resize(noted_tracks_.size(), -1);
     std::vector<uint8_t> muted(channels);
     std::vector<int8_t> meters(channels, -1);
     for (std::size_t channel = 0; channel < channels; channel++)
@@ -731,7 +732,9 @@ void ArchivePlayer::Play(std::vector<SoundOutput>* out, std::vector<float>* enha
     }
     clock_ = end;
 
-    // A channel that the ARM9's command sets up plays no track's note.
+    // The frame starts the voices of the last frame's notes (snd::Driver::UpdateChannels), and stops the voices that
+    // they take the channels from. A channel that the ARM9's command sets up plays no track's note.
+    channel_tracks_ = noted_tracks_;
     for (const snd::CommandList& list : pending_)
     {
         for (const snd::Command& command : list)
@@ -739,7 +742,9 @@ void ArchivePlayer::Play(std::vector<SoundOutput>* out, std::vector<float>* enha
             if (command.id == snd::CommandId::kSetUpPcmChannel || command.id == snd::CommandId::kSetUpPsgChannel ||
                 command.id == snd::CommandId::kSetUpNoiseChannel)
             {
-                channel_tracks_[static_cast<std::size_t>(snd::SetUpChannel(command))] = -1;
+                const auto channel = static_cast<std::size_t>(snd::SetUpChannel(command));
+                channel_tracks_[channel] = -1;
+                noted_tracks_[channel] = -1;
             }
         }
     }
@@ -788,11 +793,11 @@ void ArchivePlayer::OnNote(const snd::NoteEvent& note)
 {
     if (note.channel >= 0)
     {
-        if (static_cast<std::size_t>(note.channel) >= channel_tracks_.size())
+        if (static_cast<std::size_t>(note.channel) >= noted_tracks_.size())
         {
-            channel_tracks_.resize(static_cast<std::size_t>(note.channel) + 1, -1);
+            noted_tracks_.resize(static_cast<std::size_t>(note.channel) + 1, -1);
         }
-        channel_tracks_[static_cast<std::size_t>(note.channel)] =
+        noted_tracks_[static_cast<std::size_t>(note.channel)] =
             static_cast<int16_t>(note.player * snd::kTracksPerPlayer + note.track);
     }
     if (on_note)
@@ -917,6 +922,7 @@ ArchivePlayer::Snapshot ArchivePlayer::Save(const Snapshot* previous) const
     snapshot.clock_ = clock_;
     snapshot.pending_ = pending_;
     snapshot.channel_tracks_ = channel_tracks_;
+    snapshot.noted_tracks_ = noted_tracks_;
     snapshot.effect_ = effect_;
     snapshot.output_mode_ = output_mode_;
     snapshot.history_ = history_;
@@ -942,6 +948,7 @@ void ArchivePlayer::Restore(const Snapshot& snapshot)
     clock_ = snapshot.clock_;
     pending_ = snapshot.pending_;
     channel_tracks_ = snapshot.channel_tracks_;
+    noted_tracks_ = snapshot.noted_tracks_;
     effect_ = snapshot.effect_;
     output_mode_ = snapshot.output_mode_;
     history_ = snapshot.history_;

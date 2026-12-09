@@ -163,9 +163,9 @@ void Performer::OnTick()
         return;
     }
 
+    // The strikes of the last tick and its settings, then the next tick at MIDI's tempo.
+    SettleStrikes();
     RestartAtTrackEnds();
-
-    // The settings of the last tick, then the next tick at MIDI's tempo.
     SyncChannels(0.0);
     SyncTempo();
     s_.NextTick(s_.out.frame_ticks);
@@ -448,6 +448,14 @@ void Performer::OnNote(const NoteEvent& e)
     key.lfos = channel.lfos;
     key.lfo_level = channel.lfo_level;
     key.build = options_.build;
+
+    // A program with a split off the centre takes the part's pan that the strike's tick leaves: its zones contain the
+    // summed pan (ZoneBalanceOf). The part's pan is the channel's once the note has its part. The strike takes the pan
+    // of its event until the tick ends (SettleStrikes). Files for a mixer that pans linearly keep the pans apart.
+    if (!options_.linear_pans && PlaysOffCentre(key.bank, key.program))
+    {
+        key.channel_pan = static_cast<uint8_t>(KeyTrackPan(channel_pan, options_.pan_step));
+    }
     const uint32_t preset = seqlib::midi::PresetIndex(s_.out.presets, key);
 
     // A note of a key group that allows one voice goes to another part where a note of its group and its preset that
@@ -521,7 +529,9 @@ void Performer::OnNote(const NoteEvent& e)
                   .voices = e.voices,
                   .preset = preset,
                   .frame = s_.frame,
-                  .event = event};
+                  .event = event,
+                  .strike_pan = static_cast<uint8_t>(channel_pan),
+                  .settling = true};
     note.own_part = own_part && !PartSounds(e.channel, output.part);
     const PartSend send =
         PartSounds(e.channel, output.part) ? PartSend{pitch, pitch, 0.0} : AlonePitch(e.number, note, pitch);
@@ -542,7 +552,6 @@ void Performer::OnNote(const NoteEvent& e)
     }
 
     const auto velocity = static_cast<uint8_t>(std::clamp<int>(e.velocity, 1, 127));
-    note.zones = ListZones(key, preset, midi_key, velocity, lines);
     note.id = s_.recorder.NoteOn(s_.out, output, s_.tick, midi_key, velocity);
     note.starting = true;
     note.doubled = doubled;
@@ -581,6 +590,7 @@ std::vector<ZoneFit> Performer::ListZones(const PresetKey& key, uint32_t preset,
     const std::vector<LfoShape> shapes = PresetLfos(key, options_.tick_microseconds);
     std::vector<ZoneFit> fits;
     double volume_lfo_db = 0.0;
+    bool above_full = false;
     for (const PresetZone& z : zones->second)
     {
         if (midi_key < z.low_key || midi_key > z.high_key || velocity < z.low_velocity || velocity > z.high_velocity)
@@ -588,8 +598,9 @@ std::vector<ZoneFit> Performer::ListZones(const PresetKey& key, uint32_t preset,
             continue;
         }
 
-        fits.push_back({.wave = z.wave, .fit = EnvelopeFitOf(z.envelope, options_.tick_microseconds)});
+        fits.push_back({.wave = z.wave, .fit = EnvelopeFitOf(z.envelope, options_.tick_microseconds), .pan = z.pan});
         const PresetZone centred = CentredZone(z, shapes, false);
+        above_full = above_full || ZoneHeadroomDb(centred, options_.linear_pans) < 0.0;
         volume_lfo_db = std::max(
             volume_lfo_db, options_.volume_lfos_as_mean_power
                                ? MeanPowerDepartureDb(shapes, centred, ZoneHeadroomDb(centred, options_.linear_pans),
@@ -603,8 +614,31 @@ std::vector<ZoneFit> Performer::ListZones(const PresetKey& key, uint32_t preset,
                   ? "mean level of a volume LFO at the note velocity (more than 1 dB off)"
                   : "level of a volume LFO at the note velocity (more than 1 dB off in SoundFont)"]++;
     }
+    if (above_full)
+    {
+        lines["zone above full level (stops at full level in SoundFont)"]++;
+    }
 
     return fits;
+}
+
+bool Performer::PlaysOffCentre(uint16_t bank, uint16_t program)
+{
+    const auto at = std::pair{bank, program};
+    if (const auto found = off_centre_.find(at); found != off_centre_.end())
+    {
+        return found->second;
+    }
+
+    bool off_centre = false;
+    if (const ntdlib::dse::WaveBank* wave_bank = BankSet(files_).Bank(bank))
+    {
+        const std::vector<PresetZone> zones =
+            PresetZones(*wave_bank, PresetKey{.bank = bank, .program = program, .build = options_.build});
+        off_centre = std::ranges::any_of(zones, [](const PresetZone& zone) { return zone.pan != 0x40; });
+    }
+
+    return off_centre_.emplace(at, off_centre).first->second;
 }
 
 void Performer::OnRelease(int voice)

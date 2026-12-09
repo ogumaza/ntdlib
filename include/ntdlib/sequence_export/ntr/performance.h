@@ -57,6 +57,12 @@ struct PresetKey
     uint8_t lfo_speed = 16;
     uint8_t lfo_range = 1;
     uint16_t lfo_delay = 0;
+
+    // The track's pan that the strike's tick leaves, from 0 to 127 with 64 at the centre, in steps of
+    // PerformOptions::pan_step (KeyTrackPan). The driver adds a region's pan to the track's pan. The zones of a program
+    // with a region off the centre then contain the summed pan against the track's pan (SummedPanZone). Every other
+    // note keeps 64.
+    uint8_t track_pan = 64;
 };
 
 // A note's place on the driver's channels, for an editor.
@@ -177,9 +183,16 @@ struct PerformOptions
     // (dse::PerformOptions::known_bugs). No known bug of the other drivers is listed, and the setting doesn't change
     // their conversions.
     xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
+
+    // The step of the track's pan in a preset's key (PresetKey::track_pan, KeyTrackPan), from 1 to kWidestPanStep.
+    // ConvertSequence doubles it while the SoundFont passes the format's limits.
+    int pan_step = 1;
 };
 
-// The pan of the DS's mixer is linear (ntdlib/sequence_export/linear_pan.h).
+// The pan of the DS's mixer is linear (ntdlib/sequence_export/linear_pan.h). A preset's key takes the track's pan in
+// steps (KeyTrackPan, up to kWidestPanStep).
+using ntdlib::sequence_export::KeyTrackPan;
+using ntdlib::sequence_export::kWidestPanStep;
 using ntdlib::sequence_export::PanGain;
 using ntdlib::sequence_export::PanPosition;
 

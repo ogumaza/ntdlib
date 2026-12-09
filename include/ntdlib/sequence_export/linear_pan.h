@@ -6,10 +6,19 @@
 // A pan of 127 plays the right side at 128/128. SoundFont and SFZ players pan by the sin/cos law. PanPosition gives
 // the pan, from -1 for full left to 1 for full right, at which that law gives the two sides the mixer's balance.
 // PanGain gives the mixer's level of both sides together, against that law's level. Off the sides, the mixer plays
-// quieter: at the centre, 0.707 times as loud. A note's level takes the gain of its track's pan in CC11, and the gain
-// of its zone's pan against the centre's in the zone. A note at the centre then plays at 0.707. PanController gives
-// CC10's value for the pan's position. SidesPanPosition, SidesPanGain and SidesPanController give the same for any
-// level of each side, such as the levels that a table of a console's pans gives.
+// quieter: at the centre, 0.707 times as loud. PanController gives CC10's value for the pan's position.
+// SidesPanPosition, SidesPanGain and SidesPanController give the same for any level of each side, such as the levels
+// that a table of a console's pans gives.
+//
+// A console that adds a region's pan to its track's pan plays a note at the position and the level of the sum. CC10
+// and CC11 contain the position and the level of the track's pan. The note's zone contains the rest of the sum
+// (SummedPanZone): the position that, added to the position of CC10, gives the position of the sum, and the level of
+// the sum against the level of CC11. A note at the centre then plays at 0.707. On a track at the centre, a zone
+// contains the position of its region's pan and the level of that pan against the level at the centre. A zone for
+// another track pan belongs to a preset for that pan. A note's preset takes the pan that the strike's tick leaves: the
+// drivers copy the track's pan to the voice once the tick's commands have run, and the pan that CC10 contains at the
+// note-on is that pan too. Where the sum moves under a held note that its zone keeps, such as under a pan LFO, CC10 and
+// CC11 can give the rest of the moving sum against the zone (ControllersOfSum).
 //
 // Files for a mixer that pans linearly by itself keep the pans as they are. CC10 contains the pan. The pan generator of
 // a zone contains the position that a CC10 of the same value gives (LinearPanPosition). Neither contains a level of the
@@ -21,11 +30,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <numbers>
 #include <string>
 #include <vector>
 
 #include "seqlib/midi/builder.h"
+#include "seqlib/sf2/units.h"
 
 namespace ntdlib::sequence_export
 {
@@ -44,10 +55,17 @@ inline double SidesPanGain(double left, double right, double full)
     return std::hypot(left, right) / full;
 }
 
+// The value of CC10 whose position (seqlib's Cc10Position) is nearest `position`, from -1 for full left to 1 for full
+// right, limited to 0 to 127.
+inline uint8_t PositionController(double position)
+{
+    return static_cast<uint8_t>(std::clamp<long>(std::lround(64.0 + 64.0 * position), 0, 127));
+}
+
 // CC10's value for the position of the levels `left` and `right` (SidesPanPosition).
 inline uint8_t SidesPanController(double left, double right)
 {
-    return static_cast<uint8_t>(std::clamp<long>(std::lround(64.0 + 64.0 * SidesPanPosition(left, right)), 0, 127));
+    return PositionController(SidesPanPosition(left, right));
 }
 
 // The level of the right side at a pan of `pan`, out of 128.
@@ -79,6 +97,67 @@ inline double PanGain(int pan)
 {
     const int right = LinearRightLevel(pan);
     return SidesPanGain(128 - right, right, 128.0);
+}
+
+// A zone's part of a summed pan (SummedPanZone): its position, from -1 for full left to 1 for full right, and its gain
+// in amplitude. The position can pass ±1. seqlib's ToZonePan writes it beyond the pan generator's range.
+struct ZoneBalance
+{
+    double position = 0.0;
+    double gain = 1.0;
+};
+
+// The zone of a note that the console plays at the position `sum_position` and the gain `sum_gain` of a summed pan,
+// on a channel whose CC10 contains `controller` and whose CC11 contains the gain `controller_gain` of the track's pan.
+// The position of the zone and the position of CC10 (seqlib's Cc10Position) add up to `sum_position`. The gain of the
+// zone times the gain of CC11 gives `sum_gain`. The gains come from the console's pan law, such as PanGain: the
+// function takes values, not a law.
+inline ZoneBalance SummedPanZone(double sum_position, double sum_gain, int controller, double controller_gain)
+{
+    return {sum_position - seqlib::sf2::Cc10Position(controller), sum_gain / controller_gain};
+}
+
+// The controllers that give the rest of a summed pan beside a zone (ControllersOfSum): the value of CC10, and the gain
+// in amplitude that CC11 contains. CC11 takes the square root of the gain, as it does for PanGain.
+struct SumControllers
+{
+    uint8_t controller = 64;
+    double gain = 1.0;
+};
+
+// The value of CC10 and the gain for CC11 of a note whose zone contains `zone`, while the console plays the sum at
+// another pan than the zone: at the position `sum_position` and the gain `sum_gain`, such as under a pan LFO. The
+// position of CC10 is the position of the sum less the position of the zone (PositionController), and the gain is the
+// gain of the sum over the gain of the zone. The inverse of SummedPanZone. CC10 stops at its ends: a sum further than
+// -1 or 63/64 from the zone plays at the nearest end.
+inline SumControllers ControllersOfSum(double sum_position, double sum_gain, const ZoneBalance& zone)
+{
+    return {PositionController(sum_position - zone.position), sum_gain / zone.gain};
+}
+
+// The widest step of the track's pan in a preset's key (KeyTrackPan). Every key then takes the centre.
+inline constexpr int kWidestPanStep = 128;
+
+// The pan of a preset's key for a track's pan `pan`, from 0 to 127 with 64 at the centre, at the step `step`: the
+// multiple of the step from the centre that is nearest, ties away from the centre, clamped to 0 to 127. A track at 127
+// then keeps 127 at every step below kWidestPanStep. A step of 1 or less keeps the pan, and kWidestPanStep or more
+// gives the centre. A preset for each track pan at a strike can pass the SoundFont's limits, and a wider step gives
+// fewer presets (SettlePanStep).
+inline int KeyTrackPan(int pan, int step)
+{
+    if (step <= 1)
+    {
+        return pan;
+    }
+    if (step >= kWidestPanStep)
+    {
+        return 64;
+    }
+
+    const int offset = pan - 64;
+    const int steps = (std::abs(offset) + step / 2) / step;
+
+    return std::clamp(64 + (offset < 0 ? -steps : steps) * step, 0, 127);
 }
 
 // The attenuation in centibels that every zone of a SoundFont takes: 30.1 cB, the gain of a side against the centre. A

@@ -65,6 +65,10 @@ struct PresetZone
     // The build of the driver (PresetKey::build). The revolution build plays the zone's pitch and pan on AX: SSD's
     // frequencies tune it (TuningOf), and SSD's table of mix levels pans it (PanPositionOf).
     ntdlib::dse::Build build = ntdlib::dse::Build::kLater;
+
+    // The pan of the part in the preset key (PresetKey::channel_pan). The zone contains the summed pan against it
+    // (ZoneBalanceOf).
+    uint8_t channel_pan = 64;
 };
 
 // A pan from 0 to 127 in the terms of SoundFont's and SFZ's players, which pan by the sin/cos law, for a voice of

@@ -4,6 +4,7 @@
 // sequence and of a bank, the tuning in the files, the frames of a performance, and the conversion of a cartridge
 // image that testing/nds_files.h builds.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -80,7 +81,8 @@ void CheckFiles(const Conversion& c, const std::string& name)
 }
 
 // The conversion of a sequence that plays every kind of instrument, with each kind of LFO and a sweep. Program 7's
-// region plays full left, 3 dB above the centre. Every SoundFont's zones are 3 dB quieter, whatever their pans.
+// region at 0 plays on a track at 32. The driver adds the two pans, and the note plays at the sum: full left, 3 dB
+// above the centre. Every SoundFont's zones are 3 dB quieter, whatever their pans.
 void TestConvert()
 {
     // clang-format off
@@ -131,16 +133,17 @@ void TestConvert()
 
     // The LFO at speed 16 steps through 512 / 16 frames a cycle: 5.998625 Hz. At CC1's 127 and range 2, the pitch
     // swings by 127 * 127 * 2 / 16384 semitones, and the volume by 60 times that in 0.1 dB. SoundFont's CC1 gives
-    // 127/128 of a modulator's amount. Program 7's region plays full left, 3.01 dB above the centre.
+    // 127/128 of a modulator's amount. CC10 at 26 places program 7's track at -38/64, and CC11 gives it PanGain(32),
+    // 0.791. The region's zone then contains the rest of the sum: -1 + 38/64 = -0.406, and 1 / 0.791, 2.04 dB.
     const std::string& text = c.sfz.files.empty() ? std::string() : c.sfz.files[0].text;
     Check(text.find("lfo1_freq=5.998625 lfo1_pitch_oncc1=196.887207") != std::string::npos &&
               text.find("lfo1_volume_oncc1=11.813232") != std::string::npos &&
               text.find("lfo1_pan_oncc1=196.887207") != std::string::npos,
           "SFZ's LFOs");
     Check(text.find("<region> sample=w0_1.wav lokey=0 hikey=") != std::string::npos &&
-              text.find(" pitch_keycenter=60 sample_quality=0 volume=3.01 pan=-100 ") != std::string::npos &&
-              text.find(" pitch_keycenter=60 tune=24 sample_quality=0 volume=3.01 pan=-100 ") != std::string::npos,
-          "SFZ's regions full left, with the timer's tunings");
+              text.find(" pitch_keycenter=60 sample_quality=0 volume=2.04 pan=-40.6 ") != std::string::npos &&
+              text.find(" pitch_keycenter=60 tune=24 sample_quality=0 volume=2.04 pan=-40.6 ") != std::string::npos,
+          "SFZ's regions at the rest of the sum, with the timer's tunings");
     const seqlib::sf2::Records records = seqlib::sf2::Read(c.sf2);
     bool pitch = false;
     bool volume = false;
@@ -156,7 +159,7 @@ void TestConvert()
     }
     Check(pitch && volume, "SoundFont's modulators from CC1: 198.4 cents and 119.1 cB");
 
-    // Program 7's zones pan full left (-500). The other zones stay at the centre.
+    // Program 7's zones contain the rest of the sum (-203). The other zones stay at the centre.
     std::size_t left = 0;
     std::size_t panned = 0;
     for (std::size_t z = 0; z + 1 < records.Count("ibag", 4); z++)
@@ -165,11 +168,11 @@ void TestConvert()
         if (const auto pan = generators.find(seqlib::sf2::kPan); pan != generators.end() && pan->second != 0)
         {
             panned++;
-            left += static_cast<int16_t>(pan->second) == -500 ? 1 : 0;
+            left += static_cast<int16_t>(pan->second) == -203 ? 1 : 0;
         }
     }
     Check(panned >= 3 && panned % 3 == 0 && left == panned,
-          "SoundFont's zones of program 7's three presets pan full left");
+          "SoundFont's zones of program 7's three presets contain the rest of the sum");
 
     // Wave 0, wave 1, the PSG at duties 3, 1 and 0, and the noise.
     Check(c.samples == 6 && c.sfz.samples.size() == 6, "a sample for each wave, and a WAV file for each");
@@ -177,8 +180,8 @@ void TestConvert()
     Check(c.performance.approximations.empty(), "no approximations: CC10 holds the pan LFO");
 
     // Every zone of the SoundFont takes 30.1 cB, the gain of a side against the centre: 75 cB in the generator, at 2.5
-    // times. Program 7's zones pan full left, and play at full level.
-    std::set<uint16_t> attenuations;
+    // times. Program 7's zones play 1 / 0.791 louder than CC11's level, 20.4 cB: 9.7 cB, or 24 in the generator.
+    std::set<std::pair<int16_t, uint16_t>> attenuations;
     for (std::size_t z = 0; z + 1 < records.Count("ibag", 4); z++)
     {
         const std::map<uint16_t, uint16_t> generators = records.ZoneGens(z);
@@ -186,12 +189,12 @@ void TestConvert()
         {
             const auto found = generators.find(seqlib::sf2::kInitialAttenuation);
             const auto pan = generators.find(seqlib::sf2::kPan);
-            const bool full_left = pan != generators.end() && static_cast<int16_t>(pan->second) == -500;
-            attenuations.insert(
-                static_cast<uint16_t>((found != generators.end() ? found->second : 0) + (full_left ? 1000 : 0)));
+            attenuations.emplace(pan != generators.end() ? static_cast<int16_t>(pan->second) : 0,
+                                 found != generators.end() ? found->second : 0);
         }
     }
-    Check(attenuations == std::set<uint16_t>{75, 1000}, "every zone takes the cut of a zone full left");
+    Check(attenuations == std::set<std::pair<int16_t, uint16_t>>{{0, 75}, {-203, 24}},
+          "every zone takes the cut of a zone full left, less the gain of its rest of the sum");
 
     // A sequence that the archive gives a volume of 0 plays silent in the game. The report says why its files are
     // silent.
@@ -229,6 +232,100 @@ void TestConvert()
     }
     Check(tunings == std::vector<std::tuple<int, int, int>>{{0, 127, 3}},
           "SoundFont's tunings only on the keys that the sequence plays");
+}
+
+// The zones of a program with regions at 0, 64 and 127 on tracks at 0, 64, 96 and 127. The driver plays each note at
+// S = clamp(r + q - 64, 0, 127) for a region's pan r on a track's pan q. Each zone contains PanPosition(S) less the
+// position of CC10, (PanController(q) - 64) / 64. A zone beyond full left contains -500 in the pan generator and the
+// rest in a modulator without a source. The SFZ regions keep the whole pan.
+void TestSummedPanZones()
+{
+    const TestArchive panned(PannedNotes(), 0, 127, PanBank());
+
+    const Conversion c = ConvertSequence(panned.archive, {0}, "BGM_TEST", {}, kProgram);
+
+    CheckFiles(c, "summed pans");
+    std::multiset<int> expected = {0}; // program 1
+    for (const uint8_t q : kTrackPans)
+    {
+        for (const int r : {0, 64, 127})
+        {
+            const int sum = std::clamp(r + q - 64, 0, 127);
+            const double controller = (ntdlib::sequence_export::PanController(q) - 64) / 64.0;
+            expected.insert(static_cast<int>(std::lround(500.0 * (PanPosition(sum) - controller))));
+        }
+    }
+    const seqlib::sf2::Records records = seqlib::sf2::Read(c.sf2);
+    std::multiset<int> pans;
+    std::multiset<int> rests;
+    for (std::size_t z = 0; z + 1 < records.Count("ibag", 4); z++)
+    {
+        const std::map<uint16_t, uint16_t> generators = records.ZoneGens(z);
+        if (!generators.contains(seqlib::sf2::kSampleId))
+        {
+            continue;
+        }
+
+        const auto generator = generators.find(seqlib::sf2::kPan);
+        int pan = generator != generators.end() ? static_cast<int16_t>(generator->second) : 0;
+        for (const seqlib::sf2::Modulator& m : records.ZoneModulators(z))
+        {
+            if (m.source == 0 && m.dest == seqlib::sf2::kPan)
+            {
+                rests.insert(m.amount);
+                pan += m.amount;
+            }
+        }
+        pans.insert(pan);
+    }
+    Check(pans == expected, "each zone contains the position of the sum less the position of CC10");
+    Check(expected.contains(-592) && expected.contains(-502) && rests == std::multiset<int>{-92, -2},
+          "the zones beyond full left: -500 in the generator, and -92 and -2 in a modulator");
+    Check(c.warnings.empty() && c.performance.approximations.empty(), "no warnings and no approximations");
+
+    std::string text;
+    for (const auto& file : c.sfz.files)
+    {
+        text += file.text;
+    }
+    Check(text.find(" pan=-118.4 ") != std::string::npos, "SFZ: a region beyond full left keeps its pan");
+}
+
+// A drum set of 128 regions at pan 0, struck on a track at each pan from 64 to 127. At step 1, each track pan gives a
+// preset, and 64 instruments of 128 zones pass the SoundFont's 65,535 generators. ConvertSequence then rounds the
+// track's pans to steps of 2: 33 presets, for 64, 66 and so on up to 126, and for 127. The conversion warns, and the
+// performance lists the approximation.
+void TestPanStepDoubling()
+{
+    const std::vector<files::Region> regions(128, files::Region{.pan = 0});
+    const Bytes bank = files::Bank({{.type = 16, .regions = regions}});
+    Bytes bytecode;
+    for (int pan = 64; pan < 128; pan++)
+    {
+        bytecode.insert(bytecode.end(), {0xC0, static_cast<uint8_t>(pan), 0x3C, 0x7F, 0x0C, 0x80, 0x0C});
+    }
+    bytecode.push_back(0xFF);
+    const TestArchive test(bytecode, 0, 127, bank);
+
+    const Performance unstepped = Perform(test.archive, {0});
+    const Conversion c = ConvertSequence(test.archive, {0}, "BGM_TEST", {}, kProgram);
+
+    const seqlib::sf2::Records records = seqlib::sf2::Read(c.sf2);
+    const std::size_t instruments = records.Count("inst", 22) - 1;
+    const std::size_t generators = records.Count("igen", 4) - 1;
+    Check(unstepped.presets.size() == 64 && instruments == 33 && generators / instruments * 64 > 65535,
+          "at step 1, 64 instruments of the same size pass the generators' limit");
+    Check(c.performance.presets.size() == 33 && c.performance.presets.back().track_pan == 127 &&
+              seqlib::sf2::Check(c.sf2).empty(),
+          "at step 2, 33 presets fit");
+    Check(
+        c.warnings == std::vector<std::string>{"a preset for each pan doesn't fit in a SoundFont. The presets use the "
+                                               "pans rounded to steps of 2"},
+        "a warning of the step");
+    Check(
+        c.performance.approximations.size() == 1 &&
+            c.performance.approximations.contains("track pan at a note's start in steps of 2 (the SoundFont's limits)"),
+        "an approximation of the step");
 }
 
 // The tunings that a conversion writes. Program 0 plays wave 1 from root key 0, and program 1 the PSG from root key 69.
@@ -748,6 +845,8 @@ void TestUsage()
 int main()
 {
     TestConvert();
+    TestSummedPanZones();
+    TestPanStepDoubling();
     TestTuningInFiles();
     TestConvertBank();
     TestFrame();

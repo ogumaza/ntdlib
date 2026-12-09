@@ -449,6 +449,13 @@ private:
 std::optional<int32_t> EnvelopeTicks(uint8_t multiplier, uint8_t index, int tick_microseconds);
 int32_t VoiceTimer(uint16_t pitch, uint8_t format);
 
+// The pan, from 0 for the left to 127 for the right with 64 at the centre, that a voice's update gives the voice
+// (0x02074194 and 0x80150B00): the split's pan `wave_pan` and the channel's pan `channel_pan` (ChannelView::pan), less
+// 0x40, plus the output of the pan LFO `lfo_output` over 64, held from 0 to 127. The DS's builds look the pan up in
+// tables::kPanCurve. That table maps each pan to itself. The revolution build's output mode of stereo maps each pan to
+// itself too (0x801461B4).
+int VoicePan(int wave_pan, int channel_pan, int lfo_output);
+
 // The revolution build's arithmetic of a voice on AX, for a converter (0x80150B00, 0x80151828 and 0x801515DC):
 // - RevolutionFrequency: the frequency in Hz at `pitch`, in 256ths of a semitone (tables::kRevolutionFrequencies).
 // - RevolutionRatio: AX's ratio (16.16) of its 32,000 Hz for `frequency`, in single precision and truncated.

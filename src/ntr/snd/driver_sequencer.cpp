@@ -648,16 +648,10 @@ void Driver::UpdateTrackChannels(Track& track, const Player& player, bool releas
     pitch *= track.bend_range << 6;
     pitch >>= 7;
     pitch += track.external_pitch;
-    int32_t pan = track.pan;
-    if (track.pan_range != 127)
-    {
-        pan = (pan * track.pan_range + 0x40) >> 7;
-    }
-    pan += track.external_pan;
+    const int pan = TrackChannelPan(track);
 
     volume = std::max(volume, -0x8000);
     fader = std::max(fader, -0x8000);
-    pan = std::clamp(pan, -128, 127);
 
     for (int at = track.channels; at >= 0; at = channels_[static_cast<std::size_t>(at)].next)
     {

@@ -46,7 +46,13 @@ Conversion ConvertSequence(const sdat::Archive& archive, const ntdlib::ntr::Sequ
 // The presets' names for both writers: the program, numbered when a program has several presets ("p5 #2").
 std::vector<std::string> PresetNames(const std::vector<PresetKey>& keys);
 
-// The gain of `zone`'s pan against the centre's (PanGain), in amplitude. A zone off the centre plays above full level.
+// `zone`'s part of the pan that the driver plays: the sum of its region's pan and its track's pan (snd::ChannelPan),
+// against the track's pan that CC10 and CC11 contain (SummedPanZone). On a track at the centre, the zone's position
+// and gain are those of its region's pan against the pan at the centre.
+ntdlib::sequence_export::ZoneBalance ZoneBalanceOf(const PresetZone& zone);
+
+// The gain of ZoneBalanceOf, in amplitude. A zone whose sum is further off the centre than its track plays above full
+// level.
 double ZoneGain(const PresetZone& zone);
 
 // An LFO's frequency at the speed `speed`: the driver steps a cycle of 128 steps by speed / 4 each frame.

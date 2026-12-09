@@ -23,6 +23,7 @@
 #include "seqlib/midi/performance_writer.h"
 #include "seqlib/sf2/presets.h"
 #include "seqlib/sf2/soundfont.h"
+#include "seqlib/sf2/writer.h"
 
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sequence_export/conversion.h"
@@ -209,7 +210,7 @@ Conversion ConvertPerformance(Performance performance, BankSet& banks, const std
     // the same from it.
     const PlayedNotes played(c.performance);
     std::vector<std::string> builder_warnings;
-    if (!FitsSoundFont(builder->Result()))
+    if (!sf2::FitsWriteLimits(builder->Result()))
     {
         build(&played);
         builder_warnings.push_back(

@@ -412,9 +412,11 @@ public:
 
     // A host's mute of track `track` (0 to 15) of the driver's player `player`. The driver has no such mute. Its mute
     // (SND_CMD_MUTE_TRACK, or a sequence's 0xD7) changes what the track plays. A muted track plays on as before, and
-    // none of the channels of its notes reach the output, their releases included. A channel stays with the track
-    // whose note last started it, until another track's note or the ARM9's command sets it up again. A change takes
-    // effect at the next frame. The mutes aren't part of a snapshot. They stay through a restore.
+    // none of the channels of its notes reach the output, their releases included. A channel stays with the track of
+    // the note whose voice last started there, until the voice of another track's note starts there or the ARM9's
+    // command sets the channel up again. The driver starts the voice of a note in the frame after the note. Until then,
+    // the channel plays the old voice for the old track. A change of a mute takes effect at the next frame. The mutes
+    // aren't part of a snapshot. They stay through a restore.
     void MuteTrack(int player, int track, bool mute);
     bool IsTrackMuted(int player, int track) const;
 
@@ -479,8 +481,14 @@ private:
     uint64_t clock_ = 0;
     std::vector<snd::CommandList> pending_;
 
-    // The track whose note last started each channel: the player's number times 16 plus the track's, or -1.
+    // The track of the note whose voice sounds on each channel: the player's number times 16 plus the track's, or -1.
+    // The host's mutes and meters follow it.
     std::vector<int16_t> channel_tracks_ = std::vector<int16_t>(snd::kChannelCount, -1);
+
+    // The track whose note last took each channel, in the same form. The driver starts the voice of the note in the
+    // driver frame after the note. The channel plays the old voice until then. Play copies these into channel_tracks_
+    // as that driver frame runs.
+    std::vector<int16_t> noted_tracks_ = std::vector<int16_t>(snd::kChannelCount, -1);
 
     // The output effect: the running effect, the mode that the games' setter last set, the history of the mode's
     // function and the count of the alarm's set-ups on the ARM9.
@@ -512,6 +520,7 @@ private:
     uint64_t clock_ = 0;
     std::vector<snd::CommandList> pending_;
     std::vector<int16_t> channel_tracks_;
+    std::vector<int16_t> noted_tracks_;
     std::optional<EffectState> effect_;
     OutputMode output_mode_ = OutputMode::kNone;
     OutputHistory history_ = {};

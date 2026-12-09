@@ -61,6 +61,13 @@ struct PresetKey
     // The build of the driver. The zones and the LFOs follow the rules of dse::RulesOf(build) (PresetZones,
     // PresetLfos). The revolution build's zones take AX's pitch and SSD's pans (PresetZone::build).
     ntdlib::dse::Build build = ntdlib::dse::Build::kLater;
+
+    // The pan of the note's part that the strike's tick leaves, from 0 to 127 with 64 at the centre, in steps of
+    // PerformOptions::pan_step (KeyTrackPan): the channel's pan that CC10 contains. The driver adds a split's pan to
+    // the channel's pan (dse::VoicePan). The zones of a program with a split off the centre then contain the summed pan
+    // against the part's pan (ZoneBalanceOf). Every other note keeps 64, and so does every note of files for a mixer
+    // that pans linearly (PerformOptions::linear_pans).
+    uint8_t channel_pan = 64;
 };
 
 // A note that the driver never started, for an editor: it found no voice, its program plays nothing at its key and
@@ -170,6 +177,10 @@ struct PerformOptions
     // game does. kFix plays their fixes. The performance resolves the setting as a run in the console's mode:
     // KnownBugs(known_bugs, false).
     xsflib::KnownBugSetting known_bugs = xsflib::KnownBugSetting::kFollowMode;
+
+    // The step of the channel's pan in a preset's key (PresetKey::channel_pan, KeyTrackPan), from 1 to kWidestPanStep.
+    // ConvertSequence doubles it while the SoundFont passes the format's limits (SettlePanStep).
+    int pan_step = 1;
 };
 
 // Plays the song or the sound effect of `files` and records it. Throws std::invalid_argument for files with neither.

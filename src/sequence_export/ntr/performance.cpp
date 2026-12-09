@@ -42,6 +42,14 @@ Performer::Performer(const sdat::Archive& archive, const ntdlib::ntr::SequenceRe
     }
     s_.out.timebase = kTimebase;
     s_.out.bank = BankOf(archive, sequence);
+    BankSet banks(archive, s_.out.bank);
+    if (const sdat::Bank* bank = banks.Bank(); bank != nullptr)
+    {
+        for (std::size_t program = 0; program < bank->instruments.size(); program++)
+        {
+            off_centre_.push_back(PlaysOffCentre(*bank, static_cast<uint16_t>(program)));
+        }
+    }
 
     player_.on_tick = [this](int player)
     {
@@ -230,7 +238,11 @@ void Performer::OnNote(const snd::NoteEvent& e)
         return;
     }
 
-    // The channel's last note stops at once on the console.
+    // The channel's last note stops at once on the console. A note of this tick keeps the key of its command.
+    if (v.settling)
+    {
+        CountPanStep(v.preset, v.strike_pan);
+    }
     if (v.sounding)
     {
         CutVoice(e.channel, 0.0, Cutter::kLaterNote,
@@ -255,6 +267,14 @@ void Performer::OnNote(const snd::NoteEvent& e)
     key.lfo_speed = track->modulation.speed;
     key.lfo_range = track->modulation.range;
     key.lfo_delay = track->modulation.delay;
+
+    // The key of a program with a region off the centre contains the pan of the track: the zones contain the summed
+    // pan. Here the key contains the pan at the command. SettleStrikes sets it to the pan that the tick leaves.
+    const int track_pan = TrackPan(*track);
+    if (key.program < off_centre_.size() && off_centre_[key.program])
+    {
+        key.track_pan = static_cast<uint8_t>(KeyTrackPan(track_pan, options_.pan_step));
+    }
 
     // A part that plays the note alone bends it at the rate of the channel's timer.
     const snd::Channel& channel = Driver().GetChannel(e.channel);
@@ -288,7 +308,9 @@ void Performer::OnNote(const snd::NoteEvent& e)
               .preset = key,
               .struck = s_.tick,
               .strike_range = track->bend_range,
-              .last_bend = BendUnits(*track)};
+              .last_bend = BendUnits(*track),
+              .strike_pan = static_cast<uint8_t>(track_pan),
+              .settling = true};
     s_.last_change_ms = s_.TickMs(s_.tick);
 
     // For the pass test: what the part stands for at the strike. A note of a track whose LFO moves the pan plays the

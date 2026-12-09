@@ -14,7 +14,7 @@ set(NTDLIB_EXPORT_STEPS @NTDLIB_EXPORT_STEPS@)
 
 find_dependency(xsflib 1.15)
 if (NTDLIB_EXPORT_STEPS)
-    find_dependency(seqlib 2.3)
+    find_dependency(seqlib 2.4)
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/ntdlibTargets.cmake)

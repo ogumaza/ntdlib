@@ -184,6 +184,7 @@ std::optional<PresetZone> Zone(int low, int high, const sdat::Region& region, co
     zone.envelope.decay = Pick(key.decay, region.decay);
     zone.envelope.sustain = Pick(key.sustain, region.sustain);
     zone.envelope.release = Pick(key.release, region.release == 0xFF ? 0 : region.release);
+    zone.track_pan = key.track_pan;
 
     return zone;
 }
@@ -303,6 +304,12 @@ std::vector<PresetZone> PresetZones(const sdat::Bank& bank, const PresetKey& key
     }
 
     return zones;
+}
+
+bool PlaysOffCentre(const sdat::Bank& bank, uint16_t program)
+{
+    const std::vector<PresetZone> zones = PresetZones(bank, PresetKey{.program = program});
+    return std::ranges::any_of(zones, [](const PresetZone& zone) { return zone.region.pan != 64; });
 }
 
 std::vector<PresetZone> TunedZones(const PresetZone& zone, const Pcm& wave, const std::set<uint8_t>* keys)
