@@ -785,6 +785,21 @@ void TestFourSwords()
     }
 }
 
+// Kingdom Hearts 358/2 Days starts Entrymulti at the handle's volume 64: a level of -96, where the archive's volume 84
+// gives -36. A run of the USA release's code from overlay 0's 0x0204EDC0 on ntdlib's DS machine sent that level with
+// the sequence's start. A run that started Beast_F through the same BGM manager sent the archive's level.
+void TestKingdomHeartsDays()
+{
+    constexpr std::string_view kArchive = "snd/sound_data.sdat";
+
+    const GameProfile entrymulti = GameProfileOf("YKGE", kArchive, 0, "Entrymulti");
+
+    Check(SteadyOf(entrymulti, "") == Steady{.level = -96}, "Entrymulti plays at a level of -96");
+    Check(entrymulti.commands.size() == 1 && entrymulti.arrangements.empty(), "Entrymulti has no other command");
+    Check(IsDefault(GameProfileOf("YKGE", kArchive, 0, "Beast_F")), "Beast_F plays as the archive gives it");
+    Check(IsDefault(GameProfileOf("YKGJ", kArchive, 0, "Entrymulti")), "the row names the USA release alone");
+}
+
 } // namespace
 
 int main()
@@ -810,5 +825,6 @@ int main()
                                         TestPhantomHourglassSea();
                                         TestNoProfile();
                                         TestFourSwords();
+                                        TestKingdomHeartsDays();
                                     });
 }

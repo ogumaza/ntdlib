@@ -15,6 +15,7 @@
 #include "ntdlib/ntr/archive_player.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/ntr/snd/tables.h"
+#include "player_level.h"
 
 namespace ntdlib::ntr
 {
@@ -35,9 +36,7 @@ snd::CommandList TrackCommands(const TrackState& state)
 
     if (state.volume >= 0)
     {
-        const int16_t level = snd::tables::kDecibel[std::min<int16_t>(state.volume, 127)];
-        commands.push_back({.id = CommandId::kPlayerParameter,
-                            .args = {0, snd::kPlayerFaderOffset, static_cast<uint32_t>(int32_t{level}), 2}});
+        commands.push_back(detail::PlayerLevelCommand(snd::tables::kDecibel[std::min<int16_t>(state.volume, 127)]));
     }
     if (state.on != 0)
     {
@@ -278,9 +277,8 @@ snd::CommandList MixerCommands(const ManagerPiece& piece)
 
     if (piece.played != piece.label || state.volume != 127)
     {
-        const int32_t level = snd::tables::kDecibel[piece.volume] + snd::tables::kDecibel[state.volume];
         commands.push_back(
-            {.id = CommandId::kPlayerParameter, .args = {0, snd::kPlayerFaderOffset, static_cast<uint32_t>(level), 2}});
+            detail::PlayerLevelCommand(snd::tables::kDecibel[piece.volume] + snd::tables::kDecibel[state.volume]));
     }
 
     AddTrackFaders(state, false, commands);
@@ -298,9 +296,8 @@ snd::CommandList MixerCommands(const ManagerPiece& piece)
 snd::CommandList FullMixCommands(uint8_t archive_volume, const MixerState& mix)
 {
     using snd::CommandId;
-    const int32_t level = snd::tables::kDecibel[archive_volume] + snd::tables::kDecibel[mix.volume];
     snd::CommandList commands = {
-        {.id = CommandId::kPlayerParameter, .args = {0, snd::kPlayerFaderOffset, static_cast<uint32_t>(level), 2}}};
+        detail::PlayerLevelCommand(snd::tables::kDecibel[archive_volume] + snd::tables::kDecibel[mix.volume])};
     AddTrackFaders(mix, true, commands);
     commands.push_back(
         {.id = CommandId::kPlayerParameter, .args = {0, snd::kPlayerTempoRatioOffset, mix.tempo + 128u, 2}});
@@ -542,6 +539,19 @@ void AddStreamLocks(const Place& place, GameProfile& profile)
     }
 }
 
+// Adds the level of the row of kHandleVolumes for the sequence at `place` to the base's commands.
+void AddHandleVolumes(const Place& place, GameProfile& profile)
+{
+    for (const HandleVolume& row : kHandleVolumes)
+    {
+        if (Names(row.games, row.file, row.label, place))
+        {
+            profile.commands.push_back(detail::PlayerLevelCommand(snd::tables::kDecibel[row.archive_volume] +
+                                                                  snd::tables::kDecibel[row.volume]));
+        }
+    }
+}
+
 // Adds the rows of kTrackStates for the sequence at `place`: the base's commands, and an arrangement for each other
 // row.
 void AddTrackStates(const Place& place, GameProfile& profile)
@@ -772,6 +782,7 @@ GameProfile GameProfileOf(std::string_view game_code, std::string_view file, uin
 
     AddStreamLocks(place, profile);
     AddTrackStates(place, profile);
+    AddHandleVolumes(place, profile);
     AddVariables(place, profile);
     AddManagerPieces(place, profile);
     AddVariableStates(place, profile);

@@ -25,6 +25,7 @@
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/sdat/formats.h"
 #include "ntdlib/sdat/heap.h"
+#include "player_level.h"
 
 namespace ntdlib::ntr
 {
@@ -378,8 +379,7 @@ snd::CommandList StartCommands(sdat::SoundHeap& heap, const sdat::Archive& archi
     list.insert(list.end(), set.begin(), set.end());
     if (const int32_t level = SequenceLevel(volume); level != 0)
     {
-        list.push_back(
-            {snd::CommandId::kPlayerParameter, {id, snd::kPlayerFaderOffset, static_cast<uint32_t>(level), 2}});
+        list.push_back(detail::PlayerLevelCommand(level, player));
     }
     list.push_back({snd::CommandId::kStartPreparedSequence, {id, 0, 0, 0}});
     for (const TrackChannels& tracks : settings.track_channels)

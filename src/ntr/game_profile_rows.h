@@ -526,5 +526,31 @@ constexpr TrackState kTrackStates[] = {
     {"A2DE", "sound_data.sdat", "BGM_WORLD8", "_FULL", 0, 0, 256, 0, 0, -1, 0, 0xFFFF},
 };
 
+// A volume that the game code sets on the handle of a sequence before the first frame of the sequence
+// (NNS_SndPlayerMoveVolume). The player's level is the sum of the levels (kDecibel) of the handle volume and the
+// archive volume of the sequence. The row contains the archive volume, `archive_volume`.
+struct HandleVolume
+{
+    std::string_view games; // game codes, with a space between them
+    std::string_view file;  // the path of the image's file that holds the archive
+    std::string_view label;
+    uint8_t archive_volume;
+    uint8_t volume;
+};
+
+// Kingdom Hearts 358/2 Days: the BGM manager starts a queued sequence with NNS_SndArcPlayerStartSeq (0x02033244),
+// writes 0 to its variable 0 (0x02033268) and moves the handle to the manager's volume over 0 frames (0x02033280). The
+// manager's volume is a byte that 0x02033C04 sets. A run that started Beast_F moved the handle to 127. Overlay 0's
+// 0x0204EDC0 queues Entrymulti (0x0204EDE0), then sets the manager's volume to 64 over 10 frames (0x0204EDEC). Overlay
+// 8 does the same at 0x0204E054 and 0x0204E060. The manager starts Entrymulti at volume 64: a level of -96, where the
+// archive's volume 84 gives -36. A run of the game's code from 0x0204EDC0 sent that level with the start.
+// The manager keeps the volume for every later start. The game code calls 0x02033C04 in three other places. The event
+// command at 0x02022304 sets 64 over 0 frames in state 0x100 (0x02022326), then queues the script sequence.
+// 0x02022A5E sets 64 and 0x0202307C sets 127, both in the states with bit 0x2. A change of the game mode in overlay 2
+// (0x0206A5B4) sets 127 in the modes whose state has bit 0x2, and 96 or 64 in the others (0x0206A61C to 0x0206A644).
+constexpr HandleVolume kHandleVolumes[] = {
+    {"YKGE", "snd/sound_data.sdat", "Entrymulti", 84, 64},
+};
+
 } // namespace
 } // namespace ntdlib::ntr
