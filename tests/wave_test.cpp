@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xsflib/testing/check.h"
@@ -204,6 +205,86 @@ void TestAfc2()
     Check(cut.size() == 16, "a 2-bit frame that the data cuts short isn't decoded");
 }
 
+// A DTK frame of 32 bytes, with the right channel's filter and shift in byte 0 and the left channel's in byte 1,
+// repeated in bytes 2 and 3, and `samples` from byte 4: each byte contains the right sample in its low nibble and the
+// left one in its high nibble.
+std::array<uint8_t, kDtkFrameBytes> DtkFrame(uint8_t right, uint8_t left,
+                                             std::initializer_list<std::pair<int, uint8_t>> samples)
+{
+    std::array<uint8_t, kDtkFrameBytes> frame{};
+    frame[0] = right;
+    frame[1] = left;
+    frame[2] = right;
+    frame[3] = left;
+    for (const auto& [index, value] : samples)
+    {
+        frame[4 + static_cast<std::size_t>(index)] = value;
+    }
+
+    return frame;
+}
+
+void TestDtkFilters()
+{
+    // Filter 0 at a shift of 0 gives each nibble times 4,096. The last two samples are 4,096 and 8,192 on the right,
+    // and 12,288 and 20,480 on the left. Filter 1 then gives 60/64 of the last value. Filter 2 gives 115/64 of the
+    // last value less 52/64 of the one before: 36,800 - 9,984. Its next values pass 16 bits, and the output clamps
+    // them to 32,767.
+    const auto first = DtkFrame(0x00, 0x00, {{0, 0x17}, {1, 0xF8}, {26, 0x31}, {27, 0x52}});
+    const auto second = DtkFrame(0x1C, 0x2C, {});
+    DtkState state;
+
+    const DtkFrameSamples a = DecodeDtkFrame(first, state);
+    const DtkState after_first = state;
+    const DtkFrameSamples b = DecodeDtkFrame(second, state);
+
+    Check(a.right[0] == 28672 && a.right[1] == -32768 && a.right[2] == 0, "the right samples are the low nibbles");
+    Check(a.left[0] == 4096 && a.left[1] == -4096, "the left samples are the high nibbles");
+    Check(after_first == DtkState{{20480 * 64, 12288 * 64}, {8192 * 64, 4096 * 64}},
+          "the state keeps the last two values at 64 times the output's scale");
+    Check(b.right[0] == 7680 && b.right[1] == 7200 && b.right[2] == 6750, "filter 1 predicts 60/64 of the last value");
+    Check(b.left[0] == 26816 && b.left[1] == 31545 && b.left[2] == 32767, "filter 2 and the output's limit");
+}
+
+void TestDtkShiftsAndLimits()
+{
+    // A shift of 12 leaves a nibble as it is. A filter past 3 predicts 0.
+    const auto shifted = DtkFrame(0x0C, 0x5C, {{0, 0x7F}});
+    DtkState from_zeros;
+    const DtkFrameSamples s = DecodeDtkFrame(shifted, from_zeros);
+    Check(s.right[0] == -1 && s.left[0] == 7, "a shift of 12");
+
+    // After 28,672 and -32,768, filter 2's first prediction is far below 22 bits, and is clamped to -2^21. The next
+    // prediction starts from that value: (115 * -2^21 + 52 * 2^21 + 32) / 64, rounded down, then divided by 64 is
+    // -32,256. A prediction that wasn't clamped would give -32,768.
+    DtkState state;
+    DecodeDtkFrame(DtkFrame(0x00, 0x00, {{26, 0x07}, {27, 0x08}}), state);
+    const DtkFrameSamples held = DecodeDtkFrame(DtkFrame(0x2C, 0x00, {}), state);
+    Check(held.right[0] == -32768 && held.right[1] == -32256 && held.right[2] == -31336,
+          "a prediction is clamped to 22 bits");
+
+    DtkState high_filter{{0, 0}, {64000, 64000}};
+    const DtkFrameSamples none = DecodeDtkFrame(DtkFrame(0x4C, 0x00, {}), high_filter);
+    Check(none.right[0] == 0, "filter 4 predicts 0");
+}
+
+void TestDecodeDtk()
+{
+    // Two frames and a cut one. The samples come in stereo pairs, left first, and the state runs on from frame to
+    // frame.
+    const auto first = DtkFrame(0x00, 0x00, {{0, 0x17}, {26, 0x31}, {27, 0x52}});
+    const auto second = DtkFrame(0x1C, 0x2C, {});
+    std::vector<uint8_t> data(first.begin(), first.end());
+    data.insert(data.end(), second.begin(), second.end());
+    data.insert(data.end(), 5, 0x11);
+
+    const std::vector<int16_t> out = DecodeDtk(data);
+
+    Check(out.size() == 2 * kDtkFrameSamples * 2, "two whole frames of stereo pairs");
+    Check(out.size() > 57 && out[0] == 4096 && out[1] == 28672, "the first pair, left first");
+    Check(out.size() > 57 && out[56] == 26816 && out[57] == 7680, "the second frame runs on from the first");
+}
+
 void TestPcm()
 {
     const std::vector<uint8_t> kBytes = {0x80, 0x7f, 0x01};
@@ -230,6 +311,18 @@ void TestEncodePcm8()
     XSFLIB_CHECK(EncodePcm8(0x007F) == 0x00);
     XSFLIB_CHECK(EncodePcm8(-0x0081) == 0xFF);
     XSFLIB_CHECK(DecodePcm8(std::vector<uint8_t>{EncodePcm8(-0x1234)}, 1) == std::vector<int16_t>{-0x1200});
+}
+
+// ClampToInt16 keeps a value in the range of a 16-bit sample and clamps the rest to its ends.
+void TestClampToInt16()
+{
+    static_assert(ClampToInt16(0x7FFF) == 0x7FFF);
+
+    XSFLIB_CHECK(ClampToInt16(0x8000) == 0x7FFF);
+    XSFLIB_CHECK(ClampToInt16(-0x8000) == -0x8000);
+    XSFLIB_CHECK(ClampToInt16(-0x8001) == -0x8000);
+    XSFLIB_CHECK(ClampToInt16(int64_t{1} << 40) == 0x7FFF);
+    XSFLIB_CHECK(ClampToInt16(-1234) == -1234);
 }
 
 // A wave of `encoding`, `samples` samples long, with a channel for each span of `data`.
@@ -422,8 +515,12 @@ int main()
     TestImaAdpcm();
     TestAfc();
     TestAfc2();
+    TestDtkFilters();
+    TestDtkShiftsAndLimits();
+    TestDecodeDtk();
     TestPcm();
     TestEncodePcm8();
+    TestClampToInt16();
     TestDecodeWaveEncodings();
     TestDecodeWaveDspAdpcm();
     TestDecodeWaveChannelsAndLoop();

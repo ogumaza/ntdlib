@@ -24,6 +24,7 @@ using ntdlib::arm::Condition;
 using ntdlib::ntr::Machine;
 using ntdlib::ntr::Rom;
 using ntdlib::ntr::SoundOutput;
+using ntdlib::testing::BytePattern;
 
 // A program for the ARM9, and where it stops.
 struct Program
@@ -186,7 +187,8 @@ struct BurstRun
 
 BurstRun RunProgram(const Program& program, uint8_t unit_code)
 {
-    const Bytes image = DsiImage(program.code, Words(kHalts), Pattern(0x200, 0x55), Pattern(0x10, 0), unit_code);
+    const Bytes image =
+        DsiImage(program.code, Words(kHalts), BytePattern(0x200, 0x55, 7), BytePattern(0x10, 0, 7), unit_code);
     const Rom rom = Rom::Parse(image);
     Machine machine(rom);
     machine.Arm9().SetStopAddress(program.stop);

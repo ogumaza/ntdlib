@@ -16,6 +16,7 @@
 #include "ntdlib/cafe/ax/render.h"
 #include "ntdlib/cafe/ax/system.h"
 #include "ntdlib/cafe/ax/voice.h"
+#include "ntdlib/wave/pcm.h"
 
 namespace ntdlib::cafe::ax
 {
@@ -84,8 +85,8 @@ void System::RenderFrame()
     FinalMixStage();
     for (int i = 0; i < kOutputSamplesPerFrame; ++i)
     {
-        stereo_[2 * i] = ClampToInt16(output48_.tv[0][i]);
-        stereo_[2 * i + 1] = ClampToInt16(output48_.tv[1][i]);
+        stereo_[2 * i] = wave::ClampToInt16(output48_.tv[0][i]);
+        stereo_[2 * i + 1] = wave::ClampToInt16(output48_.tv[1][i]);
     }
 
     ++frame_;

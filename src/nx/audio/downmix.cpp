@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "ntdlib/wave/pcm.h"
+
 namespace ntdlib::nx::audio
 {
 
@@ -26,11 +28,6 @@ int64_t Scale(int64_t sample, int64_t gain)
     return (sample * gain) >> 16;
 }
 
-int16_t Saturate(int64_t value)
-{
-    return static_cast<int16_t>(std::clamp<int64_t>(value, INT16_MIN, INT16_MAX));
-}
-
 } // namespace
 
 std::array<int16_t, 2> DownmixSample(std::span<const int16_t, 6> channels, Downmix downmix)
@@ -43,16 +40,16 @@ std::array<int16_t, 2> DownmixSample(std::span<const int16_t, 6> channels, Downm
     switch (downmix)
     {
     case Downmix::kStereo:
-        return {Saturate(left), Saturate(right)};
+        return {wave::ClampToInt16(left), wave::ClampToInt16(right)};
 
     case Downmix::kMono:
         {
-            const int16_t mono = static_cast<int16_t>((Saturate(left) + Saturate(right)) >> 1);
+            const int16_t mono = static_cast<int16_t>((wave::ClampToInt16(left) + wave::ClampToInt16(right)) >> 1);
             return {mono, mono};
         }
 
     case Downmix::kScaled:
-        return {Saturate(Scale(left, kScaledGain)), Saturate(Scale(right, kScaledGain))};
+        return {wave::ClampToInt16(Scale(left, kScaledGain)), wave::ClampToInt16(Scale(right, kScaledGain))};
 
     case Downmix::kFrontPair:
         return {channels[0], channels[1]};

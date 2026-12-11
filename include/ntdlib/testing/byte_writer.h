@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 // A builder of binary files for tests, in either byte order: values appended in turn, and stores over the bytes
-// already added. The testing headers round sizes and offsets up with ntdlib::AlignUp.
+// already added. Join joins parts of a file in their order. The testing headers round sizes and offsets up with
+// ntdlib::AlignUp.
 
 #pragma once
 
@@ -9,6 +10,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <utility>
 #include <vector>
@@ -219,5 +221,17 @@ private:
     bool big_endian_;
     std::vector<uint8_t> data_;
 };
+
+// The parts of a file joined in their order.
+inline std::vector<uint8_t> Join(std::initializer_list<std::vector<uint8_t>> parts)
+{
+    std::vector<uint8_t> bytes;
+    for (const std::vector<uint8_t>& part : parts)
+    {
+        bytes.insert(bytes.end(), part.begin(), part.end());
+    }
+
+    return bytes;
+}
 
 } // namespace ntdlib::testing

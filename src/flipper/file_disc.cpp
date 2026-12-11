@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "xsflib/bytes.h"
+#include "xsflib/files.h"
 
 #include "ntdlib/disc/header.h"
 #include "ntdlib/disc/u8.h"
@@ -23,6 +26,16 @@ namespace
 {
 
 constexpr uint64_t kFstOffset = 0x2440; // where the apploader would be
+
+// A disc's first file, and each stream file, start on a 32 KiB boundary. The SDK's DVDPrepareStreamAsync stops the
+// game unless a stream's start and length on the disc are multiples of 32 KiB.
+constexpr uint64_t kStreamAlignment = 0x8000;
+
+// Whether the drive may stream the file at `path` to the audio interface: a DTK file, named *.adp.
+bool IsStreamFile(const std::string& path)
+{
+    return xsflib::EndsInExtension(path, ".adp");
+}
 
 // A directory of the file system, with its subdirectories and files by name.
 struct Directory
@@ -91,7 +104,7 @@ private:
 } // namespace
 
 FileLayout::FileLayout(std::vector<uint8_t> header, uint64_t table_offset, uint64_t first_alignment,
-                       uint32_t offset_unit, const PathFiles& files)
+                       uint64_t stream_alignment, uint32_t offset_unit, const PathFiles& files)
     : header_(std::move(header)), table_offset_(table_offset)
 {
     // The tree of the files' paths.
@@ -110,15 +123,20 @@ FileLayout::FileLayout(std::vector<uint8_t> header, uint64_t table_offset, uint6
 
     // The table's size doesn't depend on where the files go. A first pass with no offsets measures it. The first file
     // then starts at the next multiple of `first_alignment` after the table. Each other file starts at the next 32-byte
-    // boundary after the file before it.
+    // boundary after the file before it, and a stream file at the next multiple of `stream_alignment`.
     std::vector<uint64_t> offsets(files.size(), 0);
     FstWriter measure(files, offsets, offset_unit);
     measure.Write(root, "", 0);
     uint64_t at = AlignUp<uint64_t>(table_offset + measure.Table().size(), first_alignment);
     for (std::size_t i = 0; i < files.size(); i++)
     {
+        if (IsStreamFile(files[i].first))
+        {
+            at = AlignUp<uint64_t>(at, stream_alignment);
+        }
+
         offsets[i] = at;
-        files_.push_back({at, files[i].second});
+        files_.push_back({at, files[i].second, files[i].first});
         at = AlignUp<uint64_t>(at + files[i].second.size(), 0x20);
     }
 
@@ -168,6 +186,19 @@ bool FileLayout::Read(uint64_t offset, void* out, std::size_t size) const
     return true;
 }
 
+std::optional<uint64_t> FileLayout::FileOffset(std::string_view path) const
+{
+    for (const Placed& file : files_)
+    {
+        if (file.path == path)
+        {
+            return file.offset;
+        }
+    }
+
+    return std::nullopt;
+}
+
 uint64_t FileLayout::TableOffset() const
 {
     return table_offset_;
@@ -179,7 +210,7 @@ uint64_t FileLayout::TableSize() const
 }
 
 FileDisc::FileDisc(std::vector<uint8_t> header, const PathFiles& files, uint32_t offset_unit)
-    : FileLayout(std::move(header), kFstOffset, 0x8000, offset_unit, files)
+    : FileLayout(std::move(header), kFstOffset, kStreamAlignment, kStreamAlignment, offset_unit, files)
 {
     header_.resize(disc::kHeaderSize);
     const auto fst_size = static_cast<uint32_t>((TableSize() + offset_unit - 1) / offset_unit);
@@ -194,7 +225,7 @@ bool FileDisc::Read(uint64_t offset, void* out, std::size_t size)
 }
 
 FileArchive::FileArchive(const PathFiles& files)
-    : FileLayout(std::vector<uint8_t>(disc::kU8HeaderSize, 0), disc::kU8HeaderSize, 0x20, 1, files)
+    : FileLayout(std::vector<uint8_t>(disc::kU8HeaderSize, 0), disc::kU8HeaderSize, 0x20, 0x20, 1, files)
 {
     xsflib::StoreBe32(&header_[0x00], disc::kU8Magic);
     xsflib::StoreBe32(&header_[0x04], static_cast<uint32_t>(TableOffset()));

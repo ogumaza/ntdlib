@@ -19,6 +19,7 @@
 #include "xsflib/testing/check.h"
 #include "xsflib/testing/kind_of.h"
 
+#include "byte_patterns.h"
 #include "layout_encodings.h"
 #include "ntdlib/commands/sequence.h"
 #include "ntdlib/commands/units.h"
@@ -37,6 +38,7 @@ namespace
 using layout_encodings::CheckedFileCopies;
 using layout_encodings::CheckedJoin;
 using layout_encodings::CheckedReplaceFile;
+using ntdlib::testing::BytePattern;
 
 namespace rsar_tools = ntdlib::testing::rsar_tools;
 using ntdlib::SndBuild;
@@ -84,18 +86,6 @@ Bytes LongSong()
     return song;
 }
 
-// Bytes of a file that isn't a sequence, such as a bank, or its wave data: `size` bytes that count up from `first`.
-Bytes Other(std::size_t size, uint8_t first)
-{
-    Bytes bytes(size);
-    for (std::size_t i = 0; i < size; ++i)
-    {
-        bytes[i] = static_cast<uint8_t>(first + i);
-    }
-
-    return bytes;
-}
-
 // An archive of version `version` with the two songs, a bank with its wave data, and three groups: the first song and
 // the bank, then the second song and a copy of the first, then the bank again. The second song can take other bytes.
 Bytes Archive(uint16_t version = 0x0104, const Bytes& second = Sequence(LongSong(), {{"SEQ_B", 0}}))
@@ -103,7 +93,7 @@ Bytes Archive(uint16_t version = 0x0104, const Bytes& second = Sequence(LongSong
     const std::vector<rsar_tools::File> files = {
         {Sequence(kSong, {{"SEQ_A", 0}, {"SEQ_A_WAIT", 5}})},
         {second},
-        {Other(0x60, 1), Other(0x40, 7)},
+        {BytePattern(0x60, 1, 1), BytePattern(0x40, 7, 1)},
     };
     const std::vector<rsar_tools::SequenceSound> sounds = {{"SEQ_A", 0, 0}, {"SEQ_A_WAIT", 0, 5}, {"SEQ_B", 1, 0}};
 
@@ -238,8 +228,8 @@ void TestAlignment()
     // does a file that grows.
     const auto archive = [](const Bytes& song)
     {
-        return rsar_tools::MakeArchive(0x0104, {{song}, {Other(0x40, 3), Other(0x20, 9)}}, {{"SEQ_SONG", 0, 0}},
-                                       {{0, 1}});
+        return rsar_tools::MakeArchive(0x0104, {{song}, {BytePattern(0x40, 3, 1), BytePattern(0x20, 9, 1)}},
+                                       {{"SEQ_SONG", 0, 0}}, {{0, 1}});
     };
     const Bytes before = archive(Sequence(kSong, {{"SEQ_SONG", 0}}));
     Layout layout = ntdlib::rsar::Cut(before, kBuild2008);
@@ -363,7 +353,7 @@ void TestReplaceFile()
 
     // The bank takes 0x70 new bytes in both groups' copies, with zeros up to 0x80. The files after each copy move, and
     // the tools would lay the archive out the same way.
-    const Bytes bank = Other(0x70, 9);
+    const Bytes bank = BytePattern(0x70, 9, 1);
     Bytes padded = bank;
     padded.resize(0x80);
     const Bytes grown = replace(2, bank, std::nullopt);
@@ -382,24 +372,25 @@ void TestReplaceFile()
     XSFLIB_CHECK(copies[0].start < copies[1].start);
 
     // The bank's wave data shrinks to 0x20 bytes in both copies. The bank keeps its bytes.
-    const Bytes shrunk = replace(2, FileOf(tables, 2), Other(0x20, 3));
+    const Bytes shrunk = replace(2, FileOf(tables, 2), BytePattern(0x20, 3, 1));
     const ntdlib::rsar::SoundArchive shrunk_tables = Read(shrunk);
     XSFLIB_CHECK(shrunk.size() == archive.size() - 2 * 0x20);
-    XSFLIB_CHECK(WaveDataOf(shrunk_tables, 2) == Other(0x20, 3) && FileOf(shrunk_tables, 2) == FileOf(tables, 2));
+    XSFLIB_CHECK(WaveDataOf(shrunk_tables, 2) == BytePattern(0x20, 3, 1) &&
+                 FileOf(shrunk_tables, 2) == FileOf(tables, 2));
     const std::vector<ntdlib::sar::FileCopy> waves =
         CheckedFileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 2, true);
     XSFLIB_CHECK(waves.size() == 2 && waves[0].bytes == WaveDataOf(tables, 2));
 
     // Both parts change at once.
-    const Bytes both = replace(2, bank, Other(0x60, 5));
+    const Bytes both = replace(2, bank, BytePattern(0x60, 5, 1));
     const ntdlib::rsar::SoundArchive both_tables = Read(both);
-    XSFLIB_CHECK(FileOf(both_tables, 2) == padded && WaveDataOf(both_tables, 2) == Other(0x60, 5));
+    XSFLIB_CHECK(FileOf(both_tables, 2) == padded && WaveDataOf(both_tables, 2) == BytePattern(0x60, 5, 1));
     XSFLIB_CHECK(FileOf(both_tables, 1) == FileOf(tables, 1));
 
     // A sequence file is no run of its own, and the second song has no wave data.
-    XSFLIB_CHECK(KindOf<RefusedFile>([&replace] { replace(0, Other(0x20, 1), std::nullopt); }) ==
+    XSFLIB_CHECK(KindOf<RefusedFile>([&replace] { replace(0, BytePattern(0x20, 1, 1), std::nullopt); }) ==
                  ntdlib::sar::FileRefusal::kNotAPiece);
-    XSFLIB_CHECK(KindOf<RefusedFile>([&replace, &tables] { replace(1, FileOf(tables, 1), Other(0x20, 1)); }) ==
+    XSFLIB_CHECK(KindOf<RefusedFile>([&replace, &tables] { replace(1, FileOf(tables, 1), BytePattern(0x20, 1, 1)); }) ==
                  ntdlib::sar::FileRefusal::kNotAPiece);
     XSFLIB_CHECK((CheckedFileCopies(kBuild2008, layout.sequences, layout.pieces, layout.fields, 1, true).empty()));
 
@@ -408,14 +399,14 @@ void TestReplaceFile()
         rsar_tools::MakeArchive(0x0104,
                                 {{FileOf(tables, 0)},
                                  {FileOf(tables, 1)},
-                                 {Other(0x60, 1), Other(0x40, 7)},
-                                 {Other(0x20, 2)},
-                                 {Other(0x20, 3)}},
+                                 {BytePattern(0x60, 1, 1), BytePattern(0x40, 7, 1)},
+                                 {BytePattern(0x20, 2, 1)},
+                                 {BytePattern(0x20, 3, 1)}},
                                 {{"SEQ_A", 0, 0}, {"SEQ_A_WAIT", 0, 5}, {"SEQ_B", 1, 0}}, {{0, 2, 3}, {1, 0}, {2}});
     const Layout more_layout = ntdlib::rsar::Cut(more, kBuild2008);
     const auto refusal = [&more_layout](uint32_t file, std::optional<Bytes> wave_data)
     {
-        const Bytes bytes = Other(0x20, 4);
+        const Bytes bytes = BytePattern(0x20, 4, 1);
         return KindOf<RefusedFile>(
             [&]
             {
@@ -426,7 +417,7 @@ void TestReplaceFile()
             });
     };
     XSFLIB_CHECK(refusal(3, std::nullopt) == std::nullopt);
-    XSFLIB_CHECK(refusal(3, Other(0x20, 5)) == ntdlib::sar::FileRefusal::kNoGroupForWaves);
+    XSFLIB_CHECK(refusal(3, BytePattern(0x20, 5, 1)) == ntdlib::sar::FileRefusal::kNoGroupForWaves);
     XSFLIB_CHECK(refusal(4, std::nullopt) == ntdlib::sar::FileRefusal::kNoGroup);
 }
 

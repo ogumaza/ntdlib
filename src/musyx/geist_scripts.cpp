@@ -6,16 +6,24 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "xsflib/ascii.h"
 #include "xsflib/binary.h"
+#include "xsflib/text.h"
 
 #include "musyx/catalogue_parts.h"
+#include "ntdlib/disc/game.h"
+#include "ntdlib/dol.h"
+#include "ntdlib/musyx/geist_levels.h"
+#include "ntdlib/nspace/song.h"
 #include "ntdlib/rounding.h"
 
 namespace ntdlib::musyx::detail
@@ -30,6 +38,11 @@ constexpr uint16_t kModuleVersion = 8;
 constexpr std::size_t kModuleHeader = 0x24, kFunctionEntry = 12, kRelocationEntry = 12;
 constexpr uint8_t kStringRelocation = 2, kStringSection = 2;
 constexpr uint8_t kDefaultVolume = 0x7F;
+
+// An SLT table: its version, its header, an entry, a descriptor, and the most descriptors of an entry.
+constexpr uint32_t kSltVersion = 4;
+constexpr std::size_t kSltHeader = 0x88, kSltNameBytes = 0x80, kSltEntry = 0x34, kSltDescriptor = 0xC;
+constexpr std::size_t kSltDescriptors = 3;
 
 // The operations of the script machine that the reader follows (the handlers' table at 0x80398148).
 enum Operation : uint32_t
@@ -87,7 +100,8 @@ Instruction Decode(uint32_t word)
 }
 
 // What the reader knows of a register: nothing, a constant, the string at an offset in the strings, the script's
-// object, a word of the object at an offset, or the song that a load returned.
+// object, a word of the object at an offset, the song that a load returned, or the handle of a track that
+// VNSAddAudioStream returned. A song and a track keep their names in `text`.
 struct Value
 {
     enum class Kind : uint8_t
@@ -98,14 +112,15 @@ struct Value
         kObject,
         kObjectWord,
         kSong,
+        kTrack,
     };
 
     Kind kind = Kind::kUnknown;
     uint32_t number = 0;
-    std::string song;
+    std::string text;
 };
 
-// The wrappers of the song queue, and the argument that gives a call's volume, if any.
+// The wrappers of the song queue and of the streams (StreamCall).
 enum class Wrapper : uint8_t
 {
     kLoad,
@@ -113,18 +128,39 @@ enum class Wrapper : uint8_t
     kPlayWithVolume,
     kFade,
     kFadeWithVolume,
+    kStream,
 };
 
-std::optional<Wrapper> WrapperNamed(const std::string& name)
+// The wrapper of each function that the reader follows by name, and the kind of a stream's call.
+struct WrapperOf
 {
-    static const std::map<std::string, Wrapper> kWrappers = {{"VNSLoadMidi", Wrapper::kLoad},
-                                                             {"VNSPlayMidi", Wrapper::kPlay},
-                                                             {"VNSPlayMidiV", Wrapper::kPlayWithVolume},
-                                                             {"VNSFadeMidi", Wrapper::kFade},
-                                                             {"VNSFadeMidiV", Wrapper::kFadeWithVolume}};
+    Wrapper wrapper = Wrapper::kLoad;
+    StreamCall::Kind stream = StreamCall::Kind::kPlayRta;
+};
+
+std::optional<WrapperOf> WrapperNamed(const std::string& name)
+{
+    using Kind = StreamCall::Kind;
+    static const std::map<std::string, WrapperOf> kWrappers = {
+        {"VNSLoadMidi", {Wrapper::kLoad}},
+        {"VNSPlayMidi", {Wrapper::kPlay}},
+        {"VNSPlayMidiV", {Wrapper::kPlayWithVolume}},
+        {"VNSFadeMidi", {Wrapper::kFade}},
+        {"VNSFadeMidiV", {Wrapper::kFadeWithVolume}},
+        {"VNSPlayRTA", {Wrapper::kStream, Kind::kPlayRta}},
+        {"VNSPreloadRTA", {Wrapper::kStream, Kind::kPreloadRta}},
+        {"VNSAddAudioStream", {Wrapper::kStream, Kind::kAddAudioStream}},
+        {"VNSRemoveAudioStream", {Wrapper::kStream, Kind::kRemoveAudioStream}},
+        {"VNSRemoveAllAudioStreams", {Wrapper::kStream, Kind::kRemoveAllAudioStreams}},
+        {"VNSPlayStreamingAudio", {Wrapper::kStream, Kind::kPlayStreamingAudio}},
+        {"VNSStopStreamingAudio", {Wrapper::kStream, Kind::kStopStreamingAudio}},
+        {"VNSRepeatOne", {Wrapper::kStream, Kind::kRepeatOne}},
+        {"VNSRepeatAll", {Wrapper::kStream, Kind::kRepeatAll}},
+        {"VNSRepeatNone", {Wrapper::kStream, Kind::kRepeatNone}},
+        {"VNSCreateTimer", {Wrapper::kStream, Kind::kCreateTimer}}};
     const auto found = kWrappers.find(name);
 
-    return found == kWrappers.end() ? std::nullopt : std::optional<Wrapper>(found->second);
+    return found == kWrappers.end() ? std::nullopt : std::optional<WrapperOf>(found->second);
 }
 
 // The stack offset of the argument that gives a call's volume, or none for a wrapper that passes 0x7F.
@@ -202,8 +238,16 @@ Module ReadModule(std::span<const uint8_t> olc, std::size_t offset, std::size_t 
     return module;
 }
 
-// The script module of the last module chunk of `olc`, or none if the file has no module. The game keeps that module.
-std::optional<Module> FindModule(std::span<const uint8_t> olc, const std::string& name)
+// A chunk of an OLC file: its type, and the offset and the size of its data in the file.
+struct Chunk
+{
+    uint32_t type = 0;
+    std::size_t offset = 0;
+    std::size_t size = 0;
+};
+
+// The chunks of `olc`, in the file's order. `name` names the file in the errors.
+std::vector<Chunk> ChunksOf(std::span<const uint8_t> olc, const std::string& name)
 {
     const std::span<const uint8_t> header = Part(olc, 0, kOlcHeader, (name + "'s header").c_str());
     if (xsflib::LoadLe32(header.data()) != kOlcVersion)
@@ -212,19 +256,30 @@ std::optional<Module> FindModule(std::span<const uint8_t> olc, const std::string
     }
 
     const uint32_t chunk_count = xsflib::LoadLe32(header.data() + 4);
-    std::optional<std::pair<std::size_t, std::size_t>> last;
+    std::vector<Chunk> chunks;
     std::size_t next = kOlcHeader;
     for (uint32_t i = 0; i < chunk_count; i++)
     {
         const std::span<const uint8_t> chunk = Part(olc, next, kChunkHeader, (name + "'s chunk").c_str());
         const uint32_t size = xsflib::LoadLe32(chunk.data());
-        const uint32_t type = xsflib::LoadLe32(chunk.data() + 4);
         Part(olc, next + kChunkHeader, size, (name + "'s chunk").c_str()); // throws if the data run past the end
-        if (type == kModuleChunk)
-        {
-            last = {next + kChunkHeader, size};
-        }
+        chunks.push_back({.type = xsflib::LoadLe32(chunk.data() + 4), .offset = next + kChunkHeader, .size = size});
         next += kChunkHeader + AlignUp(std::size_t{size}, 4);
+    }
+
+    return chunks;
+}
+
+// The script module of the last module chunk of `olc`, or none if the file has no module. The game keeps that module.
+std::optional<Module> FindModule(std::span<const uint8_t> olc, const std::string& name)
+{
+    std::optional<Chunk> last;
+    for (const Chunk& chunk : ChunksOf(olc, name))
+    {
+        if (chunk.type == kModuleChunk)
+        {
+            last = chunk;
+        }
     }
 
     if (!last)
@@ -232,7 +287,7 @@ std::optional<Module> FindModule(std::span<const uint8_t> olc, const std::string
         return std::nullopt;
     }
 
-    return ReadModule(olc, last->first, last->second, name);
+    return ReadModule(olc, last->offset, last->size, name);
 }
 
 // A function of a module: its name and the bytes of its code.
@@ -282,11 +337,20 @@ struct FoundCall
     std::optional<uint8_t> volume;
 };
 
-// The calls of the song queue in one function, with the songs that it stores in its object's words.
+// A call of a stream's wrapper, as the reader found it: the call with the offset of its word in the code, and the
+// argument that gives VNSRemoveAudioStream's track.
+struct FoundStreamCall
+{
+    StreamCall call;
+    Value track;
+};
+
+// The calls of the song queue and of the streams in one function, with the songs and the tracks that it stores in its
+// object's words, and the cases of its dispatch.
 class FunctionReader
 {
 public:
-    FunctionReader(const Module& module, const std::vector<std::optional<Wrapper>>& wrappers, const std::string& what)
+    FunctionReader(const Module& module, const std::vector<std::optional<WrapperOf>>& wrappers, const std::string& what)
         : module_(module), wrappers_(wrappers), what_(what)
     {
         registers_[kZero] = {.kind = Value::Kind::kConstant};
@@ -301,8 +365,8 @@ public:
         }
     }
 
-    // The calls that the function made, in its order, each with the song that the function stored in the word that it
-    // passes. `function` names the function, and the code starts at `code_offset` in the file.
+    // The calls of the song queue that the function made, in its order, each with the song that the function stored in
+    // the word that it passes. `function` names the function, and the code starts at `code_offset` in the file.
     std::vector<QueueCall> Calls(const std::string& function, std::size_t code_offset) const
     {
         std::vector<QueueCall> calls;
@@ -313,14 +377,45 @@ public:
                             .volume = call.volume};
             if (call.song.kind == Value::Kind::kSong)
             {
-                found.song = call.song.song;
+                found.song = call.song.text;
             }
             else if (call.song.kind == Value::Kind::kObjectWord)
             {
-                found.song = StoredSong(call.song.number);
+                found.song = Stored(call.song.number, Value::Kind::kSong);
             }
 
             calls.push_back(std::move(found));
+        }
+
+        return calls;
+    }
+
+    // The calls of the streams that the function made, in its order, each in the case of the function's dispatch that
+    // contains it. `function` and `code_offset` are as in Calls.
+    std::vector<StreamCall> StreamCalls(const std::string& function, std::size_t code_offset) const
+    {
+        std::vector<StreamCall> calls;
+        for (const FoundStreamCall& found : stream_calls_)
+        {
+            StreamCall call = found.call;
+            const auto after = cases_.upper_bound(call.offset);
+            if (after != cases_.begin())
+            {
+                call.message = std::prev(after)->second;
+            }
+
+            if (found.track.kind == Value::Kind::kTrack)
+            {
+                call.path = found.track.text;
+            }
+            else if (found.track.kind == Value::Kind::kObjectWord)
+            {
+                call.path = Stored(found.track.number, Value::Kind::kTrack);
+            }
+
+            call.function = function;
+            call.offset = static_cast<uint32_t>(code_offset + call.offset);
+            calls.push_back(std::move(call));
         }
 
         return calls;
@@ -340,8 +435,8 @@ private:
         }
     }
 
-    // The one song that the function stores in the object's word at `offset`, or none.
-    std::optional<std::string> StoredSong(uint32_t offset) const
+    // The one song or track (`kind`) that the function stores in the object's word at `offset`, or none.
+    std::optional<std::string> Stored(uint32_t offset, Value::Kind kind) const
     {
         const auto found = stored_.find(offset);
         if (found == stored_.end())
@@ -349,13 +444,23 @@ private:
             return std::nullopt;
         }
 
-        const std::vector<std::string>& songs = found->second;
-        const auto other = [&songs](const std::string& song)
+        std::optional<std::string> one;
+        for (const Value& value : found->second)
         {
-            return song != songs.front();
-        };
+            if (value.kind != kind)
+            {
+                continue;
+            }
 
-        return std::any_of(songs.begin(), songs.end(), other) ? std::nullopt : std::optional(songs.front());
+            if (one && *one != value.text)
+            {
+                return std::nullopt;
+            }
+
+            one = value.text;
+        }
+
+        return one;
     }
 
     // A call or a return. Registers 0 and 4 to 7 keep their values, and the stack's arguments are gone.
@@ -372,33 +477,87 @@ private:
         arguments_.clear();
     }
 
+    // The argument at `stack_offset` of the call that the code prepares.
+    Value Argument(int32_t stack_offset) const
+    {
+        const auto found = arguments_.find(stack_offset);
+
+        return found == arguments_.end() ? Value{} : found->second;
+    }
+
+    // The constant at `stack_offset` of the call that the code prepares, or none.
+    std::optional<uint32_t> ConstantArgument(int32_t stack_offset) const
+    {
+        const Value value = Argument(stack_offset);
+
+        return value.kind == Value::Kind::kConstant ? std::optional(value.number) : std::nullopt;
+    }
+
+    // A call of a stream's wrapper of kind `kind` by the word at `offset` in the code. Returns the call's result.
+    Value CallStream(uint32_t offset, StreamCall::Kind kind)
+    {
+        using Kind = StreamCall::Kind;
+        FoundStreamCall found{.call = {.kind = kind, .offset = offset}};
+        Value result;
+        switch (kind)
+        {
+        case Kind::kPlayRta:
+        case Kind::kPreloadRta:
+            found.call.id = ConstantArgument(0);
+            break;
+        case Kind::kAddAudioStream:
+            {
+                const Value path = Argument(0);
+                if (path.kind == Value::Kind::kString)
+                {
+                    found.call.path = TextAt(module_.strings, path.number, what_ + "'s stream");
+                    result = {.kind = Value::Kind::kTrack, .text = *found.call.path};
+                }
+                found.call.event = ConstantArgument(4);
+                break;
+            }
+
+        case Kind::kRemoveAudioStream:
+            found.track = Argument(0);
+            break;
+        case Kind::kCreateTimer:
+            found.call.milliseconds = ConstantArgument(0);
+            found.call.event = ConstantArgument(8);
+            break;
+        default:
+            break;
+        }
+
+        stream_calls_.push_back(std::move(found));
+
+        return result;
+    }
+
     // A call of function `function` by the word at `offset` in the code.
     void Call(uint32_t offset, uint32_t function)
     {
-        const std::optional<Wrapper> wrapper = function < wrappers_.size() ? wrappers_[function] : std::nullopt;
-        const auto argument = [this](int32_t stack_offset)
-        {
-            const auto found = arguments_.find(stack_offset);
-            return found == arguments_.end() ? Value{} : found->second;
-        };
-
+        const std::optional<WrapperOf> wrapper = function < wrappers_.size() ? wrappers_[function] : std::nullopt;
         Value result;
-        if (wrapper == Wrapper::kLoad)
+        if (wrapper && wrapper->wrapper == Wrapper::kLoad)
         {
-            const Value name = argument(0);
+            const Value name = Argument(0);
             if (name.kind == Value::Kind::kString)
             {
-                result = {.kind = Value::Kind::kSong, .song = TextAt(module_.strings, name.number, what_ + "'s song")};
+                result = {.kind = Value::Kind::kSong, .text = TextAt(module_.strings, name.number, what_ + "'s song")};
             }
+        }
+        else if (wrapper && wrapper->wrapper == Wrapper::kStream)
+        {
+            result = CallStream(offset, wrapper->stream);
         }
         else if (wrapper)
         {
-            FoundCall call{.offset = offset, .song = argument(0)};
-            if (const std::optional<int32_t> at = VolumeArgument(*wrapper); !at)
+            FoundCall call{.offset = offset, .song = Argument(0)};
+            if (const std::optional<int32_t> at = VolumeArgument(wrapper->wrapper); !at)
             {
                 call.volume = kDefaultVolume;
             }
-            else if (const Value volume = argument(*at); volume.kind == Value::Kind::kConstant)
+            else if (const Value volume = Argument(*at); volume.kind == Value::Kind::kConstant)
             {
                 call.volume = static_cast<uint8_t>(volume.number);
             }
@@ -411,6 +570,17 @@ private:
         }
 
         AfterCall(std::move(result));
+    }
+
+    // A comparison of a register with a constant that branches when they're equal (sub-operation 0): a case of a
+    // dispatch, at the word's offset plus its immediate.
+    void Compare(uint32_t offset, const Instruction& in)
+    {
+        const Value constant = Get(in.d);
+        if (in.sub == 0 && constant.kind == Value::Kind::kConstant)
+        {
+            cases_[static_cast<uint32_t>(static_cast<int32_t>(offset) + in.Offset())] = constant.number;
+        }
     }
 
     void Step(uint32_t offset, const Instruction& in)
@@ -499,8 +669,10 @@ private:
                 AfterCall({});
             }
             break;
-        case kJump:
         case kSwitch:
+            Compare(offset, in);
+            break;
+        case kJump:
         case kBranch:
             break;
         default:
@@ -549,7 +721,7 @@ private:
     }
 
     // A store of a word passes the register's value. A store of a byte, a half or a float leaves an argument unknown,
-    // and stores no song.
+    // and stores no song or track.
     void Store(const Instruction& in)
     {
         const Value value = StoresWord(in.sub) ? Get(in.d) : Value{};
@@ -557,25 +729,34 @@ private:
         {
             arguments_[in.Offset()] = value;
         }
-        else if (Get(in.a).kind == Value::Kind::kObject && value.kind == Value::Kind::kSong)
+        else if (Get(in.a).kind == Value::Kind::kObject &&
+                 (value.kind == Value::Kind::kSong || value.kind == Value::Kind::kTrack))
         {
-            stored_[static_cast<uint32_t>(in.Offset())].push_back(value.song);
+            stored_[static_cast<uint32_t>(in.Offset())].push_back(value);
         }
     }
 
     const Module& module_;
-    const std::vector<std::optional<Wrapper>>& wrappers_;
+    const std::vector<std::optional<WrapperOf>>& wrappers_;
     const std::string& what_;
     std::array<Value, kRegisters> registers_{};
     std::map<int32_t, Value> arguments_;
     std::optional<uint32_t> frame_;
-    std::map<uint32_t, std::vector<std::string>> stored_;
+    std::map<uint32_t, std::vector<Value>> stored_;
+    std::map<uint32_t, uint32_t> cases_; // the offset of a case's code -> its message
     std::vector<FoundCall> calls_;
+    std::vector<FoundStreamCall> stream_calls_;
 };
 
-} // namespace
+// The calls of the song queue and of the streams in a level's OLC file.
+struct ScriptCalls
+{
+    std::vector<QueueCall> queue;
+    std::vector<StreamCall> streams;
+};
 
-std::vector<QueueCall> ReadQueueCalls(std::span<const uint8_t> olc, const std::string& name)
+// The calls in `olc`, in the order of the script's code. `name` names the file in the errors.
+ScriptCalls ReadScript(std::span<const uint8_t> olc, const std::string& name)
 {
     const std::optional<Module> module = FindModule(olc, name);
     if (!module)
@@ -585,7 +766,7 @@ std::vector<QueueCall> ReadQueueCalls(std::span<const uint8_t> olc, const std::s
 
     const std::string what = name + "'s script module";
     const std::vector<Function> functions = FunctionsOf(*module, what);
-    std::vector<std::optional<Wrapper>> wrappers;
+    std::vector<std::optional<WrapperOf>> wrappers;
     for (const Function& function : functions)
     {
         wrappers.push_back(WrapperNamed(function.name));
@@ -602,16 +783,235 @@ std::vector<QueueCall> ReadQueueCalls(std::span<const uint8_t> olc, const std::s
     };
     std::stable_sort(in_order.begin(), in_order.end(), by_start);
 
-    std::vector<QueueCall> calls;
+    ScriptCalls calls;
     for (const Function* function : in_order)
     {
         FunctionReader reader(*module, wrappers, what);
         reader.Read(function->start, function->end);
-        const std::vector<QueueCall> found = reader.Calls(function->name, module->code_offset);
-        calls.insert(calls.end(), found.begin(), found.end());
+        const std::vector<QueueCall> queue = reader.Calls(function->name, module->code_offset);
+        calls.queue.insert(calls.queue.end(), queue.begin(), queue.end());
+        const std::vector<StreamCall> streams = reader.StreamCalls(function->name, module->code_offset);
+        calls.streams.insert(calls.streams.end(), streams.begin(), streams.end());
     }
 
     return calls;
 }
 
+// The SLT table in the chunk of type `type` at `offset` of `olc`, whose data have `size` bytes. `name` names the file
+// in the errors.
+SltTable ReadSltTable(std::span<const uint8_t> olc, uint32_t type, std::size_t offset, std::size_t size,
+                      const std::string& name)
+{
+    const std::string what = name + "'s SLT table";
+    const std::span<const uint8_t> data = Part(olc, offset, size, what.c_str());
+    const std::span<const uint8_t> header = Part(data, 0, kSltHeader, what.c_str());
+    if (xsflib::LoadLe32(header.data()) != kSltVersion)
+    {
+        throw xsflib::FormatError(what + " isn't version 4");
+    }
+
+    const uint32_t count = xsflib::LoadLe32(header.data() + 4);
+    if (size != kSltHeader + std::size_t{count} * kSltEntry)
+    {
+        throw xsflib::FormatError(what + " has another size than its entries give");
+    }
+
+    SltTable table{.chunk_type = type,
+                   .pack = TextBeforeZero(header.subspan(8, kSltNameBytes)),
+                   .data = {data.begin(), data.end()}};
+    for (uint32_t e = 0; e < count; e++)
+    {
+        const uint8_t* entry = data.data() + kSltHeader + e * kSltEntry;
+        const auto descriptor_count = static_cast<int8_t>(entry[8]);
+        if (descriptor_count < 0 || static_cast<std::size_t>(descriptor_count) > kSltDescriptors)
+        {
+            throw xsflib::FormatError(what + " has an entry with " + std::to_string(descriptor_count) + " descriptors");
+        }
+
+        SltEntry slt{.id = xsflib::LoadLe32(entry),
+                     .first_sector = xsflib::LoadLe32(entry + 4),
+                     .total_sectors = xsflib::LoadLe32(entry + 0x30)};
+        for (int d = 0; d < descriptor_count; d++)
+        {
+            const uint8_t* descriptor = entry + 0xC + d * kSltDescriptor;
+            slt.descriptors.push_back({.type = static_cast<char>(descriptor[0]),
+                                       .count = descriptor[1],
+                                       .sectors = xsflib::LoadLe16(descriptor + 2),
+                                       .last_sector = xsflib::LoadLe16(descriptor + 4),
+                                       .frames = xsflib::LoadLe16(descriptor + 6),
+                                       .start = xsflib::LoadLe16(descriptor + 0xA)});
+        }
+        table.entries.push_back(std::move(slt));
+    }
+
+    return table;
+}
+
+} // namespace
+
+std::vector<QueueCall> ReadQueueCalls(std::span<const uint8_t> olc, const std::string& name)
+{
+    return ReadScript(olc, name).queue;
+}
+
+std::vector<std::string> LevelScripts(const AnyCaseFiles& files, const disc::GameFiles& game, uint32_t levels)
+{
+    constexpr uint32_t kLevelEntry = 20;
+
+    std::vector<std::string> paths;
+    std::vector<std::string> lower_paths;
+    const auto add = [&](const std::string& lower)
+    {
+        const std::string* path = files.Find(lower);
+        if (path != nullptr && std::find(lower_paths.begin(), lower_paths.end(), lower) == lower_paths.end())
+        {
+            lower_paths.push_back(lower);
+            paths.push_back(*path);
+        }
+    };
+
+    if (levels != 0)
+    {
+        const Dol dol = Dol::ParseMain(game.dol);
+        for (uint32_t address = levels;; address += kLevelEntry)
+        {
+            const uint32_t name = dol.Word(address, "the table of levels");
+            if (name == 0)
+            {
+                break;
+            }
+
+            const std::string level = xsflib::AsciiLower(dol.Text(name, kLongestText, "a level's name"));
+            add(level + "/" + level + ".olc");
+        }
+    }
+
+    for (const auto& [lower, path] : files.Paths())
+    {
+        const std::size_t slash = lower.find('/');
+        if (slash != std::string::npos && lower.ends_with(".olc") &&
+            lower.substr(slash + 1) == lower.substr(0, slash) + ".olc")
+        {
+            add(lower);
+        }
+    }
+
+    return paths;
+}
+
 } // namespace ntdlib::musyx::detail
+
+namespace ntdlib::musyx
+{
+
+const SltDescriptor* SltEntry::Audio() const
+{
+    const auto audio = [](const SltDescriptor& descriptor)
+    {
+        return descriptor.type == 'A';
+    };
+    const auto found = std::find_if(descriptors.begin(), descriptors.end(), audio);
+
+    return found == descriptors.end() ? nullptr : &*found;
+}
+
+std::vector<SltTable> ReadSltTables(std::span<const uint8_t> olc, const std::string& name)
+{
+    std::vector<SltTable> tables;
+    for (const detail::Chunk& chunk : detail::ChunksOf(olc, name))
+    {
+        if (chunk.type == kSltLevelChunk || chunk.type == kSltCommonChunk)
+        {
+            tables.push_back(detail::ReadSltTable(olc, chunk.type, chunk.offset, chunk.size, name));
+        }
+    }
+
+    return tables;
+}
+
+uint32_t SltId(std::string_view name)
+{
+    return nspace::NameHash(name) % 0xFFFFFFFFU;
+}
+
+std::vector<GeistLevelPack> GeistLevelPacks(const disc::GameFiles& game, uint32_t levels)
+{
+    const detail::AnyCaseFiles files(game);
+    std::vector<GeistLevelPack> packs;
+    for (const std::string& script : detail::LevelScripts(files, game, levels))
+    {
+        for (SltTable& table : ReadSltTables(files.Read(script), script))
+        {
+            if (table.chunk_type != kSltLevelChunk)
+            {
+                continue;
+            }
+
+            // The game opens "/<name>/<name><extension>" (0x8016B710).
+            const std::string stem = table.pack.substr(0, table.pack.rfind('.'));
+            const std::string* pack = files.Find(xsflib::AsciiLower(stem + "/" + table.pack));
+            packs.push_back({.script = script, .pack = pack ? *pack : std::string(), .table = std::move(table)});
+        }
+    }
+
+    return packs;
+}
+
+std::vector<std::string> GeistLevelScripts(const disc::GameFiles& game, uint32_t levels)
+{
+    return detail::LevelScripts(detail::AnyCaseFiles(game), game, levels);
+}
+
+std::vector<StreamCall> ReadStreamCalls(std::span<const uint8_t> olc, const std::string& name)
+{
+    return detail::ReadScript(olc, name).streams;
+}
+
+std::optional<uint32_t> GeistSoundMessage(StreamCall::Kind kind)
+{
+    using Kind = StreamCall::Kind;
+    switch (kind)
+    {
+    case Kind::kAddAudioStream:
+        return 0x2403;
+    case Kind::kRemoveAudioStream:
+        return 0x2404;
+    case Kind::kRemoveAllAudioStreams:
+        return 0x2405;
+    case Kind::kPlayStreamingAudio:
+        return 0x2406;
+    case Kind::kStopStreamingAudio:
+        return 0x2407;
+    case Kind::kRepeatOne:
+        return 0x240b;
+    case Kind::kRepeatAll:
+        return 0x240c;
+    case Kind::kRepeatNone:
+        return 0x240d;
+    case Kind::kPlayRta:
+    case Kind::kPreloadRta:
+    case Kind::kCreateTimer:
+        break;
+    }
+
+    return std::nullopt;
+}
+
+std::string GeistTrackName(std::string_view path)
+{
+    // The file name follows the last separator of the drive and the folders, and its extension starts at its last dot.
+    const std::size_t separator = path.find_last_of("\\/:");
+    const std::string_view name = separator == std::string_view::npos ? path : path.substr(separator + 1);
+
+    return std::string(name.substr(0, name.rfind('.')));
+}
+
+std::optional<std::string> GeistTrackFile(const disc::GameFiles& game, std::string_view path)
+{
+    const detail::AnyCaseFiles files(game);
+    const std::string* found = files.Find("Audio/" + GeistTrackName(path) + ".adp");
+
+    return found ? std::optional<std::string>(*found) : std::nullopt;
+}
+
+} // namespace ntdlib::musyx

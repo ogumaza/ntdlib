@@ -110,6 +110,12 @@ public:
     std::function<void(std::span<const uint8_t, 32>)> on_audio;
 
 private:
+    template <typename M>
+    friend uint64_t AiBlockDue(const DspInterface<M>& dsp_interface);
+
+    template <typename M>
+    friend uint64_t AiBlockCycles(const DspInterface<M>& dsp_interface);
+
     // Runs the DSP for `cycles` cycles, as one of Dolphin's batches.
     void RunBatch(int64_t cycles);
 
@@ -127,5 +133,20 @@ private:
     ppc::Cpu& cpu_;
     DspInterfaceOptions options_;
 };
+
+// While on_audio runs: the CPU cycle at which the AI DMA's block was due, and the CPU cycles that a block lasts at the
+// DMA's rate. They are function templates, not members. The explicit instantiations of DspInterface then leave them out
+// of a machine that doesn't call them.
+template <typename Memory>
+uint64_t AiBlockDue(const DspInterface<Memory>& dsp_interface)
+{
+    return dsp_interface.ai_next_block_;
+}
+
+template <typename Memory>
+uint64_t AiBlockCycles(const DspInterface<Memory>& dsp_interface)
+{
+    return dsp_interface.rate_32k_ ? dsp_interface.options_.block_cycles_32k : dsp_interface.options_.block_cycles_48k;
+}
 
 } // namespace ntdlib::flipper

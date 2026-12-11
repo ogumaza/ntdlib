@@ -40,6 +40,7 @@ using ntdlib::ntr::DriverPlayer;
 using ntdlib::ntr::Machine;
 using ntdlib::ntr::Rom;
 using ntdlib::ntr::SoundOutput;
+using ntdlib::testing::BytePattern;
 
 constexpr uint32_t kIf = 0x04000214;
 constexpr uint32_t kScfgRom = 0x04004000;
@@ -61,7 +62,7 @@ constexpr uint32_t kGameArm7Extended = 0x13FFFF06;
 
 Bytes HaltingImage(uint8_t unit_code = 3)
 {
-    return DsiImage(Words(kHalts), Words(kHalts), Pattern(0x40, 0x90), Pattern(0x30, 0x70), unit_code);
+    return DsiImage(Words(kHalts), Words(kHalts), BytePattern(0x40, 0x90, 7), BytePattern(0x30, 0x70, 7), unit_code);
 }
 
 Bytes MemoryBytes(Machine& machine, uint32_t address, std::size_t size)
@@ -142,8 +143,8 @@ void TestModeChoice()
 
 void TestBootState()
 {
-    const Bytes arm9i = Pattern(0x40, 0x90);
-    const Bytes arm7i = Pattern(0x30, 0x70);
+    const Bytes arm9i = BytePattern(0x40, 0x90, 7);
+    const Bytes arm7i = BytePattern(0x30, 0x70, 7);
     const Bytes image = DsiImage(Words(kHalts), Words(kHalts), arm9i, arm7i);
     const Rom rom = Rom::Parse(image);
     Machine machine(rom);
@@ -201,7 +202,7 @@ void TestBootState()
     XSFLIB_CHECK((Load(arm7, kMbk9, 4) & 0xFFFFFF) == 0x00000F);
 
     // An ARM9 binary that covers 0x02000400 replaces the system settings there.
-    const Bytes arm9 = Pattern(0x800, 0x11);
+    const Bytes arm9 = BytePattern(0x800, 0x11, 7);
     const Bytes covering_image = DsiImage(arm9, Words(kHalts), arm9i, arm7i);
     const Rom covering = Rom::Parse(covering_image);
     Machine covered(covering);
@@ -343,7 +344,7 @@ void TestNdma()
     // An immediate transfer of a block of 4 words with the IRQ, and a fill of 3 words.
     {
         Machine machine(rom);
-        const Bytes data = Pattern(0x20, 0x31);
+        const Bytes data = BytePattern(0x20, 0x31, 7);
         Put(machine, 0x02200000, data);
         Store(machine, kNdma0 + 0x00, 4, 0x02200000);
         Store(machine, kNdma0 + 0x04, 4, 0x02210000);
@@ -416,8 +417,8 @@ void TestNdma()
         a.B(stop);
         const uint32_t stop_address = a.Address(stop);
 
-        const Bytes arm9i = Pattern(0x200, 0x55);
-        const Bytes card_image = DsiImage(a.Finish(), Words(kHalts), arm9i, Pattern(0x10, 0));
+        const Bytes arm9i = BytePattern(0x200, 0x55, 7);
+        const Bytes card_image = DsiImage(a.Finish(), Words(kHalts), arm9i, BytePattern(0x10, 0, 7));
         const Rom card_rom = Rom::Parse(card_image);
         Machine machine(card_rom);
         machine.Arm9().SetStopAddress(stop_address);
@@ -665,7 +666,7 @@ void TestArm7Bios()
     a.Bind(abc);
     a.Word(0x00636261);
 
-    const Bytes image = DsiImage(Words(kHalts), a.Finish(), Pattern(0x10, 0), Pattern(0x10, 0));
+    const Bytes image = DsiImage(Words(kHalts), a.Finish(), BytePattern(0x10, 0, 7), BytePattern(0x10, 0, 7));
     const Rom rom = Rom::Parse(image);
     Arm7System arm7(rom);
     std::vector<SoundOutput> out;

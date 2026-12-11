@@ -17,12 +17,14 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "byte_patterns.h"
 #include "ntdlib/nx/lz4.h"
 #include "ntdlib/nx/nso.h"
 #include "ntdlib/testing/nso_files.h"
 
 namespace nx = ntdlib::nx;
 
+using ntdlib::testing::BytePattern;
 using ntdlib::testing::Lz4Literals;
 using ntdlib::testing::NsoFile;
 using xsflib::testing::Check;
@@ -48,18 +50,6 @@ std::string Decompressed(const std::vector<uint8_t>& block, std::size_t size)
     return error.empty() ? text : error;
 }
 
-// `size` bytes in which byte i holds i * `step`.
-std::vector<uint8_t> Pattern(std::size_t size, std::size_t step)
-{
-    std::vector<uint8_t> bytes(size);
-    for (std::size_t i = 0; i < size; i++)
-    {
-        bytes[i] = static_cast<uint8_t>(i * step);
-    }
-
-    return bytes;
-}
-
 // Literals, and copies of earlier output. A copy may overlap the bytes that it writes.
 void TestLz4Sequences()
 {
@@ -74,15 +64,15 @@ void TestLz4Sequences()
 // A number of literals of 15 continues in a byte of 0, and one of 270 in a byte of 255 and a byte of 0.
 void TestLz4LongLiterals()
 {
-    const std::vector<uint8_t> fifteen = Lz4Literals(Pattern(15, 1));
-    const std::vector<uint8_t> long_run = Lz4Literals(Pattern(270, 1));
+    const std::vector<uint8_t> fifteen = Lz4Literals(BytePattern(15, 0, 1));
+    const std::vector<uint8_t> long_run = Lz4Literals(BytePattern(270, 0, 1));
     Check(fifteen.size() == 17 && fifteen[0] == 0xf0 && fifteen[1] == 0, "the bytes of 15 literals");
     Check(long_run.size() == 273 && long_run[0] == 0xf0 && long_run[1] == 255 && long_run[2] == 0,
           "the bytes of 270 literals");
 
     for (const std::size_t count : {14, 15, 16, 269, 270, 271, 600})
     {
-        const std::vector<uint8_t> bytes = Pattern(count, 7);
+        const std::vector<uint8_t> bytes = BytePattern(count, 0, 7);
         Check(nx::DecompressLz4Block(Lz4Literals(bytes), count) == bytes, std::to_string(count) + " literals");
     }
 }
@@ -109,9 +99,9 @@ void TestLz4Refusals()
 // Each segment comes back at its address with its bytes, stored compressed or as it is, with or without a hash.
 void TestNso()
 {
-    const std::vector<uint8_t> text = Pattern(0x1234, 3);
-    const std::vector<uint8_t> rodata = Pattern(0x800, 5);
-    const std::vector<uint8_t> data = Pattern(0x2001, 7);
+    const std::vector<uint8_t> text = BytePattern(0x1234, 0, 3);
+    const std::vector<uint8_t> rodata = BytePattern(0x800, 0, 5);
+    const std::vector<uint8_t> data = BytePattern(0x2001, 0, 7);
     const std::vector<uint8_t> file = NsoFile({text}, {rodata, false}, {data, true, false});
 
     const nx::Nso nso = nx::ReadNso(file);
@@ -124,7 +114,8 @@ void TestNso()
 // A file that isn't an NSO, a file cut short, a segment that doesn't match its hash and a damaged LZ4 block.
 void TestNsoRefusals()
 {
-    const std::vector<uint8_t> file = NsoFile({Pattern(0x100, 3)}, {Pattern(0x10, 5)}, {Pattern(0x20, 7)});
+    const std::vector<uint8_t> file =
+        NsoFile({BytePattern(0x100, 0, 3)}, {BytePattern(0x10, 0, 5)}, {BytePattern(0x20, 0, 7)});
     const auto refusal = [](std::span<const uint8_t> nso)
     {
         return ErrorOf([&] { nx::ReadNso(nso); });

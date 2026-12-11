@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ntdlib/wave/pcm.h"
+
 namespace ntdlib::jaudio2
 {
 
@@ -22,11 +24,6 @@ constexpr uint32_t kFlagAutoMixer16 = 1u << 14;
 constexpr uint32_t kFlagFxDelay = 1u << 15;     // the FX lines keep 8 samples of history and read through a gain
 constexpr uint32_t kFlagDirectFetch = 1u << 16; // the decoders read the console's memory directly
 constexpr uint32_t kFlagCopyAutoMixer = 1u << 17;
-
-int16_t Clamp16(int64_t value)
-{
-    return static_cast<int16_t>(std::clamp<int64_t>(value, -0x8000, 0x7fff));
-}
 
 // `p` / 32768, rounded to the nearest integer with ties to even, like the DSP's accumulator: up when bit 14 is set
 // together with bit 15 or any bit below 14.
@@ -98,19 +95,19 @@ uint32_t Ramp(Dsp::Bus& bus, const int16_t* source, uint32_t level, uint32_t ste
     {
         return int64_t{static_cast<int32_t>(value) >> 16};
     };
-    bus[0] = Clamp16(((int64_t{bus[0]} << 16) + source[0] * volume(level)) >> 16);
+    bus[0] = wave::ClampToInt16(((int64_t{bus[0]} << 16) + source[0] * volume(level)) >> 16);
     for (int i = 1; i < 65; i += 2)
     {
         const int64_t v = volume(level);
         level += step;
-        bus[i] = Clamp16(((int64_t{bus[i]} << 16) + source[i] * v) >> 16);
-        bus[i + 1] = Clamp16(((int64_t{bus[i + 1]} << 16) + source[i + 1] * v) >> 16);
+        bus[i] = wave::ClampToInt16(((int64_t{bus[i]} << 16) + source[i] * v) >> 16);
+        bus[i + 1] = wave::ClampToInt16(((int64_t{bus[i + 1]} << 16) + source[i + 1] * v) >> 16);
     }
 
     const int64_t v = volume(level);
     for (int i = 65; i < Dsp::kSubframeSamples; i++)
     {
-        bus[i] = Clamp16(((int64_t{bus[i]} << 16) + source[i] * v) >> 16);
+        bus[i] = wave::ClampToInt16(((int64_t{bus[i]} << 16) + source[i] * v) >> 16);
     }
 
     return level;
@@ -504,7 +501,7 @@ void Dsp::EndSubframe()
     // The output: the left bus, and the right bus less bus 12, each at the mixer's level and clamped.
     for (int i = 0; i < kSubframeSamples; i++)
     {
-        buses_[5][i] = Clamp16((buses_[5][i] * int32_t{level_}) >> 12);
+        buses_[5][i] = wave::ClampToInt16((buses_[5][i] * int32_t{level_}) >> 12);
     }
     const uint32_t left = outputs_[0] & 0x7fffffc;
     for (int i = 0; i < kSubframeSamples; i++)
@@ -518,7 +515,7 @@ void Dsp::EndSubframe()
     }
     for (int i = 0; i < kSubframeSamples; i++)
     {
-        buses_[6][i] = Clamp16((buses_[6][i] * int32_t{level_}) >> 12);
+        buses_[6][i] = wave::ClampToInt16((buses_[6][i] * int32_t{level_}) >> 12);
     }
     const uint32_t right = outputs_[1] & 0x7fffffc;
     for (int i = 0; i < kSubframeSamples; i++)
@@ -576,7 +573,7 @@ void Dsp::DecodeAfc(DspChannelBlock& block, std::span<int16_t> destination, int 
             }
 
             const int64_t delta = scale >= 1 ? int64_t{raw} << (scale - 1) : int64_t{raw} >> 1;
-            const int16_t sample = Clamp16((c0 * history1 + c1 * history2 + delta) >> 11);
+            const int16_t sample = wave::ClampToInt16((c0 * history1 + c1 * history2 + delta) >> 11);
             if (at < destination.size())
             {
                 destination[at] = sample;
@@ -717,7 +714,7 @@ void Dsp::Resample(DspChannelBlock& block, int16_t* source, int16_t* out)
             const int64_t sum =
                 int64_t{s[0]} * c[0] + int64_t{s[1]} * c[1] + int64_t{s[2]} * c[2] + int64_t{s[3]} * c[3];
             const int64_t rounded = RoundQ15(sum);
-            out[i] = Clamp16(rounded);
+            out[i] = wave::ClampToInt16(rounded);
             last = static_cast<uint16_t>(rounded);
             position += step;
         }
@@ -893,7 +890,7 @@ void Dsp::Dist(DspChannelBlock& block, int16_t* samples)
     {
         const auto in = static_cast<uint16_t>(samples[i]);
         const int64_t difference = static_cast<int16_t>(static_cast<uint16_t>(in - previous_in));
-        const int16_t out = Clamp16(((amount * difference << 9) + (previous_out << 16)) >> 16);
+        const int16_t out = wave::ClampToInt16(((amount * difference << 9) + (previous_out << 16)) >> 16);
         samples[i] = out;
         previous_out = out;
         previous_in = in;
@@ -934,7 +931,7 @@ void Dsp::Iir(DspChannelBlock& block, int16_t* samples)
     for (int i = 0; i < kSubframeSamples; i++)
     {
         const int64_t in = samples[i];
-        const int16_t out = Clamp16((c0 * in1 + c1 * in2 + c2 * out1 + c3 * out2) >> 15);
+        const int16_t out = wave::ClampToInt16((c0 * in1 + c1 * in2 + c2 * out1 + c3 * out2) >> 15);
         samples[i] = out;
         in2 = in1;
         in1 = in;

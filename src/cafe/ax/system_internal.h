@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// The helpers that the parts of System share (system.cpp and system_frame.cpp): the clamp of a sample, the addresses of
-// a voice's samples, and the sync of the game's changes to a voice into the renderer's copy. The two files build as one
-// translation unit. The helpers therefore keep internal linkage. Only those files include this header.
+// The helpers that the parts of System share (system.cpp and system_frame.cpp): the addresses of a voice's samples, and
+// the sync of the game's changes to a voice into the renderer's copy. The two files build as one translation unit. The
+// helpers therefore keep internal linkage. Only those files include this header.
 
 #pragma once
 
@@ -20,11 +20,6 @@ namespace ntdlib::cafe::ax
 {
 namespace
 {
-
-int16_t ClampToInt16(int32_t x)
-{
-    return static_cast<int16_t>(std::clamp(x, -32768, 32767));
-}
 
 // The renderer's addresses keep 29 bits of the byte address: 29 for PCM8's bytes, 28 for PCM16's words and 30 for
 // ADPCM's nibbles.

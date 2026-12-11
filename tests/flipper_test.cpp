@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 // Tests flipper's parts that run without a game. FileDisc on made-up files: the header's fields for the file system
-// table, the table's entries, the files' data and the zeros in the rest of the last file's last 32-byte block, with the
-// GameCube's offsets in bytes and the Wii's offsets in units of 4 bytes. FileArchive: a U8 archive's header, table and
-// files. The register file, the processor interface,
-// and the audio interface's sample counter at each console's rates. MachineBase with a machine that runs no code: main
-// memory's pages, the report of unknown registers, the DMA rate that the audio interface passes on, and the blocks of
-// the hardware page that both consoles share. The boot: low memory, the file system table, the OS globals, the CPU's
-// start and the boot's errors. The game-mode source: a disc made of FILE chunks, MEM chunks, the audio's samples, the
-// driver's status word and the stop messages.
+// table, the table's entries, the files' data, the files' offsets by path and the zeros in the rest of the last file's
+// last 32-byte block, with the GameCube's offsets in bytes and the Wii's offsets in units of 4 bytes, and the 32 KiB
+// boundary of each DTK stream file. FileArchive: a U8 archive's header, table and files. The register file, the
+// processor interface, and the audio interface's sample counter at each console's rates. MachineBase with a machine
+// that runs no code: main memory's pages, the report of unknown registers, the DMA rate that the audio interface passes
+// on, and the blocks of the hardware page that both consoles share. The boot: low memory, the file system table, the OS
+// globals, the CPU's start and the boot's errors. The game-mode source: a disc made of FILE chunks, MEM chunks, the
+// audio's samples, the driver's status word and the stop messages.
 
 #include <algorithm>
 #include <array>
@@ -18,6 +18,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,43 @@ std::vector<uint8_t> ReadDisc(ntdlib::flipper::FileDisc& disc, uint64_t offset, 
     return data;
 }
 
+// A DTK stream file (*.adp, in any case) starts on a 32 KiB boundary. The SDK prepares a stream only there. Other
+// files follow the file before them at the next 32-byte boundary.
+void CheckStreamFiles()
+{
+    const std::vector<uint8_t> kSmall(100, 0x11);
+    const std::vector<uint8_t> kStream(0x8000, 0x22);
+    const std::vector<std::pair<std::string, std::span<const uint8_t>>> kFiles = {
+        {"a.bin", kSmall},
+        {"Audio/s.adp", kStream},
+        {"Audio/t.ADP", kSmall},
+        {"Audio/u.bin", kSmall},
+    };
+
+    ntdlib::flipper::FileDisc disc(std::vector<uint8_t>(0x440, 0), kFiles, 1);
+
+    const std::vector<uint8_t> header = ReadDisc(disc, 0, 0x440);
+    const std::vector<uint8_t> fst = ReadDisc(disc, xsflib::LoadBe32(&header[0x424]), xsflib::LoadBe32(&header[0x428]));
+    Check(fst.size() >= 12 * 6 && xsflib::LoadBe32(&fst[8]) == 6, "stream files: the table has six entries");
+    if (fst.size() < 12 * 6)
+    {
+        return;
+    }
+
+    // Root, a.bin, Audio, s.adp, t.ADP and u.bin.
+    const auto offset = [&](int index)
+    {
+        return xsflib::LoadBe32(&fst[index * 12 + 4]);
+    };
+
+    Check(offset(1) == 0x8000, "stream files: the first file at 32 KiB");
+    Check(offset(3) == 0x10000, "stream files: s.adp at the next 32 KiB boundary");
+    Check(offset(4) == 0x18000, "stream files: t.ADP at the next 32 KiB boundary");
+    Check(offset(5) == 0x18080, "stream files: u.bin at the next 32-byte boundary");
+    Check(ReadDisc(disc, offset(3), kStream.size()) == kStream, "stream files: s.adp's data");
+    Check(ReadDisc(disc, offset(5), kSmall.size()) == kSmall, "stream files: u.bin's data");
+}
+
 // Builds a disc of two files with offsets in units of `unit` bytes and checks what a game reads from it.
 void CheckDisc(uint32_t unit)
 {
@@ -89,16 +127,23 @@ void CheckDisc(uint32_t unit)
         return;
     }
 
-    // Root, AudioRes, a.baa, Seqs and b.arc: the files are entries 2 and 4.
+    // Root, AudioRes, a.baa, Seqs and b.arc: the files are entries 2 and 4. FileOffset gives each file's offset by its
+    // path.
     Check(xsflib::LoadBe32(&fst[8]) == 5, name + ": the table has five entries");
-    for (const auto& [index, data] : {std::pair<int, const std::vector<uint8_t>*>{2, &kSound}, {4, &kSequences}})
+    for (const auto& [index, path, data] :
+         {std::tuple<int, const char*, const std::vector<uint8_t>*>{2, "AudioRes/a.baa", &kSound},
+          {4, "AudioRes/Seqs/b.arc", &kSequences}})
     {
         const uint8_t* entry = &fst[index * 12];
         const uint64_t offset = uint64_t{xsflib::LoadBe32(entry + 4)} * unit;
         const uint32_t size = xsflib::LoadBe32(entry + 8);
         Check(entry[0] == 0 && size == data->size(), name + ": file " + std::to_string(index) + "'s entry");
         Check(ReadDisc(disc, offset, size) == *data, name + ": file " + std::to_string(index) + "'s data");
+        Check(disc.FileOffset(path) == offset, name + ": file " + std::to_string(index) + "'s offset by its path");
     }
+
+    Check(!disc.FileOffset("AudioRes/c.baa") && !disc.FileOffset("audiores/a.baa"),
+          name + ": no offset for a path that no file has");
 
     // The disc interface transfers whole 32-byte blocks. A read of the last file's block gives the file's 7 bytes, then
     // zeros. Nothing comes after that block.
@@ -587,6 +632,7 @@ int main()
 {
     CheckDisc(1);
     CheckDisc(4);
+    CheckStreamFiles();
     CheckArchive();
     CheckRegisterFile();
     CheckProcessorInterface();

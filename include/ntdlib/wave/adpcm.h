@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 // Decoders for the ADPCM formats of Nintendo's consoles: DSP-ADPCM (GameCube, Wii, Wii U, 3DS and Switch), the 3DS's
-// IMA-ADPCM and the GameCube's AFC. Each decoder stops where its data ends. A caller that requires every sample checks
-// the length of the result. Four helpers convert between a DSP-ADPCM wave's samples and the nibbles and bytes of its
-// frames.
+// IMA-ADPCM, the GameCube's AFC and the GameCube drive's audio streaming format (DTK). Each decoder stops where its
+// data ends. A caller that requires every sample checks the length of the result. Four helpers convert between a
+// DSP-ADPCM wave's samples and the nibbles and bytes of its frames.
 
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -195,5 +196,53 @@ std::vector<int16_t> DecodeAfc(std::span<const uint8_t> data, uint32_t samples, 
 // bits of each byte first. The frame's first byte and the prediction are the 4-bit form's. `hist1` and `hist2` are the
 // two samples before the first. A frame that the data cuts short isn't decoded.
 std::vector<int16_t> DecodeAfc2(std::span<const uint8_t> data, uint32_t samples, int16_t hist1, int16_t hist2);
+
+// DTK ("disc-track ADPCM") is the format that the GameCube's drive streams to the audio interface. A stream is a run of
+// stereo frames of 32 bytes, with no header. Byte 0 of a frame gives the right channel's filter (its high nibble) and
+// shift (its low nibble). Byte 1 gives the left channel's. Bytes 2 and 3 repeat bytes 0 and 1, and the decoder reads
+// only bytes 0 and 1. Bytes 4 to 31 contain 28 samples of each channel in turn: the right one in the low nibble of a
+// byte, the left one in its high nibble. The layout and the arithmetic come from vgmstream's decoder of DTK. vgmstream
+// names the channels the other way round. The names here follow the console's output in a run of Dolphin: its left
+// channel is the one of byte 1 and the high nibbles.
+//
+// A channel predicts each sample from its last two values. It keeps them at 64 times the scale of its output. Filters
+// 0 to 3 weigh them with the coefficients of CD-ROM XA in 64ths: (0, 0), (60, 0), (115, -52) and (98, -55). The
+// prediction is rounded, divided by 64 and clamped to 22 bits. Filters 4 to 15 predict 0. The nibble, shifted left by
+// 12 and right by the shift, then by 6 to the left, adds to the prediction. That sum is the channel's next value. The
+// output is the value divided by 64 and clamped to 16 bits.
+inline constexpr std::size_t kDtkFrameBytes = 32;
+inline constexpr std::size_t kDtkFrameSamples = 28;
+
+// A DTK channel's decoder state: its last two values, at 64 times the scale of the output.
+struct DtkChannelState
+{
+    friend bool operator==(const DtkChannelState&, const DtkChannelState&) = default;
+
+    int32_t hist1 = 0;
+    int32_t hist2 = 0;
+};
+
+// The decoder states of a DTK stream's two channels. A stream starts from zeros.
+struct DtkState
+{
+    friend bool operator==(const DtkState&, const DtkState&) = default;
+
+    DtkChannelState left;
+    DtkChannelState right;
+};
+
+// The samples of one DTK frame, one channel at a time.
+struct DtkFrameSamples
+{
+    std::array<int16_t, kDtkFrameSamples> left{};
+    std::array<int16_t, kDtkFrameSamples> right{};
+};
+
+// Decodes one DTK frame from `state`, and leaves in `state` the decoder states after the frame.
+DtkFrameSamples DecodeDtkFrame(std::span<const uint8_t, kDtkFrameBytes> frame, DtkState& state);
+
+// Decodes every whole frame of the DTK stream `data` from zeros (DecodeDtkFrame): the frames' samples as stereo pairs,
+// left first. A last frame that the data cuts short isn't decoded.
+std::vector<int16_t> DecodeDtk(std::span<const uint8_t> data);
 
 } // namespace ntdlib::wave

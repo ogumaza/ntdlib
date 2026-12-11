@@ -11,8 +11,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -39,12 +41,16 @@ public:
     // and the rest of the last file's last 32-byte block. Returns false for a read past Size().
     bool Read(uint64_t offset, void* out, std::size_t size) const;
 
+    // The byte at which the file at `path` starts, as the files were given, or nothing if no file has that path.
+    std::optional<uint64_t> FileOffset(std::string_view path) const;
+
 protected:
     // Lays out `files` in their order: the table at `table_offset`, the first file at the next multiple of
     // `first_alignment` after the table, and each other file at the next multiple of 32 bytes after the file before it.
-    // The table gives a file's offset in units of `offset_unit` bytes. The data must outlive the layout.
-    FileLayout(std::vector<uint8_t> header, uint64_t table_offset, uint64_t first_alignment, uint32_t offset_unit,
-               const PathFiles& files);
+    // A DTK stream file (*.adp) starts at the next multiple of `stream_alignment` instead. The table gives a file's
+    // offset in units of `offset_unit` bytes. The data must outlive the layout.
+    FileLayout(std::vector<uint8_t> header, uint64_t table_offset, uint64_t first_alignment, uint64_t stream_alignment,
+               uint32_t offset_unit, const PathFiles& files);
 
     // Where the table starts, and its size in bytes.
     uint64_t TableOffset() const;
@@ -57,6 +63,7 @@ private:
     {
         uint64_t offset;
         std::span<const uint8_t> data;
+        std::string path;
     };
 
     uint64_t table_offset_;
@@ -68,7 +75,8 @@ class FileDisc final : public Disc, private FileLayout
 {
 public:
     // `header` is the disc's or the partition's header. The table's offset and size in it are filled in. The table
-    // follows the place of the apploader (0x2440), and the first file starts at the next 32 KiB boundary after it. The
+    // follows the place of the apploader (0x2440), and the first file starts at the next 32 KiB boundary after it. So
+    // does each DTK stream file (*.adp): the SDK requires a stream to start on a 32 KiB boundary. The
     // data must outlive the disc. The table and the header give offsets and sizes in units of `offset_unit` bytes: 4 on
     // the Wii and 1 on the GameCube.
     FileDisc(std::vector<uint8_t> header, const PathFiles& files, uint32_t offset_unit);
@@ -78,6 +86,8 @@ public:
     // ends with the last file's last block. A disc without files ends with the table. A read past the end returns
     // false.
     bool Read(uint64_t offset, void* out, std::size_t size) override;
+
+    using FileLayout::FileOffset;
 };
 
 class FileArchive final : public FileLayout

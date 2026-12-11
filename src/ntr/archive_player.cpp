@@ -25,6 +25,7 @@
 #include "ntdlib/ntr/sound.h"
 #include "ntdlib/sdat/formats.h"
 #include "ntdlib/sdat/heap.h"
+#include "ntdlib/wave/pcm.h"
 #include "player_level.h"
 
 namespace ntdlib::ntr
@@ -105,11 +106,6 @@ EffectLayout LayoutOf(const OutputEffect& effect)
     return layout;
 }
 
-int16_t Clamp16(int32_t value)
-{
-    return static_cast<int16_t>(std::clamp<int32_t>(value, -0x8000, 0x7FFF));
-}
-
 // OutputMode::kSurround: the steps of the function at 0x020608A0 in New Super Mario Bros. (USA).
 void Surround(std::span<int16_t> left, std::span<int16_t> right, OutputHistory& history)
 {
@@ -118,20 +114,20 @@ void Surround(std::span<int16_t> left, std::span<int16_t> right, OutputHistory& 
     std::array<int32_t, 2> last = {};
     for (std::size_t i = 0; i < last.size(); i++)
     {
-        last[i] = Clamp16(left[count - 2 + i] - right[count - 2 + i]);
+        last[i] = wave::ClampToInt16(left[count - 2 + i] - right[count - 2 + i]);
     }
 
     // From the end down: the samples two places earlier keep their values until the loop reaches them.
     for (std::size_t i = count; i-- > 2;)
     {
         const int32_t difference = left[i - 2] - right[i - 2];
-        left[i] = Clamp16(left[i] + difference);
-        right[i] = Clamp16(right[i] - difference);
+        left[i] = wave::ClampToInt16(left[i] + difference);
+        right[i] = wave::ClampToInt16(right[i] - difference);
     }
     for (std::size_t i = 0; i < last.size(); i++)
     {
-        left[i] = Clamp16(left[i] + history[i]);
-        right[i] = Clamp16(right[i] - history[i]);
+        left[i] = wave::ClampToInt16(left[i] + history[i]);
+        right[i] = wave::ClampToInt16(right[i] - history[i]);
         history[i] = last[i];
     }
 }
@@ -149,8 +145,8 @@ void Crossfeed(std::span<int16_t> left, std::span<int16_t> right, OutputHistory&
         {
             const int32_t sum_left = left[base + k] + history[2 * k];
             const int32_t sum_right = right[base + k] + history[2 * k + 1];
-            left[base + k] = Clamp16(sum_left);
-            right[base + k] = Clamp16(sum_right);
+            left[base + k] = wave::ClampToInt16(sum_left);
+            right[base + k] = wave::ClampToInt16(sum_right);
             history[2 * k] = (sum_right + 1) >> 2;
             history[2 * k + 1] = (sum_left + 1) >> 2;
         }
@@ -162,8 +158,8 @@ void Crossfeed(std::span<int16_t> left, std::span<int16_t> right, OutputHistory&
     const std::size_t rest = count - base;
     for (std::size_t j = 0; j < rest; j++)
     {
-        left[base + j] = Clamp16(left[base + j] + history[2 * j]);
-        right[base + j] = Clamp16(right[base + j] + history[2 * j + 1]);
+        left[base + j] = wave::ClampToInt16(left[base + j] + history[2 * j]);
+        right[base + j] = wave::ClampToInt16(right[base + j] + history[2 * j + 1]);
     }
     std::copy(history.begin() + static_cast<std::ptrdiff_t>(2 * rest), history.end(), history.begin());
     for (std::size_t j = 0; j < rest; j++)

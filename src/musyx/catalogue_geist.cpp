@@ -21,7 +21,6 @@
 #include "musyx/catalogue_parts.h"
 #include "musyx/geist_scripts.h"
 #include "ntdlib/disc/game.h"
-#include "ntdlib/dol.h"
 #include "ntdlib/musyx/catalogue.h"
 #include "ntdlib/musyx/mmf.h"
 #include "ntdlib/musyx/project.h"
@@ -190,54 +189,6 @@ const MidiSetup& SetupOf(const std::vector<Group>& project, uint16_t group, uint
     }
 
     throw xsflib::FormatError("Fear.mmf's project has no MIDI set-up for the song " + name);
-}
-
-// The disc's paths of the level scripts, in the order of the levels: first the levels of the game's table at `levels`,
-// in its order, then the other files "<name>/<name>.OLC" in the order of their paths in lower case. A level's entry
-// has 20 bytes. Its first word is the address of the level's name, and an address of 0 ends the table.
-std::vector<std::string> LevelScripts(const AnyCaseFiles& files, const disc::GameFiles& game, uint32_t levels)
-{
-    constexpr uint32_t kLevelEntry = 20;
-
-    std::vector<std::string> paths;
-    std::vector<std::string> lower_paths;
-    const auto add = [&](const std::string& lower)
-    {
-        const std::string* path = files.Find(lower);
-        if (path != nullptr && std::find(lower_paths.begin(), lower_paths.end(), lower) == lower_paths.end())
-        {
-            lower_paths.push_back(lower);
-            paths.push_back(*path);
-        }
-    };
-
-    if (levels != 0)
-    {
-        const Dol dol = Dol::ParseMain(game.dol);
-        for (uint32_t address = levels;; address += kLevelEntry)
-        {
-            const uint32_t name = dol.Word(address, "the table of levels");
-            if (name == 0)
-            {
-                break;
-            }
-
-            const std::string level = xsflib::AsciiLower(dol.Text(name, kLongestText, "a level's name"));
-            add(level + "/" + level + ".olc");
-        }
-    }
-
-    for (const auto& [lower, path] : files.Paths())
-    {
-        const std::size_t slash = lower.find('/');
-        if (slash != std::string::npos && lower.ends_with(".olc") &&
-            lower.substr(slash + 1) == lower.substr(0, slash) + ".olc")
-        {
-            add(lower);
-        }
-    }
-
-    return paths;
 }
 
 // A song of the catalogue: its IDs (two for a pair), and the volumes of the calls that queue them, in the order of the

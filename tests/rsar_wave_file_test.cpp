@@ -14,12 +14,14 @@
 #include "xsflib/binary.h"
 #include "xsflib/testing/check.h"
 
+#include "byte_patterns.h"
 #include "ntdlib/rsar/bank_file.h"
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/rsar/wave_file.h"
 #include "ntdlib/testing/rsar_files.h"
 #include "throws_about.h"
 
+using ntdlib::testing::BytePattern;
 using ntdlib::testing::ThrowsAbout;
 
 namespace
@@ -59,18 +61,6 @@ DspAdpcmInfo Adpcm(int first)
     return info;
 }
 
-// `count` bytes that count up from `first`.
-std::vector<uint8_t> Counting(std::size_t count, uint8_t first)
-{
-    std::vector<uint8_t> bytes;
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        bytes.push_back(static_cast<uint8_t>(first + i));
-    }
-
-    return bytes;
-}
-
 // Whether `bytes` holds `value` from `start` up to `end`.
 bool Filled(const std::vector<uint8_t>& bytes, std::size_t start, std::size_t end, uint8_t value)
 {
@@ -87,8 +77,8 @@ WaveFile StereoAdpcm()
     wave.sample_rate = 22050;
     wave.loop_start = 16;
     wave.loop_end = 30;
-    wave.channels.push_back({Counting(24, 1), Adpcm(1), {WaveFile::kUnity, 0, 0x00800000, 0}});
-    wave.channels.push_back({Counting(24, 0x41), Adpcm(100), {0, WaveFile::kUnity, 0, 0x00800000}});
+    wave.channels.push_back({BytePattern(24, 1, 1), Adpcm(1), {WaveFile::kUnity, 0, 0x00800000, 0}});
+    wave.channels.push_back({BytePattern(24, 0x41, 1), Adpcm(100), {0, WaveFile::kUnity, 0, 0x00800000}});
 
     return wave;
 }
@@ -99,7 +89,7 @@ WaveFile MonoPcm16()
     WaveFile wave;
     wave.encoding = WaveEncoding::kPcm16;
     wave.loop_end = 10;
-    wave.channels.push_back({Counting(20, 0x80), std::nullopt});
+    wave.channels.push_back({BytePattern(20, 0x80, 1), std::nullopt});
 
     return wave;
 }
@@ -148,7 +138,7 @@ void TestPcmWave()
     pcm8.sample_rate = 0x123456;
     pcm8.loop_start = 7;
     pcm8.loop_end = 7;
-    pcm8.channels.push_back({Counting(7, 0x10), std::nullopt});
+    pcm8.channels.push_back({BytePattern(7, 0x10, 1), std::nullopt});
     const std::vector<uint8_t> file8 = pcm8.Write();
     const xsflib::Reader r8(file8, true);
     const rsar::Wave parsed = rsar::Wave::ParseFile(file8, PlaybackOptions());
@@ -222,10 +212,10 @@ void TestRawWaveData()
 {
     const std::vector<WaveFile> waves = {StereoAdpcm(), MonoPcm16()};
     const std::vector<uint8_t> raw = rsar::RawWaveData(waves);
-    XSFLIB_CHECK(raw.size() == 0x60 && std::equal(raw.begin(), raw.begin() + 24, Counting(24, 1).begin()));
-    XSFLIB_CHECK(std::equal(raw.begin() + 24, raw.begin() + 48, Counting(24, 0x41).begin()));
+    XSFLIB_CHECK(raw.size() == 0x60 && std::equal(raw.begin(), raw.begin() + 24, BytePattern(24, 1, 1).begin()));
+    XSFLIB_CHECK(std::equal(raw.begin() + 24, raw.begin() + 48, BytePattern(24, 0x41, 1).begin()));
     XSFLIB_CHECK(Filled(raw, 48, 0x40, 0) &&
-                 std::equal(raw.begin() + 0x40, raw.begin() + 0x54, Counting(20, 0x80).begin()));
+                 std::equal(raw.begin() + 0x40, raw.begin() + 0x54, BytePattern(20, 0x80, 1).begin()));
     XSFLIB_CHECK(Filled(raw, 0x54, 0x60, 0) && rsar::RawWaveData({}).empty());
     XSFLIB_CHECK(rsar::BankFile::FromInstruments(0x0101, {}, waves).Write().wave_data == raw);
 }

@@ -14,6 +14,7 @@
 
 #include "xsflib/bytes.h"
 
+#include "byte_patterns.h"
 #include "ntdlib/ntr/machine.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/testing/nds_files.h"
@@ -94,17 +95,6 @@ inline Bytes DsiImage(const Bytes& arm9, const Bytes& arm7, const Bytes& arm9i, 
     xsflib::StoreLe32(&image[0x1DC], static_cast<uint32_t>(arm7i.size()));
 
     return image;
-}
-
-inline Bytes Pattern(std::size_t size, uint8_t seed)
-{
-    Bytes bytes(size);
-    for (std::size_t i = 0; i < size; i++)
-    {
-        bytes[i] = static_cast<uint8_t>(seed + i * 7);
-    }
-
-    return bytes;
 }
 
 inline std::span<uint8_t> MemoryAt(std::span<uint8_t> memory, uint32_t address, std::size_t size)

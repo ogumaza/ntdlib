@@ -24,6 +24,7 @@
 #include "xsflib/testing/check.h"
 #include "xsflib/testing/temp_folder.h"
 
+#include "byte_patterns.h"
 #include "ntdlib/rip/archive.h"
 #include "ntdlib/rip/player_names.h"
 #include "ntdlib/sar/formats.h"
@@ -73,18 +74,6 @@ sar::Options StrictRules(sar::Flavor flavor)
     return {flavor, {}, false, sar::Rules::kStopAtFirstProblem};
 }
 
-// `size` bytes that count up from `first`: a file whose bytes the cut copies without reading them.
-std::vector<uint8_t> Filler(std::size_t size, uint8_t first)
-{
-    std::vector<uint8_t> bytes(size);
-    for (std::size_t i = 0; i < size; i++)
-    {
-        bytes[i] = static_cast<uint8_t>(first + i);
-    }
-
-    return bytes;
-}
-
 // A bank whose waves are wave 0 of each of `wave_archives`, by index.
 std::vector<uint8_t> BankOf(sar::Flavor flavor, const std::vector<uint32_t>& wave_archives)
 {
@@ -100,7 +89,7 @@ std::vector<uint8_t> BankOf(sar::Flavor flavor, const std::vector<uint32_t>& wav
 // A wave archive of one wave of `size` bytes.
 std::vector<uint8_t> WaveArchiveOf(sar::Flavor flavor, std::size_t size, uint8_t first)
 {
-    return sar_files::WaveArchive(flavor, {Filler(size, first)});
+    return sar_files::WaveArchive(flavor, {BytePattern(size, first, 1)});
 }
 
 // The 16-bit and 32-bit fields of `bytes`, an archive of `flavor`, in its byte order.
@@ -218,7 +207,7 @@ std::vector<uint8_t> ThreeSequences(sar::Flavor flavor)
                   {WaveArchiveOf(flavor, 100, 1)},
                   {WaveArchiveOf(flavor, 200, 2)},
                   {WaveArchiveOf(flavor, 150, 3)},
-                  {Filler(80, 4)}};
+                  {BytePattern(80, 4, 1)}};
 
     return sar_files::Archive(flavor, spec);
 }
@@ -467,7 +456,7 @@ std::vector<uint8_t> UnreadableBank(sar::Flavor flavor)
     spec.sounds = {{.name = "SEQ", .file = 0, .player = 0, .banks = {0}}};
     spec.banks = {{"BANK", 1}};
     spec.players = {{"PLAYER", 1}};
-    spec.files = {{sar_files::Sequence(flavor, {0xFF}, {})}, {Filler(64, 5)}};
+    spec.files = {{sar_files::Sequence(flavor, {0xFF}, {})}, {BytePattern(64, 5, 1)}};
 
     return sar_files::Archive(flavor, spec);
 }
@@ -736,13 +725,13 @@ std::vector<uint8_t> CommonGroup(sar::Flavor flavor)
     return WithInfx(sar_files::Group(flavor, {{0, sar_files::Sequence(flavor, {0xFF}, {})},
                                               {2, BankOf(flavor, {0})},
                                               {4, WaveArchiveOf(flavor, 300, 5)},
-                                              {5, Filler(900, 6)}}),
+                                              {5, BytePattern(900, 6, 1)}}),
                     flavor);
 }
 
 std::vector<uint8_t> StageGroup(sar::Flavor flavor)
 {
-    return sar_files::Group(flavor, {{5, Filler(900, 7)},
+    return sar_files::Group(flavor, {{5, BytePattern(900, 7, 1)},
                                      {1, sar_files::Sequence(flavor, {0x00, 0xFF}, {})},
                                      {3, BankOf(flavor, {})},
                                      {0, sar_files::Sequence(flavor, {0xFF}, {})}});

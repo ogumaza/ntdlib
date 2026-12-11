@@ -20,6 +20,7 @@
 #include "ntdlib/dsp/accumulator.h"
 #include "ntdlib/dsp/coef_rom.h"
 #include "ntdlib/wave/adpcm.h"
+#include "ntdlib/wave/pcm.h"
 
 namespace ntdlib::ctr::dsp::firmware
 {
@@ -34,12 +35,6 @@ constexpr uint64_t kMask40 = (uint64_t{1} << 40) - 1;
 int64_t Saturate32(int64_t value)
 {
     return std::clamp<int64_t>(value, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max());
-}
-
-int16_t Saturate16(int64_t value)
-{
-    return static_cast<int16_t>(
-        std::clamp<int64_t>(value, std::numeric_limits<int16_t>::min(), std::numeric_limits<int16_t>::max()));
 }
 
 // The high word that a move with saturation stores from an accumulator.
@@ -202,7 +197,7 @@ std::span<const int16_t> Audio::MixedFrame() const
     {
         for (std::size_t i = 0; i < mixed.size(); i++)
         {
-            mixed[i] = Saturate16(std::llround(host_.frame[i] * 32768.0f));
+            mixed[i] = wave::ClampToInt16(std::llround(host_.frame[i] * 32768.0f));
         }
 
         return mixed;
@@ -1524,7 +1519,7 @@ uint16_t Audio::Interpolate(uint16_t interpolation, uint32_t place, uint16_t fra
     case 1:
         {
             const int64_t s0 = sample(1);
-            const int64_t difference = Saturate16(sample(2) - s0);
+            const int64_t difference = wave::ClampToInt16(sample(2) - s0);
             return High16(Wrap40(s0 * 65536 + difference * fraction));
         }
 
@@ -1827,7 +1822,7 @@ void Audio::Clip(uint32_t ring)
         {
             const uint32_t value = Long(internal::kOutput + c * kBusChannel + 2 * n);
             const int32_t low24 = static_cast<int32_t>(value << 8) >> 8;
-            SetWord(ring + 2 * n + c, static_cast<uint16_t>(Saturate16(low24)));
+            SetWord(ring + 2 * n + c, static_cast<uint16_t>(wave::ClampToInt16(low24)));
         }
     }
 }

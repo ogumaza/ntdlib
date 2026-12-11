@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -16,10 +15,9 @@
 #include "xsflib/testing/check.h"
 #include "xsflib/text.h"
 
-#include "ntdlib/disc/game.h"
+#include "game_in_memory.h"
+#include "geist_level_table.h"
 #include "ntdlib/musyx/catalogue.h"
-#include "ntdlib/testing/big_endian_bytes.h"
-#include "ntdlib/testing/dol_files.h"
 #include "ntdlib/testing/mmf_files.h"
 #include "ntdlib/testing/musyx_project_files.h"
 #include "ntdlib/testing/olc_files.h"
@@ -28,7 +26,7 @@ namespace musyx = ntdlib::musyx;
 namespace mmf_files = ntdlib::testing::mmf_files;
 namespace olc = ntdlib::testing::olc_files;
 namespace project_files = ntdlib::testing::musyx_project_files;
-using ntdlib::testing::BigEndianBytes;
+using ntdlib::testing::GameInMemory;
 using xsflib::testing::Check;
 using xsflib::testing::ErrorOf;
 
@@ -136,36 +134,6 @@ std::vector<uint8_t> Level(const std::vector<olc::Function>& scripts)
     return olc::Olc({{1, {9, 9, 9, 9, 9}}, {0xF, Module(scripts)}});
 }
 
-// The game's files, by path, and a main.dol whose table of levels at kLevels names ZLEVEL, then ALEVEL.
-struct TestGame
-{
-    std::map<std::string, std::vector<uint8_t>> files;
-    std::vector<uint8_t> dol;
-
-    ntdlib::disc::GameFiles Files() const
-    {
-        ntdlib::disc::GameFiles game;
-        game.dol = dol;
-        for (const auto& [path, data] : files)
-        {
-            game.files.push_back({.path = path, .size = data.size()});
-        }
-        game.read_file = [this](const std::string& path, std::vector<uint8_t>& data)
-        {
-            const auto found = files.find(path);
-            if (found == files.end())
-            {
-                return false;
-            }
-
-            data = found->second;
-            return true;
-        };
-
-        return game;
-    }
-};
-
 // The project: CommonSfx (ID 0) lists effects 0 and 1, LevelSfx (ID 2) effects 1, 2, 3 and 4, CommonOrch (ID 3) the
 // MIDI setups of songs 0, 1, 2, 3 and 5, Score (ID 4) song 4's, and ScoreDrums (ID 5) no effects. Effect 3 allows no
 // voices. Song 3's channel 0 plays at 100.
@@ -184,13 +152,14 @@ std::vector<uint8_t> TestProject()
          {.id = 5, .effects = true}});
 }
 
-// The game. Songs 1 (Beta) and 2 (Gamma) have the same file and setup. Songs 0 (Alpha) and 3 (Delta) have the same
-// file and different setups. Song 4 (Other) plays in Score, through the table of song groups. ZLevel queues Alpha at
-// 100 and Gamma three times at 120. ALevel queues Alpha at 90, Beta at 110, and Delta through VNSPlayMidi and at a
-// volume of 0. The table doesn't name Bonus. It queues Other at 70. No script queues Echo (song 5).
-TestGame MakeGame()
+// The game: its files, and a main.dol whose table of levels at kLevels names ZLEVEL, then ALEVEL. Songs 1 (Beta) and 2
+// (Gamma) have the same file and setup. Songs 0 (Alpha) and 3 (Delta) have the same file and different setups. Song 4
+// (Other) plays in Score, through the table of song groups. ZLevel queues Alpha at 100 and Gamma three times at 120.
+// ALevel queues Alpha at 90, Beta at 110, and Delta through VNSPlayMidi and at a volume of 0. The table doesn't name
+// Bonus. It queues Other at 70. No script queues Echo (song 5).
+GameInMemory MakeGame()
 {
-    TestGame game;
+    GameInMemory game;
     game.files["Fear.MMF"] =
         mmf_files::Mmf({.effects = {"fx_zero", "fx_one", "fx_two"},
                         .groups = {"CommonSfx", "<Excluded>", "LevelSfx", "CommonOrch", "Score", "ScoreDrums"},
@@ -237,15 +206,12 @@ TestGame MakeGame()
                                              Script().Queue(kPlayMidiV, 32, 10).Done("Player_script")});
     game.files["Bonus/Bonus.OLC"] = Level({Script().Load("Other", 32).Queue(kPlayMidiV, 32, 70).Done("Levelscript")});
 
-    BigEndianBytes table;
-    table.U32(kLevels + 0x40).PadTo(20).U32(kLevels + 0x50).PadTo(40).U32(0).PadTo(0x40);
-    table.Text("ZLEVEL").U8(0).PadTo(0x50).Text("ALEVEL").U8(0);
-    game.dol = ntdlib::testing::DolWithData(kLevels, table.Data());
+    game.dol = ntdlib::testing::GeistLevelTableDol(kLevels, "ZLEVEL", "ALEVEL");
 
     return game;
 }
 
-musyx::Catalogue ReadGame(const TestGame& game)
+musyx::Catalogue ReadGame(const GameInMemory& game)
 {
     return musyx::ReadCatalogue(musyx::CatalogueLayout::kGeist, game.Files(), {.levels = kLevels});
 }
@@ -276,7 +242,7 @@ std::vector<uint16_t> GroupIds(const musyx::Sound& sound)
 // The file set, and the songs in order: the queued ones in the table's order, then the others. Gamma joins Beta.
 void TestSongs()
 {
-    const TestGame game = MakeGame();
+    const GameInMemory game = MakeGame();
 
     const musyx::Catalogue catalogue = ReadGame(game);
 
@@ -384,7 +350,7 @@ std::size_t OffsetOfWord(const std::vector<uint8_t>& file, uint32_t word, std::s
 // The calls that get no vote: one warning for each script, with the place of each call in the file.
 void TestLeftOutCalls()
 {
-    const TestGame game = MakeGame();
+    const GameInMemory game = MakeGame();
     const std::vector<uint8_t>& level = game.files.at("ALevel/ALevel.olc");
     const auto place = [&level](const char* function, uint32_t wrapper, std::size_t n)
     {
@@ -407,7 +373,7 @@ void TestLeftOutCalls()
 // A song stored with a store of a byte, or a volume passed with one, is a part of a word: the call gets no vote.
 void TestStoreWidths()
 {
-    TestGame game = MakeGame();
+    GameInMemory game = MakeGame();
     game.files["Bonus/Bonus.OLC"] =
         Level({Script().Load("Other", 32, true).Queue(kPlayMidiV, 32, 70).Done("Levelscript"),
                Script().Load("Other", 32).QueueWithByteVolume(32, 70).Done("Second_script")});
@@ -423,7 +389,7 @@ void TestStoreWidths()
 // The game keeps the module of the last module chunk of a level's file.
 void TestLastModule()
 {
-    TestGame game = MakeGame();
+    GameInMemory game = MakeGame();
     game.files["Bonus/Bonus.OLC"] =
         olc::Olc({{0xF, Module({Script().Load("Other", 32).Queue(kPlayMidiV, 32, 70).Done("Levelscript")})},
                   {1, {9}},
@@ -439,16 +405,16 @@ void TestLastModule()
 // another version fail.
 void TestDamaged()
 {
-    TestGame no_setup = MakeGame();
+    GameInMemory no_setup = MakeGame();
     no_setup.files["Fear.MMF"] = mmf_files::Mmf({.groups = {"CommonOrch"},
                                                  .songs = {"Alpha"},
                                                  .song_groups = {{"Default", "CommonOrch"}},
                                                  .project = project_files::Project({{.id = 0}})});
-    TestGame no_file = MakeGame();
+    GameInMemory no_file = MakeGame();
     no_file.files.erase("Songs/Echo.song");
-    TestGame other_m3d = MakeGame();
+    GameInMemory other_m3d = MakeGame();
     other_m3d.files["Fear.m3d"][3] = 2;
-    TestGame other_module = MakeGame();
+    GameInMemory other_module = MakeGame();
     other_module.files["Bonus/Bonus.OLC"] = olc::Olc({{0xF, olc::ScriptModule({}, 7)}});
 
     const std::string setup = ErrorOf([&] { ReadGame(no_setup); });

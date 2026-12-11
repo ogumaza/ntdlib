@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.7.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.8.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -110,11 +110,12 @@ xsflib_add_project_test(ntdlib sound_pieces ntdlib::common)
 xsflib_add_project_test(ntdlib yay0 ntdlib::common)
 xsflib_add_project_test(ntdlib yaz0 ntdlib::common)
 
-# The decoders of raw sample data (DSP-ADPCM, IMA-ADPCM, AFC, PCM8 and PCM16), the decoding of a sound archive's wave
-# to PCM, the encoders of DSP-ADPCM and IMA-ADPCM, a band-limited interpolator for sample-rate conversion, and
+# The decoders of raw sample data (DSP-ADPCM, IMA-ADPCM, AFC, DTK, PCM8 and PCM16), the decoding of a sound archive's
+# wave to PCM, the encoders of DSP-ADPCM and IMA-ADPCM, a band-limited interpolator for sample-rate conversion, and
 # band-limited steps for the channels of a sound chip.
-xsflib_add_project_library(ntdlib wave src/wave/adpcm.cpp src/wave/blep.cpp src/wave/decode.cpp src/wave/encode.cpp
-                           src/wave/encode_ima.cpp src/wave/kaiser_sinc.cpp src/wave/pcm.cpp src/wave/sinc.cpp)
+xsflib_add_project_library(ntdlib wave src/wave/adpcm.cpp src/wave/blep.cpp src/wave/decode.cpp src/wave/dtk.cpp
+                           src/wave/encode.cpp src/wave/encode_ima.cpp src/wave/kaiser_sinc.cpp src/wave/pcm.cpp
+                           src/wave/sinc.cpp)
 target_link_libraries(ntdlib_wave PRIVATE xsflib::common)
 xsflib_add_project_test(ntdlib wave ntdlib::wave)
 xsflib_add_project_test(ntdlib wave_encode ntdlib::wave)
@@ -351,6 +352,12 @@ xsflib_add_project_library(ntdlib nspace src/nspace/song.cpp src/nspace/player.c
                            src/nspace/game.cpp)
 target_link_libraries(ntdlib_nspace PUBLIC ntdlib::sdat ntdlib::ntr)
 xsflib_add_project_test(ntdlib nspace ntdlib::nspace)
+
+# The level packs of n-Space's Geist for the GameCube: their segments, the frame counts of their cutscenes, and the
+# streams of DSP-ADPCM in their sectors.
+xsflib_add_project_library(ntdlib nspace_sdf src/nspace/sdf_pack.cpp)
+target_link_libraries(ntdlib_nspace_sdf PRIVATE xsflib::common ntdlib::wave)
+xsflib_add_project_test(ntdlib sdf_pack ntdlib::nspace_sdf ntdlib::wave)
 
 # The file container ROM.TOC and ROM.WAD, and the streams in it, as Grand Theft Auto: Chinatown Wars reads and plays
 # them: the readers and writers of the container and the streams, the places in the game's code that play them, and a
@@ -805,30 +812,33 @@ if (NTDLIB_DISC)
 
     # The catalogues of the MusyX games whose code keeps its sounds in layouts of its own: the file sets, the songs and
     # the sounds, read from a game's files and code. The readers unpack Retro Studios' packs and Yay0 data and read
-    # FSYS archives, modules of code and Geist's level scripts. The library also reads the tables of songs and effects
-    # in the main.dol of Camelot's games and of WarioWare, Inc.: Mega Party Game$! (game_tables.h).
+    # FSYS archives, modules of code and Geist's level scripts: the calls of its song queue, and the tables and the calls
+    # of its streams (geist_levels.h). The library also reads the tables of songs and effects in the main.dol of
+    # Camelot's games and of WarioWare, Inc.: Mega Party Game$! (game_tables.h).
     xsflib_add_project_library(ntdlib musyx_catalogue src/musyx/catalogue.cpp src/musyx/catalogue_games.cpp
                                src/musyx/catalogue_geist.cpp src/musyx/catalogue_metroid.cpp
                                src/musyx/catalogue_pokemon.cpp src/musyx/catalogue_puzzle.cpp
                                src/musyx/catalogue_resident_evil.cpp src/musyx/catalogue_rogue.cpp
                                src/musyx/game_tables.cpp src/musyx/geist_scripts.cpp)
     target_link_libraries(ntdlib_musyx_catalogue PUBLIC ntdlib::musyx ntdlib::disc PRIVATE ntdlib::disc_containers
-                                                                                           ntdlib::common)
+                                                                                           ntdlib::common ntdlib::nspace)
     xsflib_add_project_test(ntdlib musyx_catalogue ntdlib::musyx_catalogue)
     xsflib_add_project_test(ntdlib musyx_game_tables ntdlib::musyx_catalogue)
     xsflib_add_project_test(ntdlib musyx_geist ntdlib::musyx_catalogue)
+    xsflib_add_project_test(ntdlib musyx_geist_levels ntdlib::musyx_catalogue)
 endif()
 
 # The devices that the GameCube's Flipper and the Wii's Hollywood share, for game mode: the DSP interface with the ARAM
-# and audio DMAs, the audio interface, the processor interface, the external interface with the clock and SRAM, and a
-# disc made of files. MachineBase holds the parts of a machine that don't depend on its other devices. The game-mode
-# source holds what game mode does with a set around a machine. The library also holds the host's side of the Z2
-# start-up's parameters (drivers/jaudio/z2.h).
-xsflib_add_project_library(ntdlib flipper src/flipper/audio_interface.cpp src/flipper/dsp_interface.cpp
-                           src/flipper/exi.cpp src/flipper/file_disc.cpp src/flipper/game_source.cpp
-                           src/flipper/wave_list.cpp src/flipper/z2_params.cpp)
+# and audio DMAs, the audio interface with the GameCube's stream input, the processor interface, the external interface
+# with the clock and SRAM, and a disc made of files. MachineBase contains the parts of a machine that don't depend on
+# its other devices. The game-mode source contains what game mode does with a set around a machine. The library also
+# contains the host's side of the Z2 start-up's parameters (drivers/jaudio/z2.h).
+xsflib_add_project_library(ntdlib flipper src/flipper/audio_interface.cpp src/flipper/audio_stream.cpp
+                           src/flipper/dsp_interface.cpp src/flipper/exi.cpp src/flipper/file_disc.cpp
+                           src/flipper/game_source.cpp src/flipper/wave_list.cpp src/flipper/z2_params.cpp)
 target_link_libraries(ntdlib_flipper PUBLIC ntdlib::dsp ntdlib::ppc)
 xsflib_add_project_test(ntdlib flipper ntdlib::flipper)
+xsflib_add_project_test(ntdlib audio_stream ntdlib::flipper)
 xsflib_add_project_test(ntdlib z2_params ntdlib::flipper)
 xsflib_add_project_test(ntdlib piece_variants ntdlib::flipper)
 

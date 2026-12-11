@@ -8,34 +8,22 @@
 
 namespace ntdlib::flipper
 {
-namespace
-{
-
-// AICR's bits: PSTAT (0) runs the sample counter. AISFR (1) selects its rate (48 kHz when set). AIINT (3) clears when
-// written with 1. SCRESET (5) resets the counter and reads back 0. AIDFR (6) selects the DMA's rate (32 kHz when set).
-constexpr uint32_t kPlay = 1u << 0;
-constexpr uint32_t kRate48k = 1u << 1;
-constexpr uint32_t kInterrupt = 1u << 3;
-constexpr uint32_t kResetCounter = 1u << 5;
-constexpr uint32_t kDmaRate32k = 1u << 6;
-
-} // namespace
 
 uint32_t AudioInterface::Read(uint32_t offset, uint64_t now)
 {
     switch (offset)
     {
-    case 0x00:
+    case kControlRegister:
         return control_;
 
-    case 0x04:
+    case kVolumeRegister:
         return volume_;
 
-    case 0x08:
+    case kSampleCounter:
         AdvanceSampleCounter(now);
         return samples_;
 
-    case 0x0c:
+    case kInterruptTiming:
         return interrupt_timing_;
 
     default:
@@ -47,7 +35,7 @@ std::optional<bool> AudioInterface::Write(uint32_t offset, uint32_t value, uint6
 {
     switch (offset)
     {
-    case 0x00:
+    case kControlRegister:
         {
             AdvanceSampleCounter(now);
             const uint32_t old = control_;
@@ -68,16 +56,16 @@ std::optional<bool> AudioInterface::Write(uint32_t offset, uint32_t value, uint6
             return (value & kDmaRate32k) != 0;
         }
 
-    case 0x04:
+    case kVolumeRegister:
         volume_ = value;
         break;
 
-    case 0x08:
+    case kSampleCounter:
         AdvanceSampleCounter(now);
-        samples_ = value & 0x7fffffff;
+        samples_ = value & kCounterMask;
         break;
 
-    case 0x0c:
+    case kInterruptTiming:
         interrupt_timing_ = value;
         break;
 
@@ -97,7 +85,7 @@ void AudioInterface::AdvanceSampleCounter(uint64_t now)
     }
 
     const double counts = std::floor((cycle - next_count_) / period_) + 1.0;
-    samples_ = (samples_ + static_cast<uint32_t>(counts)) & 0x7fffffff;
+    samples_ = (samples_ + static_cast<uint32_t>(counts)) & kCounterMask;
     next_count_ += counts * period_;
 }
 

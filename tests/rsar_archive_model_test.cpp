@@ -16,6 +16,7 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "byte_patterns.h"
 #include "ntdlib/rsar/archive_model.h"
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/rsar/sequence_file.h"
@@ -33,19 +34,8 @@ using ntdlib::rsar::SoundModel;
 using ntdlib::rsar::SoundType;
 using ntdlib::rsar::WithNewStreamSound;
 using ntdlib::rsar::WithNewWaveSounds;
+using ntdlib::testing::BytePattern;
 using Bytes = std::vector<uint8_t>;
-
-// Bytes of `size` that count up from `first`.
-Bytes Counting(std::size_t size, uint8_t first)
-{
-    Bytes bytes(size);
-    for (std::size_t i = 0; i < size; ++i)
-    {
-        bytes[i] = static_cast<uint8_t>(first + i);
-    }
-
-    return bytes;
-}
 
 // A model with a sound of each kind, two banks, two players and a group. File 0 is a sequence file, files 1 and 2
 // are banks with wave data, file 3 is a wave sound file, and file 4 is beside the archive. The group holds the
@@ -64,9 +54,9 @@ ArchiveModel Model()
     model.groups = {{"GROUP_MAIN", {0, 1}}};
     model.files = {
         {.bytes = sequence.Write()},
-        {.bytes = Counting(64, 1), .wave_data = Counting(96, 2)},
-        {.bytes = Counting(32, 3), .wave_data = Counting(32, 4)},
-        {.bytes = Counting(32, 5), .wave_data = Counting(64, 6)},
+        {.bytes = BytePattern(64, 1, 1), .wave_data = BytePattern(96, 2, 1)},
+        {.bytes = BytePattern(32, 3, 1), .wave_data = BytePattern(32, 4, 1)},
+        {.bytes = BytePattern(32, 5, 1), .wave_data = BytePattern(64, 6, 1)},
         {.path = "stream/BGM.brstm", .path_size = 0x1234},
     };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// The calls of the song queue in Geist's level scripts (see ReadQueueCalls).
+// The calls of the song queue in Geist's level scripts (see ReadQueueCalls), and the paths of the scripts
+// (LevelScripts). ntdlib/musyx/geist_levels.h gives the calls of the streams.
 
 #pragma once
 
@@ -9,6 +10,9 @@
 #include <span>
 #include <string>
 #include <vector>
+
+#include "musyx/catalogue_parts.h"
+#include "ntdlib/disc/game.h"
 
 namespace ntdlib::musyx::detail
 {
@@ -59,5 +63,10 @@ struct QueueCall
 // the same function stores one song in the word, and its volume where it passes a constant. Every call on Geist's disc
 // passes a constant. Ten calls pass a word that their function stores no song in, and their song is missing.
 std::vector<QueueCall> ReadQueueCalls(std::span<const uint8_t> olc, const std::string& name);
+
+// The disc's paths of the level scripts, in the order of the levels: first the levels of the game's table at `levels`,
+// in its order, then the other files "<name>/<name>.OLC" in the order of their paths in lower case. A level's entry
+// has 20 bytes. Its first word is the address of the level's name, and an address of 0 ends the table.
+std::vector<std::string> LevelScripts(const AnyCaseFiles& files, const disc::GameFiles& game, uint32_t levels);
 
 } // namespace ntdlib::musyx::detail

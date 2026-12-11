@@ -34,16 +34,8 @@ using dse_files::TrackChunk;
 // The song bank's id. The tracks select it with events 0xA9 and 0xAA.
 inline constexpr uint16_t kBankId = 0x7F00;
 
-inline Bytes Join(std::initializer_list<Bytes> parts)
-{
-    Bytes bytes;
-    for (const Bytes& part : parts)
-    {
-        bytes.insert(bytes.end(), part.begin(), part.end());
-    }
-
-    return bytes;
-}
+// The parts of a file joined in their order (byte_writer.h).
+using ntdlib::testing::Join;
 
 // A note of `velocity` on `key` (0 to 11) after a change of `octave` (-2 to 1), with a length of `length_bytes` bytes,
 // the high byte first. A note without length bytes takes the track's previous length.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 // Decoders for PCM wave data. Each decoder stops where its data ends. A caller that requires every sample checks the
-// length of the result. EncodePcm8 encodes one sample of 16-bit PCM as signed 8-bit PCM.
+// length of the result. EncodePcm8 encodes one sample of 16-bit PCM as signed 8-bit PCM. ClampToInt16 clamps a value to
+// the range of a 16-bit sample.
 
 #pragma once
 
@@ -12,6 +13,12 @@
 
 namespace ntdlib::wave
 {
+
+// `value` clamped to the range of a signed 16-bit sample.
+inline constexpr int16_t ClampToInt16(int64_t value)
+{
+    return static_cast<int16_t>(std::clamp<int64_t>(value, INT16_MIN, INT16_MAX));
+}
 
 // The byte of signed 8-bit PCM for a sample of 16-bit PCM: its high byte, rounded to the nearest. A sample that rounds
 // past 127 gives 127. DecodePcm8 scales the byte back by 256.
