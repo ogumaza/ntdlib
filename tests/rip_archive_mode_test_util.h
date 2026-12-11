@@ -6,12 +6,6 @@
 
 #pragma once
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -26,6 +20,7 @@
 #include "xsflib/psf/psf.h"
 #include "xsflib/psf/streaming.h"
 #include "xsflib/rip/file_names.h"
+#include "xsflib/testing/capture.h"
 
 #include "ntdlib/rip/archive_mode.h"
 #include "ntdlib/sar/formats.h"
@@ -95,47 +90,7 @@ inline std::string NoDescription(const std::vector<uint8_t>&)
     return std::string();
 }
 
-// The text that `run` writes to `stream`, stdout or stderr. While `run` runs, the stream's file descriptor points at a
-// temporary file.
-template <typename Run>
-inline std::string OutputOf(std::FILE* stream, const Run& run)
-{
-    std::FILE* file = std::tmpfile();
-    if (file == nullptr)
-    {
-        return "no temporary file";
-    }
-
-    std::fflush(stream);
-#ifdef _WIN32
-    const int descriptor = _fileno(stream);
-    const int saved = _dup(descriptor);
-    _dup2(_fileno(file), descriptor);
-#else
-    const int descriptor = fileno(stream);
-    const int saved = dup(descriptor);
-    dup2(fileno(file), descriptor);
-#endif
-    run();
-    std::fflush(stream);
-#ifdef _WIN32
-    _dup2(saved, descriptor);
-    _close(saved);
-#else
-    dup2(saved, descriptor);
-    close(saved);
-#endif
-
-    std::string text;
-    std::rewind(file);
-    for (int c; (c = std::fgetc(file)) != EOF;)
-    {
-        text.push_back(static_cast<char>(c));
-    }
-    std::fclose(file);
-
-    return text;
-}
+using xsflib::testing::OutputOf;
 
 // A Switch archive with two sequences. SEQ_A's bank, file 2, is only in GROUP_A, a group file beside the archive.
 // SEQ_B's bank, file 3, has a place in the FILE block. GROUP_B, beside the archive, holds a copy of it.

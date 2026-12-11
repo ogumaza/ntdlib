@@ -4,10 +4,13 @@
 // The batch's files go in a temporary folder. Also the help of a converter of sound archives.
 // MakeArchiveConverter's converters open both kinds of sound archive.
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <regex>
@@ -17,9 +20,11 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include "xsflib/testing/capture.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/rsar/formats.h"
@@ -37,6 +42,7 @@ using namespace ntdlib::sequence_export;
 using ntdlib::testing::TempFolder;
 using xsflib::testing::Check;
 using xsflib::testing::ErrorOf;
+using xsflib::testing::OutputOf;
 
 namespace fs = std::filesystem;
 
@@ -770,6 +776,72 @@ void TestRunMain()
     Check(returned == 3, "the arguments reach the run, and its status comes back");
 }
 
+// What ConvertAll prints on the standard output while it converts `names`, each in 500 ms, with lines by time every
+// 100 ms.
+std::string SlowConversionOutput(const std::vector<std::string>& names, bool quiet)
+{
+    const TempFolder folder("sequence_export_frame_test");
+    std::vector<Sequence> selected;
+    for (std::size_t i = 0; i < names.size(); i++)
+    {
+        selected.push_back({i, names[i]});
+    }
+
+    const std::function<FakeConversion(std::size_t)> convert = [&names](std::size_t index)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        FakeConversion c;
+        c.midi = Bytes("MIDI " + names[index]);
+        c.sf2 = Bytes("SF2 " + names[index]);
+
+        return c;
+    };
+    const auto run = [&]
+    {
+        ConvertAll<FakeConversion>(selected, folder.Path(), quiet, "samples", convert, std::chrono::milliseconds(100));
+    };
+
+    return OutputOf(stdout, run);
+}
+
+// While a sequence converts, a line with its name and place comes whenever no line has come for the interval. --quiet
+// turns the lines off, and an empty selection gives none.
+void TestConvertingLines()
+{
+    const std::string output = SlowConversionOutput({"A_SONG", "B_SONG"}, false);
+    const std::string quiet = SlowConversionOutput({"A_SONG", "B_SONG"}, true);
+    const std::string empty = SlowConversionOutput({}, false);
+
+    std::vector<std::string> lines;
+    std::string line;
+    for (const char c : output)
+    {
+        if (c != '\n')
+        {
+            line.push_back(c);
+            continue;
+        }
+
+        if (line.starts_with("  converting "))
+        {
+            lines.push_back(line);
+        }
+        line.clear();
+    }
+
+    Check(!lines.empty(), "a sequence that converts for longer than the interval gives a line");
+    Check(std::ranges::is_sorted(lines), "the lines follow the order of the sequences");
+    for (const std::string& converting : lines)
+    {
+        Check(converting == "  converting A_SONG (1 of 2)" || converting == "  converting B_SONG (2 of 2)",
+              "a line gives the sequence that converts and its place: " + converting);
+    }
+
+    Check(quiet.empty(), "--quiet prints nothing on the standard output");
+    Check(empty.starts_with("done: 0 converted, 0 failed, ") && empty.find("converting") == std::string::npos,
+          "an empty selection gives no line");
+}
+
 // The help that UsageText puts together, with a program's lines and wording.
 void TestUsage()
 {
@@ -856,6 +928,7 @@ int main()
     TestArchiveConverters();
     TestOtherInputs();
     TestRunMain();
+    TestConvertingLines();
     TestUsage();
     TestOutputOnlyHelp();
 

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,7 @@
 
 #include "seqlib/file_name.h"
 #include "xsflib/ascii.h"
+#include "xsflib/cli/progress_ticker.h"
 #include "xsflib/console.h"
 #include "xsflib/elapsed.h"
 #include "xsflib/files.h"
@@ -316,10 +318,13 @@ public:
 
 // Converts the selected sequences to `out_dir` and reports each result unless `quiet` is set. `convert` converts a
 // sequence by its index. The SFZ files' shared samples go in sfz/<samples_folder>. A sequence whose conversion throws
-// NotConverted is listed on the standard error, quiet or not. Returns the failure count.
+// NotConverted is listed on the standard error, quiet or not. Returns the failure count. Unless `quiet` is set, a line
+// such as "  converting SEQ_BGM (3 of 40)" comes whenever no line has come for `progress_interval`: the conversion of
+// one sequence can take a minute. An interval of zero turns these lines off.
 template <typename Conversion>
 int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::path& out_dir, bool quiet,
-               const std::string& samples_folder, const std::function<Conversion(std::size_t index)>& convert)
+               const std::string& samples_folder, const std::function<Conversion(std::size_t index)>& convert,
+               std::chrono::steady_clock::duration progress_interval = xsflib::cli::kProgressInterval)
 {
     int failed = 0;
     int not_converted = 0;
@@ -327,8 +332,19 @@ int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::pat
     std::set<std::string> samples_written;
     const std::filesystem::path sfz_dir = out_dir / "sfz";
     const auto start = std::chrono::steady_clock::now();
-    for (const Sequence& sequence : selected)
+    std::atomic<std::size_t> current{0}; // the sequence that converts, as an index of `selected`
+    const auto converting = [&selected, &current]
     {
+        const std::size_t i = current;
+        return "  converting " + selected[i].name + " (" + std::to_string(i + 1) + " of " +
+               std::to_string(selected.size()) + ")";
+    };
+    const auto interval = quiet || selected.empty() ? std::chrono::steady_clock::duration::zero() : progress_interval;
+    xsflib::cli::ProgressTicker ticker(stdout, interval, converting);
+    for (std::size_t i = 0; i < selected.size(); i++)
+    {
+        current = i;
+        const Sequence& sequence = selected[i];
         const std::string& name = sequence.name;
         try
         {
@@ -368,7 +384,7 @@ int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::pat
 
             if (!quiet)
             {
-                PrintConversion(name, c);
+                ticker.Report([&name, &c] { PrintConversion(name, c); });
             }
         }
         catch (const NotConverted& e)
