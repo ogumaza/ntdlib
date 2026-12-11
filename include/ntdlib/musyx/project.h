@@ -44,6 +44,8 @@ struct ChannelSetup
     uint8_t pan = 64;     // CC10
     uint8_t reverb = 0;   // CC91
     uint8_t chorus = 0;   // CC93
+
+    friend bool operator==(const ChannelSetup&, const ChannelSetup&) = default;
 };
 
 // The settings of the 16 channels for one song. A song names its setup by the song's ID.

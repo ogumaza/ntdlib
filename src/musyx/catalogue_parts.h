@@ -128,5 +128,6 @@ Catalogue ReadPaperMario(const disc::GameFiles& game, const CatalogueTables& tab
 Catalogue ReadPokemonChannel(const disc::GameFiles& game, const CatalogueTables& tables);
 Catalogue ReadPuzzleCollection(const disc::GameFiles& game);
 Catalogue ReadNdDemo(const disc::GameFiles& game, const CatalogueTables& tables);
+Catalogue ReadGeist(const disc::GameFiles& game, const CatalogueTables& tables);
 
 } // namespace ntdlib::musyx::detail

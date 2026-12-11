@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.3.1 LANGUAGES C CXX)
+project(ntdlib VERSION 10.4.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -513,12 +513,13 @@ if (TARGET xsflib::psf)
 endif()
 
 # The readers of Factor 5's MusyX data for the GameCube: a project's groups, a pool's macros, tables, keymaps and layers,
-# a sample directory with the decoding of its samples, and songs. Also the file of Hudson's sound manager over MusyX, and
-# the sound test of Mario Party 4.
-xsflib_add_project_library(ntdlib musyx src/musyx/msm.cpp src/musyx/pool.cpp src/musyx/project.cpp
-                           src/musyx/samples.cpp src/musyx/song.cpp)
+# a sample directory with the decoding of its samples, and songs. Also the file of Hudson's sound manager over MusyX, the
+# sound test of Mario Party 4, and the MMF file of n-Space's sound engine over MusyX.
+xsflib_add_project_library(ntdlib musyx src/musyx/mmf.cpp src/musyx/msm.cpp src/musyx/pool.cpp
+                           src/musyx/project.cpp src/musyx/samples.cpp src/musyx/song.cpp)
 target_link_libraries(ntdlib_musyx PUBLIC xsflib::common PRIVATE ntdlib::wave)
 xsflib_add_project_test(ntdlib musyx ntdlib::musyx)
+xsflib_add_project_test(ntdlib musyx_mmf ntdlib::musyx)
 xsflib_add_project_test(ntdlib musyx_msm ntdlib::musyx)
 
 # The conversion of Nintendo's sound data to seqlib's MIDI, SoundFont 2 and SFZ files: NintendoWare's sound archives
@@ -798,16 +799,18 @@ if (NTDLIB_DISC)
 
     # The catalogues of the MusyX games whose code keeps its sounds in layouts of its own: the file sets, the songs and
     # the sounds, read from a game's files and code. The readers unpack Retro Studios' packs and Yay0 data and read
-    # FSYS archives and modules of code. The library also reads the tables of songs and effects in the main.dol of
-    # Camelot's games and of WarioWare, Inc.: Mega Party Game$! (game_tables.h).
+    # FSYS archives, modules of code and Geist's level scripts. The library also reads the tables of songs and effects
+    # in the main.dol of Camelot's games and of WarioWare, Inc.: Mega Party Game$! (game_tables.h).
     xsflib_add_project_library(ntdlib musyx_catalogue src/musyx/catalogue.cpp src/musyx/catalogue_games.cpp
-                               src/musyx/catalogue_metroid.cpp src/musyx/catalogue_pokemon.cpp
-                               src/musyx/catalogue_puzzle.cpp src/musyx/catalogue_resident_evil.cpp
-                               src/musyx/catalogue_rogue.cpp src/musyx/game_tables.cpp)
+                               src/musyx/catalogue_geist.cpp src/musyx/catalogue_metroid.cpp
+                               src/musyx/catalogue_pokemon.cpp src/musyx/catalogue_puzzle.cpp
+                               src/musyx/catalogue_resident_evil.cpp src/musyx/catalogue_rogue.cpp
+                               src/musyx/game_tables.cpp src/musyx/geist_scripts.cpp)
     target_link_libraries(ntdlib_musyx_catalogue PUBLIC ntdlib::musyx ntdlib::disc PRIVATE ntdlib::disc_containers
                                                                                            ntdlib::common)
     xsflib_add_project_test(ntdlib musyx_catalogue ntdlib::musyx_catalogue)
     xsflib_add_project_test(ntdlib musyx_game_tables ntdlib::musyx_catalogue)
+    xsflib_add_project_test(ntdlib musyx_geist ntdlib::musyx_catalogue)
 endif()
 
 # The devices that the GameCube's Flipper and the Wii's Hollywood share, for game mode: the DSP interface with the ARAM

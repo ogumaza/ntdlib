@@ -20,69 +20,45 @@
 #include "ntdlib/musyx/samples.h"
 #include "ntdlib/musyx/song.h"
 #include "ntdlib/testing/big_endian_bytes.h"
+#include "ntdlib/testing/musyx_project_files.h"
 
 namespace musyx = ntdlib::musyx;
 using Bytes = ntdlib::testing::BigEndianBytes;
+namespace project_files = ntdlib::testing::musyx_project_files;
 using xsflib::testing::Check;
 using xsflib::testing::ErrorOf;
 
 namespace
 {
 
-// A project with a song group (ID 7) and an effects group (ID 9).
+// A project with a song group (ID 7) and an effects group (ID 9). The song group loads macros 3, 5 to 8 (a range) and
+// 10, samples 1 and 2, no tables, keymap 0 and layer 1. It has two pages and no drum pages, and one MIDI setup, for
+// song 0x42. Channel 0's settings differ from MIDI's defaults. The effects group loads macro 0x20 and has two effects.
 std::vector<uint8_t> MakeProject()
 {
-    Bytes b;
+    project_files::Setup setup = project_files::DefaultSetup(0x42);
+    setup.channels[0] = {5, 100, 32, 40, 10};
 
-    // The song group's header. Its lists follow it.
-    b.PadTo(0x28);
-    b.Put16(4, 7);
-    b.Put16(6, 0);
-
-    // Macros 3, 5 to 8 (a range) and 10. Samples 1 and 2. No tables. Keymap 0 and layer 1.
-    b.Put32(0x08, static_cast<uint32_t>(b.Size()));
-    b.U16(3).U16(0x8005).U16(8).U16(10).U16(0xffff);
-    b.Put32(0x0c, static_cast<uint32_t>(b.Size()));
-    b.U16(1).U16(2).U16(0xffff);
-    b.Put32(0x14, static_cast<uint32_t>(b.Size()));
-    b.U16(0).U16(0xffff);
-    b.Put32(0x18, static_cast<uint32_t>(b.Size()));
-    b.U16(1).U16(0xffff);
-
-    // Two pages, then the page whose program is 0xff. No drum pages.
-    b.Put32(0x1c, static_cast<uint32_t>(b.Size()));
-    b.U16(3).U8(10).U8(4).U8(0).U8(0);
-    b.U16(0x4000).U8(20).U8(8).U8(5).U8(0);
-    b.U16(0).U8(0).U8(0).U8(0xff).U8(0);
-
-    // One MIDI setup, for song 0x42. Channel 0's settings differ from MIDI's defaults. The rest have the defaults.
-    b.Put32(0x24, static_cast<uint32_t>(b.Size()));
-    b.U16(0x42).U16(0);
-    b.U8(5).U8(100).U8(32).U8(40).U8(10);
-    for (int c = 1; c < 16; c++)
-    {
-        b.U8(0).U8(127).U8(64).U8(0).U8(0);
-    }
-
-    // The effects group, at a 4-byte boundary, with macro 0x20 and two effects.
-    b.PadTo((b.Size() + 3) / 4 * 4);
-    const std::size_t effects_group = b.Size();
-    b.Put32(0, static_cast<uint32_t>(effects_group));
-    b.PadTo(effects_group + 0x28);
-    b.Put16(effects_group + 4, 9);
-    b.Put16(effects_group + 6, 1);
-    b.Put32(effects_group + 0x08, static_cast<uint32_t>(b.Size()));
-    b.U16(0x20).U16(0xffff);
-    b.Put32(effects_group + 0x1c, static_cast<uint32_t>(b.Size()));
-    b.U16(2).U16(0);
-    b.U16(0x100).U16(0x20).U8(2).U8(50).U8(90).U8(30).U8(72).U8(3);
-    b.U16(0x101).U16(0x20).U8(1).U8(40).U8(127).U8(64).U8(60).U8(0);
-
-    // The end of the groups.
-    b.Put32(effects_group, static_cast<uint32_t>(b.Size()));
-    b.U32(0xffffffff);
-
-    return b.Data();
+    return project_files::Project({{.id = 7,
+                                    .macros = {3, 0x8005, 8, 10},
+                                    .samples = {1, 2},
+                                    .keymaps = {0},
+                                    .layers = {1},
+                                    .pages = {{.object = 3, .priority = 10, .max_voices = 4},
+                                              {.object = 0x4000, .priority = 20, .max_voices = 8, .program = 5}},
+                                    .setups = {setup}},
+                                   {.id = 9,
+                                    .effects = true,
+                                    .macros = {0x20},
+                                    .effect_rows = {{.id = 0x100,
+                                                     .object = 0x20,
+                                                     .max_voices = 2,
+                                                     .priority = 50,
+                                                     .volume = 90,
+                                                     .pan = 30,
+                                                     .key = 72,
+                                                     .volume_group = 3},
+                                                    {.id = 0x101, .object = 0x20, .priority = 40}}}});
 }
 
 void TestProject()

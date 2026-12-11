@@ -159,6 +159,8 @@ Catalogue ReadCatalogue(CatalogueLayout layout, const disc::GameFiles& game, con
         return detail::ReadPuzzleCollection(game);
     case CatalogueLayout::kNdDemo:
         return detail::ReadNdDemo(game, tables);
+    case CatalogueLayout::kGeist:
+        return detail::ReadGeist(game, tables);
     }
 
     throw xsflib::FormatError("no catalogue has that layout");

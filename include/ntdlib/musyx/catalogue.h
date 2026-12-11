@@ -127,13 +127,15 @@ struct Sound
 };
 
 // A game's sounds, gathered from its files: the file sets, the songs' SNG files, the sounds, and the modules of code
-// that play them. A game without modules of code has one module, or none where nothing has read its aux effects.
+// that play them. A game without modules of code has one module, or none where nothing has read its aux effects. The
+// warnings name what the reader left out of the sounds' settings.
 struct Catalogue
 {
     std::vector<FileSet> sets;
     std::vector<std::vector<uint8_t>> songs;
     std::vector<Sound> sounds;
     std::vector<Module> modules;
+    std::vector<std::string> warnings;
 };
 
 // The layouts of the games' sounds.
@@ -151,6 +153,7 @@ enum class CatalogueLayout : uint8_t
     kPokemonChannel,   // Pokémon Channel: one project, whose effects play the music
     kPuzzleCollection, // Nintendo Puzzle Collection: modules of code that hold the sounds
     kNdDemo,           // the NDDEMO tech demo: a table of the songs' paths
+    kGeist,            // Geist: an MMF file, and the levels' scripts that queue the songs
 };
 
 // The places of a game's tables. They differ between versions of a game. Each layout's reader names the fields that it
@@ -168,6 +171,7 @@ struct CatalogueTables
     uint32_t reverb_presets = 0; // a table of the reverb's presets
     uint32_t viewer_names = 0;   // the offsets of a sound viewer's names and of its table of effects in its script
     uint32_t viewer_effects = 0;
+    uint32_t levels = 0; // a table of the game's levels, in the order of play
 
     // Songs that the game plays at a volume that no table gives, each with its group in the top half of the key and
     // its ID in the low half.
