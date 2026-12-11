@@ -71,11 +71,11 @@ constexpr BankProgram NumberedPreset(int number)
 }
 
 // Writes a channel's track for a driver whose notes give their program, and their levels and bend frame by frame. The
-// track starts with the first note's program, full volume, the centre pan, no expression, reverb or chorus, and, with a
-// bend range, no bend. After that, the writer writes each setting where it changes. A player that jumps back to the
-// loop's start keeps the settings that the loop's end left. The writer writes each setting again from the first tick
-// that it reaches at or after the loop's start. SetProgram(), SetLevels() and SetBend() call Reach() with their tick
-// first.
+// track starts with the first note's program, full volume, the centre pan, no expression, the channel's reverb send,
+// no chorus, and, with a bend range, no bend. After that, the writer writes each setting where it changes. A player
+// that jumps back to the loop's start keeps the settings that the loop's end left. The writer writes each setting again
+// from the first tick that it reaches at or after the loop's start. SetProgram(), SetLevels() and SetBend() call
+// Reach() with their tick first.
 //
 // Tracks can share a MIDI channel. Their settings then act on each other's notes. A writer for such a track starts
 // with the settings that the tracks share alone: the volume, reverb, chorus and bend range. It writes the program, pan,
@@ -87,9 +87,10 @@ public:
     // Starts `track` on MIDI channel `channel` with program `program`. `preset` is the bank and program number that the
     // program plays. `range` is the bend range in semitones, or 0 for a track without bends. `loop_start` is the tick
     // of the loop's start, or 0 if the song doesn't loop or loops from its start. `shared` is set if other tracks use
-    // the MIDI channel too. They have to have the same bend range. `law` is the law of the levels.
+    // the MIDI channel too. They have to have the same bend range and reverb send. `law` is the law of the levels.
+    // `reverb` is the channel's CC91 for the whole track.
     ChannelWriter(seqlib::midi::TrackBuilder& track, int channel, int program, BankProgram preset, int range,
-                  uint32_t loop_start, bool shared = false, const LevelLaw& law = {});
+                  uint32_t loop_start, bool shared = false, const LevelLaw& law = {}, int reverb = 0);
 
     // Reaches tick `at`. On the first call at or after the loop's start, the writer clears its record of the settings.
     void Reach(uint32_t at);

@@ -14,7 +14,7 @@ namespace ntdlib::sequence_export::steps
 namespace cc = seqlib::midi::cc;
 
 ChannelWriter::ChannelWriter(seqlib::midi::TrackBuilder& track, int channel, int program, BankProgram preset, int range,
-                             uint32_t loop_start, bool shared, const LevelLaw& law)
+                             uint32_t loop_start, bool shared, const LevelLaw& law, int reverb)
     : track_(track),
       channel_(channel),
       range_(range),
@@ -29,7 +29,7 @@ ChannelWriter::ChannelWriter(seqlib::midi::TrackBuilder& track, int channel, int
     if (shared_)
     {
         track_.Control(0, channel_, cc::kVolume, 127);
-        track_.Control(0, channel_, cc::kReverb, 0);
+        track_.Control(0, channel_, cc::kReverb, reverb);
         track_.Control(0, channel_, cc::kChorus, 0);
         if (range_)
         {
@@ -46,7 +46,7 @@ ChannelWriter::ChannelWriter(seqlib::midi::TrackBuilder& track, int channel, int
     track_.Control(0, channel_, cc::kVolume, 127);
     track_.Control(0, channel_, cc::kPan, pan_);
     track_.Control(0, channel_, cc::kExpression, expression_);
-    track_.Control(0, channel_, cc::kReverb, 0);
+    track_.Control(0, channel_, cc::kReverb, reverb);
     track_.Control(0, channel_, cc::kChorus, 0);
     if (range_)
     {

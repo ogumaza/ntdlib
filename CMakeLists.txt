@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.6.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.7.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -693,6 +693,7 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_dse_pans ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_dse_revolution ntdlib::sequence_export_dse)
     xsflib_add_project_test(ntdlib sequence_export_linear_levels ntdlib::sequence_export_steps)
+    xsflib_add_project_test(ntdlib sequence_export_module_midi ntdlib::sequence_export_steps)
     xsflib_add_project_test(ntdlib sequence_export_reverb_times ntdlib::sequence_export_steps)
     xsflib_add_project_test(ntdlib sequence_export_bus_a_effects ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_dse_editor ntdlib::sequence_export_dse)

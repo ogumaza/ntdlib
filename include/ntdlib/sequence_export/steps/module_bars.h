@@ -7,10 +7,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "seqlib/midi/builder.h"
+#include "seqlib/midi/performance.h"
 
 namespace ntdlib::sequence_export::steps
 {
@@ -73,11 +76,13 @@ std::vector<uint32_t> BarStarts(const std::vector<ModuleStep>& steps, const std:
 void WriteBarSignatures(seqlib::midi::TrackBuilder& conductor, const std::vector<uint32_t>& bars, const Meter& meter);
 
 // Writes the conductor track of a module's MIDI file: its name `title`, the description `about`, the bars' signatures
-// and the tempo map of `timing`, and the loop's markers and the end of `plan`, at the MIDI ticks of `ticks`. `Timing`
-// has the fields `meter`, `bars` and `tempos`, and `Plan` the fields `loops`, `loop_start`, `loop_end` and `end`.
+// and the tempo map of `timing`, the reverb times `reverb_times` (TrackBuilder::ReverbTimes), and the loop's markers
+// and the end of `plan`, at the MIDI ticks of `ticks`. `Timing` has the fields `meter`, `bars` and `tempos`, and
+// `Plan` the fields `loops`, `loop_start`, `loop_end` and `end`.
 template <typename Timing, typename Plan>
 void WriteModuleConductor(seqlib::midi::TrackBuilder& conductor, const std::string& title, const std::string& about,
-                          const Timing& timing, const std::vector<uint32_t>& ticks, const Plan& plan)
+                          const Timing& timing, const std::vector<uint32_t>& ticks, const Plan& plan,
+                          std::span<const seqlib::midi::Performance::ReverbTime> reverb_times = {})
 {
     conductor.Name(title);
     conductor.Meta(0, 0x01, about);
@@ -87,10 +92,17 @@ void WriteModuleConductor(seqlib::midi::TrackBuilder& conductor, const std::stri
         conductor.Tempo(tick, micros);
     }
 
+    std::optional<seqlib::midi::Performance::Loop> loop;
     if (plan.loops)
     {
-        conductor.Meta(ticks[plan.loop_start], 0x06, "loopStart");
-        conductor.Meta(ticks[plan.loop_end], 0x06, "loopEnd");
+        loop = seqlib::midi::Performance::Loop{ticks[plan.loop_start], ticks[plan.loop_end]};
+    }
+
+    conductor.ReverbTimes(reverb_times, loop);
+    if (loop)
+    {
+        conductor.Meta(loop->start, 0x06, "loopStart");
+        conductor.Meta(loop->end, 0x06, "loopEnd");
     }
 
     conductor.SetEnd(ticks[plan.end]);
