@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// The text encodings of GameCube and Wii discs, decoded to UTF-8. The names in a disc's file system are Shift-JIS. The
-// title in a disc's header is Shift-JIS on a Japanese disc and Windows-1252 on any other (GameFiles::Title).
+// The Shift-JIS text of GameCube and Wii discs, decoded to UTF-8. The names in a disc's file system are Shift-JIS. The
+// title in a disc's header is Shift-JIS on a Japanese disc, and Windows-1252 (ntdlib/windows1252.h) on any other
+// (GameFiles::Title).
 
 #pragma once
 
@@ -21,10 +22,5 @@ namespace ntdlib::disc::detail
 // end of the text. A double-byte code that the table doesn't contain becomes %XX%XX. If its second byte is ASCII, only
 // the lead byte becomes %XX. The ASCII byte then decodes as itself.
 std::string DecodeShiftJis(std::span<const uint8_t> text);
-
-// Decodes Windows-1252 text to UTF-8. Bytes 0x00 to 0x7F are ASCII. Bytes 0xA0 to 0xFF are Latin-1 (U+00A0 to U+00FF).
-// Microsoft's table of code page 1252 maps 0x80 to 0x9F. The five codes that the table leaves undefined become %XX,
-// with capital hex digits.
-std::string DecodeWindows1252(std::span<const uint8_t> text);
 
 } // namespace ntdlib::disc::detail

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// The text encodings of GameCube and Wii discs (see encodings.h).
+// The Shift-JIS text of GameCube and Wii discs (see encodings.h).
 
 #include "disc/encodings.h"
 
@@ -12,6 +12,7 @@
 
 #include "xsflib/utf8.h"
 
+#include "common/percent_escape.h"
 #include "disc/cp932.h"
 
 namespace ntdlib::disc::detail
@@ -19,23 +20,7 @@ namespace ntdlib::disc::detail
 namespace
 {
 
-// Windows-1252's characters at 0x80 to 0x9F, from Microsoft's table of code page 1252. 0 marks the five codes that the
-// table leaves undefined: 0x81, 0x8D, 0x8F, 0x90 and 0x9D.
-constexpr std::array<uint16_t, 32> kWindows1252 = {
-    0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, // 0x80
-    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000, // 0x88
-    0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, // 0x90
-    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178, // 0x98
-};
-
-// Appends `byte` as %XX.
-void AppendEscape(std::string& out, uint8_t byte)
-{
-    static constexpr char kDigits[] = "0123456789ABCDEF";
-    out += '%';
-    out += kDigits[byte >> 4];
-    out += kDigits[byte & 15];
-}
+using ntdlib::detail::AppendPercentEscape;
 
 // The character of the double-byte code `lead`, `trail` in code page 932, or 0 if there's none. `lead` is 0x81 to 0x9F,
 // or 0xE0 to 0xFC.
@@ -73,7 +58,7 @@ std::string DecodeShiftJis(std::span<const uint8_t> text)
         const bool lead = (byte >= 0x81 && byte <= 0x9F) || (byte >= 0xE0 && byte <= 0xFC);
         if (!lead || i + 1 == text.size())
         {
-            AppendEscape(out, byte);
+            AppendPercentEscape(out, byte);
             continue;
         }
 
@@ -86,32 +71,12 @@ std::string DecodeShiftJis(std::span<const uint8_t> text)
         }
         else
         {
-            AppendEscape(out, byte);
+            AppendPercentEscape(out, byte);
             if (trail >= 0x80)
             {
-                AppendEscape(out, trail);
+                AppendPercentEscape(out, trail);
                 ++i;
             }
-        }
-    }
-
-    return out;
-}
-
-std::string DecodeWindows1252(std::span<const uint8_t> text)
-{
-    std::string out;
-    for (const uint8_t byte : text)
-    {
-        const bool c1 = byte >= 0x80 && byte < 0xA0;
-        const uint32_t code = c1 ? kWindows1252[byte - 0x80u] : byte;
-        if (c1 && code == 0)
-        {
-            AppendEscape(out, byte);
-        }
-        else
-        {
-            xsflib::AppendUtf8(out, code);
         }
     }
 

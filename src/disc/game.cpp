@@ -39,6 +39,7 @@
 #include "ntdlib/disc/image.h"
 #include "ntdlib/disc/source.h"
 #include "ntdlib/dol.h"
+#include "ntdlib/windows1252.h"
 
 namespace ntdlib::disc
 {
@@ -49,7 +50,6 @@ namespace fs = std::filesystem;
 
 using detail::AddCpkSoundArchives;
 using detail::DecodeShiftJis;
-using detail::DecodeWindows1252;
 using detail::FileEntry;
 using detail::HoldsTitle;
 using detail::kMaxFileSize;

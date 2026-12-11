@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.5.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.6.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -81,8 +81,8 @@ set_property(GLOBAL APPEND PROPERTY NTDLIB_INSTALLED_TARGETS ntdlib_testing)
 # The common files: the consoles' addresses, the PowerPC's fused operations, the consoles' conversions of a float to
 # an integer, AArch64's minimum, maximum and reciprocal, DOL executables, REL modules, the builds of the Wii's sound
 # code that a main.dol links, a decoder of DEFLATE and zlib streams, the pieces of music that a game plays as several
-# sequences (sound_pieces.h), the length of a held note (held_notes.h), and the shortest decimal text of a float
-# (shortest_decimal.h).
+# sequences (sound_pieces.h), the length of a held note (held_notes.h), the shortest decimal text of a float
+# (shortest_decimal.h), and a decoder of Windows-1252 text (windows1252.h).
 # The decoders of Yay0 and Yaz0, two compression formats of Nintendo's games, and of LZO1X streams (lzo1x.h).
 # The roundings that several modules share (rounding.h): a value up to a multiple, and a float to a 32-bit integer.
 # The solution of a small system of linear equations, such as a fit's normal equations (linear_system.h).
@@ -90,7 +90,7 @@ set_property(GLOBAL APPEND PROPERTY NTDLIB_INSTALLED_TARGETS ntdlib_testing)
 # The pieces of music that play the hour in Doubutsu no Mori and its ports, and their weathers (hour_music.h).
 xsflib_add_project_library(ntdlib common src/common/dol.cpp src/common/inflate.cpp src/common/linear_system.cpp
                            src/common/lzo1x.cpp src/common/rel_module.cpp src/common/sound_build.cpp
-                           src/common/yay0.cpp src/common/yaz0.cpp)
+                           src/common/windows1252.cpp src/common/yay0.cpp src/common/yaz0.cpp)
 target_link_libraries(ntdlib_common PUBLIC xsflib::common)
 xsflib_add_project_test(ntdlib inflate ntdlib::common)
 xsflib_add_project_test(ntdlib lzo1x ntdlib::common)
@@ -98,6 +98,7 @@ xsflib_add_project_test(ntdlib rel_module ntdlib::common)
 xsflib_add_project_test(ntdlib sound_build ntdlib::common)
 xsflib_add_project_test(ntdlib aarch64 ntdlib::common)
 xsflib_add_project_test(ntdlib fused ntdlib::common)
+xsflib_add_project_test(ntdlib windows1252 ntdlib::common)
 xsflib_add_project_test(ntdlib shortest_decimal ntdlib::common)
 xsflib_add_project_test(ntdlib rounding ntdlib::common)
 xsflib_add_project_test(ntdlib linear_system ntdlib::common)

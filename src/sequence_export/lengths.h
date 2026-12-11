@@ -22,9 +22,9 @@ inline constexpr double kMaxSeconds = 900.0;
 // the pass under test fails the test. The file keeps kMaxSeconds.
 inline constexpr double kProbeSeconds = 3600.0;
 
-// Maximum duration after a held sound stops changing. This covers tracks waiting on endless looping notes. In the
-// NintendoWare performer, it also covers held notes after a sequence's timing has stopped (Performer::PlayOutStopped).
-inline constexpr double kHoldSeconds = 10.0;
+// The longest that a performance lasts after a held sound stops changing (ntdlib::kHoldSeconds). In the NintendoWare
+// performer, it also covers held notes after a sequence's timing has stopped (Performer::PlayOutStopped).
+using ntdlib::kHoldSeconds;
 
 // Whether a finished performance ends at its last sound. A finished performance ends at its last change or where its
 // last sound dies away, whichever comes later. The last change can be a tempo change, a controller's change or a
