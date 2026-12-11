@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 cmake_minimum_required(VERSION 3.20)
-project(ntdlib VERSION 10.4.0 LANGUAGES C CXX)
+project(ntdlib VERSION 10.5.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -352,10 +352,14 @@ target_link_libraries(ntdlib_nspace PUBLIC ntdlib::sdat ntdlib::ntr)
 xsflib_add_project_test(ntdlib nspace ntdlib::nspace)
 
 # The file container ROM.TOC and ROM.WAD, and the streams in it, as Grand Theft Auto: Chinatown Wars reads and plays
-# them.
-xsflib_add_project_library(ntdlib rockstar src/rockstar/wad.cpp src/rockstar/streams.cpp)
-target_link_libraries(ntdlib_rockstar PUBLIC ntdlib::ntr ntdlib::wave)
+# them: the readers and writers of the container and the streams, the places in the game's code that play them, and a
+# player of a stream on the sound unit and the SDK's driver, with the known bugs of the game's player.
+xsflib_add_project_library(ntdlib rockstar src/rockstar/wad.cpp src/rockstar/streams.cpp src/rockstar/game.cpp
+                           src/rockstar/player.cpp src/rockstar/known_bugs.cpp)
+target_link_libraries(ntdlib_rockstar PUBLIC ntdlib::ntr ntdlib::ntr_snd ntdlib::wave)
 xsflib_add_project_test(ntdlib rockstar ntdlib::rockstar)
+xsflib_add_project_test(ntdlib rockstar_writers ntdlib::rockstar)
+xsflib_add_project_test(ntdlib rockstar_player ntdlib::rockstar)
 
 # The music of iNiS's rhythm games for the DS: the charts and lists that give each song as a run of a sound archive's
 # streams, the songs of an image, the addresses of the games' list player in the games read, and the known bugs of

@@ -10,16 +10,25 @@
 // follows the records: a 32-bit count, then a 32-bit size for each entry. Several records can share a size.
 //
 // The game's file names don't keep their case: the hash reads each letter in upper case.
+//
+// In Grand Theft Auto: Chinatown Wars (USA), each file of ROM.WAD starts on a multiple of 512 bytes, right after the
+// sectors of the file before. No two records share bytes. The game opens every file by its name through the index
+// (0x02002D38).
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "ntdlib/ntr/rom.h"
+#include "ntdlib/ntr/rom_writer.h"
 
 namespace ntdlib::rockstar
 {
@@ -59,6 +68,9 @@ public:
     // The file named `name`, found by its hash as the game finds it, or nothing.
     std::optional<WadFile> Find(std::string_view name) const;
 
+    // The place in Records() of the record of the file named `name`, found as Find finds it, or nothing.
+    std::optional<std::size_t> RecordOf(std::string_view name) const;
+
     const std::vector<WadRecord>& Records() const;
     const std::vector<uint32_t>& Sizes() const;
 
@@ -76,6 +88,26 @@ struct WadPlace
     uint32_t size = 0;
 };
 
+// The bytes of an index of `records`, in their order, and `sizes`: WadIndex::Parse reads them back. Throws
+// std::invalid_argument for an offset that isn't a multiple of 256, a hash past 24 bits, or a size index past `sizes`.
+std::vector<uint8_t> IndexBytes(std::span<const WadRecord> records, std::span<const uint32_t> sizes);
+
+// The step of ROM.WAD's offsets that WithWadFiles keeps when it moves files.
+inline constexpr uint32_t kWadSectorBytes = 512;
+
+// Writes the cartridge image `image` again with new bytes for files of its container, by name. A file keeps its
+// offset. When its new bytes fit in its space, from its offset to the next file's (or to ROM.WAD's end), zeros fill the
+// rest of the space and no other file moves. A file that outgrows its space moves every later file of ROM.WAD by a
+// multiple of kWadSectorBytes, and their records move with them. The index's records keep their order, and a file's
+// size entry takes its new size. ntr::WithFiles then writes ROM.TOC and ROM.WAD, moves the files after them in the
+// image and grows the chip's capacity when the data no longer fits. `keys` go to ntr::WithFiles. Throws
+// std::invalid_argument for a name that the index doesn't have, for a file whose bytes another record shares, and for
+// a file of a new size whose size entry another record shares. Throws xsflib::FormatError for an image without a
+// container, or whose index doesn't read.
+ntr::RomWrite WithWadFiles(std::span<const uint8_t> image,
+                           const std::map<std::string, std::vector<uint8_t>, std::less<>>& files,
+                           const std::optional<ntr::DsiKeys>& keys = std::nullopt);
+
 // Whether `rom` has ROM.TOC and ROM.WAD in the root of its file system.
 bool HasWad(const ntr::Rom& rom);
 
@@ -83,5 +115,14 @@ bool HasWad(const ntr::Rom& rom);
 // has no such file. Throws xsflib::FormatError when the index doesn't read (WadIndex::Parse) or the file passes the end
 // of ROM.WAD.
 std::optional<WadPlace> FindWadFile(const ntr::Rom& rom, std::string_view name);
+
+// The bytes in `rom`'s image of the container's file `name` (FindWadFile), or nothing where FindWadFile finds nothing.
+// Throws as FindWadFile does, and xsflib::FormatError when the file passes the end of a partial image.
+std::optional<std::span<const uint8_t>> WadFileBytes(const ntr::Rom& rom, std::string_view name);
+
+// The bytes in `rom`'s image of every file of the container, by the hash of its record. Empty when the image has no
+// container. Throws xsflib::FormatError when the index doesn't read (WadIndex::Parse), or when a file passes the end of
+// ROM.WAD or of a partial image.
+std::map<uint32_t, std::span<const uint8_t>> WadFilesByHash(const ntr::Rom& rom);
 
 } // namespace ntdlib::rockstar

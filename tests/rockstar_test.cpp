@@ -6,18 +6,23 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "xsflib/binary.h"
+#include "xsflib/bytes.h"
+#include "xsflib/known_bugs.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/ntr/rom.h"
 #include "ntdlib/rockstar/streams.h"
 #include "ntdlib/rockstar/wad.h"
 #include "ntdlib/testing/nds_files.h"
+#include "ntdlib/testing/rockstar_files.h"
 
 using xsflib::testing::ErrorOf;
 
@@ -26,57 +31,19 @@ namespace
 
 namespace rockstar = ntdlib::rockstar;
 namespace nds_files = ntdlib::testing::nds_files;
-using Bytes = std::vector<uint8_t>;
-
-void Put16(Bytes& bytes, std::size_t at, uint32_t value)
-{
-    bytes[at] = static_cast<uint8_t>(value);
-    bytes[at + 1] = static_cast<uint8_t>(value >> 8);
-}
-
-void Put32(Bytes& bytes, std::size_t at, uint32_t value)
-{
-    Put16(bytes, at, value);
-    Put16(bytes, at + 2, value >> 16);
-}
-
-// An index file: the count of the records' bytes, the 8-byte records (a 24-bit hash, a 24-bit offset in units of 256
-// bytes and a 16-bit size index), the count of sizes and the sizes. The records stay in the given order.
-struct TocRecord
-{
-    uint32_t hash = 0;
-    uint32_t offset = 0; // in bytes, a multiple of 256
-    uint16_t size_index = 0;
-};
-
-Bytes Toc(const std::vector<TocRecord>& records, const std::vector<uint32_t>& sizes)
-{
-    Bytes toc(4 + 8 * records.size() + 4 + 4 * sizes.size());
-    Put32(toc, 0, static_cast<uint32_t>(8 * records.size()));
-    std::size_t at = 4;
-    for (const TocRecord& record : records)
-    {
-        Put32(toc, at, record.hash);
-        Put32(toc, at + 3, record.offset / 256);
-        Put16(toc, at + 6, record.size_index);
-        at += 8;
-    }
-    Put32(toc, at, static_cast<uint32_t>(sizes.size()));
-    at += 4;
-    for (const uint32_t size : sizes)
-    {
-        Put32(toc, at, size);
-        at += 4;
-    }
-
-    return toc;
-}
+using ntdlib::testing::rockstar_files::Bytes;
+using ntdlib::testing::rockstar_files::kStreamFileHash;
+using ntdlib::testing::rockstar_files::kStreamTableHash;
+using ntdlib::testing::rockstar_files::kUtilityHash;
+using ntdlib::testing::rockstar_files::StreamTableRecord;
+using ntdlib::testing::rockstar_files::Toc;
+using ntdlib::testing::rockstar_files::TocRecord;
 
 // Three files: the stream files' hashes, and one more. Two records share a size.
 const std::vector<TocRecord> kRecords = {
-    {0xB179AF, 0x300, 1},
-    {0xBDBAC8, 0x200, 0},
-    {0xF9AB08, 0x000, 0},
+    {kUtilityHash, 0x300, 1},
+    {kStreamTableHash, 0x200, 0},
+    {kStreamFileHash, 0x000, 0},
 };
 const std::vector<uint32_t> kSizes = {0x180, 0x40};
 
@@ -126,18 +93,19 @@ void TestIndexRefusals()
 
     // The records' bytes aren't a multiple of 8.
     Bytes odd = Toc(kRecords, kSizes);
-    Put32(odd, 0, 23);
+    xsflib::StoreLe32(odd.data(), 23);
     XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { WadIndex::Parse(odd); }).empty());
 
     // The records pass the end.
     Bytes long_count = Toc(kRecords, kSizes);
-    Put32(long_count, 0, 0x1000);
+    xsflib::StoreLe32(long_count.data(), 0x1000);
     XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { WadIndex::Parse(long_count); }).empty());
 }
 
 void TestFindInImage()
 {
-    Bytes wad(0x340);
+    // ROM.WAD ends where the table ends.
+    Bytes wad(0x380);
     for (std::size_t i = 0; i < wad.size(); i++)
     {
         wad[i] = static_cast<uint8_t>(i / 256);
@@ -157,6 +125,19 @@ void TestFindInImage()
     XSFLIB_CHECK(utility && image[utility->image_offset] == 3);
     XSFLIB_CHECK(!rockstar::FindWadFile(rom, "missing.bin"));
 
+    // The bytes of a file, by its name and by its hash.
+    const std::optional<std::span<const uint8_t>> utility_bytes = rockstar::WadFileBytes(rom, "utility.bin");
+    XSFLIB_CHECK(utility_bytes && utility_bytes->data() == image.data() + wad_start + 0x300 &&
+                 utility_bytes->size() == 0x40);
+    XSFLIB_CHECK(!rockstar::WadFileBytes(rom, "missing.bin"));
+    const std::map<uint32_t, std::span<const uint8_t>> by_hash = rockstar::WadFilesByHash(rom);
+    XSFLIB_CHECK(by_hash.size() == 3);
+    XSFLIB_CHECK(by_hash.at(kUtilityHash).data() == utility_bytes->data() && by_hash.at(kUtilityHash).size() == 0x40);
+    XSFLIB_CHECK(by_hash.at(kStreamTableHash).data() == image.data() + wad_start + 0x200 &&
+                 by_hash.at(kStreamTableHash).size() == 0x180);
+    XSFLIB_CHECK(by_hash.at(kStreamFileHash).data() == image.data() + wad_start &&
+                 by_hash.at(kStreamFileHash).size() == 0x180);
+
     // A file that passes the end of ROM.WAD.
     nds_files::Image short_wad = spec;
     short_wad.files[1].second.resize(0x320);
@@ -164,6 +145,15 @@ void TestFindInImage()
     const ntdlib::ntr::Rom short_rom = ntdlib::ntr::Rom::Parse(short_image);
     XSFLIB_CHECK(rockstar::FindWadFile(short_rom, "strippedwav.bin"));
     XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { rockstar::FindWadFile(short_rom, "utility.bin"); }).empty());
+    XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { rockstar::WadFileBytes(short_rom, "utility.bin"); }).empty());
+    XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { rockstar::WadFilesByHash(short_rom); }).empty());
+
+    // A partial image that ends in ROM.WAD, before utility.bin.
+    const Bytes partial_image(image.begin(), image.begin() + wad_start + 0x280);
+    const ntdlib::ntr::Rom partial_rom = ntdlib::ntr::Rom::ParsePartial(partial_image);
+    XSFLIB_CHECK(rockstar::WadFileBytes(partial_rom, "strippedwav.bin"));
+    XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { rockstar::WadFileBytes(partial_rom, "utility.bin"); }).empty());
+    XSFLIB_CHECK(!ErrorOf<xsflib::FormatError>([&] { rockstar::WadFilesByHash(partial_rom); }).empty());
 
     // No container.
     nds_files::Image without;
@@ -172,24 +162,7 @@ void TestFindInImage()
     const ntdlib::ntr::Rom without_rom = ntdlib::ntr::Rom::Parse(without_image);
     XSFLIB_CHECK(!rockstar::HasWad(without_rom));
     XSFLIB_CHECK(!rockstar::FindWadFile(without_rom, "strippedwav.bin"));
-}
-
-// A record of the stream table: the fields that streams.h names, at their offsets.
-Bytes StreamTableRecord(const rockstar::StreamRecord& record)
-{
-    Bytes bytes(40);
-    Put16(bytes, 0x00, record.format_tag);
-    Put16(bytes, 0x02, record.channels);
-    Put32(bytes, 0x04, record.rate);
-    Put32(bytes, 0x08, record.bytes_per_second);
-    Put16(bytes, 0x0C, record.block_align);
-    Put16(bytes, 0x0E, record.bits);
-    Put32(bytes, 0x10, record.offset);
-    Put32(bytes, 0x14, record.size);
-    Put32(bytes, 0x18, record.sector_size);
-    Put16(bytes, 0x1C, record.adpcm ? 1 : 0);
-    Put32(bytes, 0x24, record.blocks);
-    return bytes;
+    XSFLIB_CHECK(rockstar::WadFilesByHash(without_rom).empty());
 }
 
 const rockstar::StreamRecord kAdpcm = {
@@ -230,7 +203,7 @@ void TestStreamTable()
     XSFLIB_CHECK(records[1] == kPcm);
 
     // The table in an image: two records of 40 bytes in a container file of 80 bytes.
-    const std::vector<TocRecord> toc_records = {{0xBDBAC8, 0x000, 0}, {0xF9AB08, 0x100, 1}};
+    const std::vector<TocRecord> toc_records = {{kStreamTableHash, 0x000, 0}, {kStreamFileHash, 0x100, 1}};
     Bytes wad(0x200);
     std::ranges::copy(table, wad.begin());
     nds_files::Image spec;
@@ -258,13 +231,12 @@ void TestPasses()
 {
     // IMA-ADPCM: the chunks that end within the size. kAdpcm has 30 blocks: two chunks, and 6 blocks that no pass
     // plays.
-    constexpr uint32_t kChunkBytes = rockstar::kAdpcmChunkBlocks * rockstar::kAdpcmBlockBytes;
     XSFLIB_CHECK(rockstar::PassOf(kAdpcm) ==
-                 (rockstar::StreamPass{2, 2 * rockstar::kAdpcmChunkSamples, 2 * kChunkBytes}));
+                 (rockstar::StreamPass{2, 2 * rockstar::kAdpcmChunkSamples, 2 * rockstar::kAdpcmChunkBytes}));
     rockstar::StreamRecord whole = kAdpcm;
-    whole.size = 3 * kChunkBytes;
+    whole.size = 3 * rockstar::kAdpcmChunkBytes;
     XSFLIB_CHECK(rockstar::PassOf(whole).chunks == 3);
-    whole.size = 3 * kChunkBytes - 1;
+    whole.size = 3 * rockstar::kAdpcmChunkBytes - 1;
     XSFLIB_CHECK(rockstar::PassOf(whole).chunks == 2);
 
     // PCM: the chunks that end within the size at 0x18, and one chunk for a shorter stream.
@@ -273,6 +245,10 @@ void TestPasses()
     rockstar::StreamRecord short_pcm = kPcm;
     short_pcm.sector_size = 0x10000;
     XSFLIB_CHECK(rockstar::PassOf(short_pcm).chunks == 1);
+
+    // The samples of the data: whole blocks of IMA-ADPCM, and a byte a sample of PCM.
+    XSFLIB_CHECK(rockstar::SamplesIn(kAdpcm, 2 * rockstar::kAdpcmBlockBytes - 1) == rockstar::kAdpcmBlockSamples);
+    XSFLIB_CHECK(rockstar::SamplesIn(kPcm, 1001) == 1001);
 }
 
 void TestPlayedSamples()
@@ -283,20 +259,39 @@ void TestPlayedSamples()
     XSFLIB_CHECK(rockstar::PlayedSamples(kPcm, pcm, 3).size() == 3);
 
     // IMA-ADPCM: two blocks, each from its header, and the high byte of each sample. The first block's header gives
-    // 1000 and index 0. Its first byte has the nibbles 7 (the low one) and 0. The step 7 gives 0 + 7 + 3 + 1 = +11, and
-    // the index moves to 8. The step 16 then gives 16 >> 3 = +2. 1011 and 1013 keep the high byte 3. The second block's
-    // header gives -250 and index 1. Its first nibble 0x9, with the step 8, gives -(1 + 2) = -3: -253 keeps -1.
+    // 1016 and index 0, and the block plays 1016 first. The low nibble of the first byte (5) isn't read. Its high
+    // nibble 0, with the step 7, gives +0: 1016, and the index stays at 0. The low nibble of the second byte, 4, gives
+    // 0 + 7 = +7: 1023, and the index moves to 2. Its high nibble 0, with the step 9, gives +1: 1024. The high bytes
+    // are 3, 3, 3 and 4. A decoder that read the low nibble of the first byte after the header would play 3, 4, 4 and
+    // 4, and one that played the header's sample only through the nibbles, the low nibble first, 4, 4, 4 and 4.
     Bytes adpcm(2 * rockstar::kAdpcmBlockBytes);
-    Put16(adpcm, 0, 1000);
+    xsflib::StoreLe16(adpcm.data(), 1016);
     adpcm[2] = 0;
-    adpcm[4] = 0x07;
-    Put16(adpcm, rockstar::kAdpcmBlockBytes, static_cast<uint16_t>(-250));
-    adpcm[rockstar::kAdpcmBlockBytes + 2] = 1;
-    adpcm[rockstar::kAdpcmBlockBytes + 4] = 0x09;
+    adpcm[4] = 0x05;
+    adpcm[5] = 0x04;
+
+    // The second block's header gives 0x7FF8 and index 88, the step 32767. Its first nibble, 0, gives 32767 >> 3 =
+    // +4095 and passes 0x7FFF. The known bug plays 4095, high byte 15. The fix plays 0x7FFF, high byte 127.
+    xsflib::StoreLe16(&adpcm[rockstar::kAdpcmBlockBytes], 0x7FF8);
+    adpcm[rockstar::kAdpcmBlockBytes + 2] = 88;
+
     const std::vector<int8_t> samples = rockstar::PlayedSamples(kAdpcm, adpcm, 2 * rockstar::kAdpcmBlockSamples);
+    const std::vector<int8_t> fixed = rockstar::PlayedSamples(kAdpcm, adpcm, 2 * rockstar::kAdpcmBlockSamples,
+                                                              xsflib::KnownBugs(xsflib::KnownBugSetting::kFix, false));
+
     XSFLIB_CHECK(samples.size() == 2 * rockstar::kAdpcmBlockSamples);
-    XSFLIB_CHECK(samples[0] == 3 && samples[1] == 3);
-    XSFLIB_CHECK(samples[rockstar::kAdpcmBlockSamples] == -1);
+    XSFLIB_CHECK(std::vector<int8_t>(samples.begin(), samples.begin() + 4) == (std::vector<int8_t>{3, 3, 3, 4}));
+    XSFLIB_CHECK(samples[rockstar::kAdpcmBlockSamples] == 127 && samples[rockstar::kAdpcmBlockSamples + 1] == 15);
+    XSFLIB_CHECK(fixed[rockstar::kAdpcmBlockSamples] == 127 && fixed[rockstar::kAdpcmBlockSamples + 1] == 127);
+    XSFLIB_CHECK(std::equal(samples.begin(), samples.begin() + rockstar::kAdpcmBlockSamples, fixed.begin()));
+
+    // A difference past 0x7FFF: the header gives 0x7FF8 and index 88, and the nibble 7 gives 4095 + 32767 + 16383 +
+    // 8191 = 61436 (0xEFFC). The known bug plays it whole, high byte 0xEF, and the next nibble 0 then passes 0x7FFF
+    // again: 4095, high byte 15.
+    adpcm[rockstar::kAdpcmBlockBytes + 4] = 0x70;
+    const std::vector<int8_t> wide = rockstar::PlayedSamples(kAdpcm, adpcm, 2 * rockstar::kAdpcmBlockSamples);
+    XSFLIB_CHECK(wide[rockstar::kAdpcmBlockSamples + 1] == static_cast<int8_t>(0xEF));
+    XSFLIB_CHECK(wide[rockstar::kAdpcmBlockSamples + 2] == 15);
 
     // A part of a block, and a block cut short.
     XSFLIB_CHECK(rockstar::PlayedSamples(kAdpcm, adpcm, 5).size() == 5);

@@ -32,8 +32,6 @@ namespace ntdlib::ntr::snd
 namespace
 {
 
-constexpr uint32_t kMasterVolumeRegister = 0x04000500;
-
 // The places in the shared work (SNDSharedWork).
 constexpr uint32_t kFinishedCommandTag = 0x0;
 
@@ -157,7 +155,7 @@ void Driver::Start()
 
     registers_->Write(kMixRegister, 1, registers_->Read(kMixRegister, 1) | 0x80);
     SetOutputSelector(0, 0, 0, 0);
-    registers_->Write(kMasterVolumeRegister, 1, 0x7F);
+    registers_->Write(kSoundControlRegister, 1, 0x7F);
 }
 
 void Driver::Frame(bool step, std::span<const CommandList> lists)
@@ -360,7 +358,7 @@ void Driver::Run(const Command& command)
         SetSurroundDecay(static_cast<int>(a[0]));
         break;
     case CommandId::kMasterVolume:
-        registers_->Write(kMasterVolumeRegister, 1, static_cast<uint8_t>(a[0]));
+        registers_->Write(kSoundControlRegister, 1, static_cast<uint8_t>(a[0]));
         break;
     case CommandId::kMasterPan:
         SetMasterPan(static_cast<int>(a[0]));

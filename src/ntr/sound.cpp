@@ -226,6 +226,35 @@ void SoundUnit::Run(uint64_t ticks, std::vector<float>& out)
     Advance(ticks, nullptr, &out);
 }
 
+void SoundUnit::Run(uint64_t ticks, std::vector<SoundOutput>* out, std::vector<float>* enhanced_out)
+{
+    if (out)
+    {
+        Run(ticks, *out);
+    }
+    else if (enhanced_out)
+    {
+        Run(ticks, *enhanced_out);
+    }
+    else
+    {
+        Run(ticks);
+    }
+}
+
+void RequireOutputMode(const SoundUnit& unit, const std::vector<SoundOutput>* out,
+                       const std::vector<float>* enhanced_out)
+{
+    if (out && unit.Enhanced())
+    {
+        throw std::logic_error("the player mixes in the enhanced mode");
+    }
+    if (enhanced_out && !unit.Enhanced())
+    {
+        throw std::logic_error("the player doesn't mix in the enhanced mode");
+    }
+}
+
 void SoundUnit::SetMutedChannels(uint16_t channels)
 {
     std::ranges::fill(muted_, uint8_t{0});

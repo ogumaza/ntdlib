@@ -212,6 +212,11 @@ GameRowMatch<Row> MatchGameRow(std::span<const Row> rows, const Rom& rom, const 
 
 // The row that MatchGameRow finds, or null for another game, or for code that differs from each row of the game, such
 // as another release's.
+//
+// A module's table of games has one form: a constant array of rows, `Games()` that returns it, `WordsOf(row)` that
+// lists a row's words through RowWords, and two `GameOf` overloads, by game code and ARM9 binary or by image, that
+// call GameRowOf with `WordsOf`. The modules `nspace`, `inis` and `rockstar` have it. `Games` and the two `GameOf` are
+// forwards of one statement. The search and the match are here, and the four functions are the module's public API.
 template <typename Row, typename WordsOfRow>
 const Row* GameRowOf(std::span<const Row> rows, std::string_view game_code, const LoadedCode& arm9,
                      const WordsOfRow& words_of)

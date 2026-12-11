@@ -363,8 +363,8 @@ bool Arm7System::Swi(arm::Cpu& cpu, uint32_t comment)
     case kSoundBiasSwi:
         {
             // The BIOS moves the bias one step each r1 loops. The system moves it at once.
-            const uint32_t bias = cpu.Reg(0) != 0 ? kSoundBiasMiddle : 0;
-            WriteIo(kSoundBias, 2, bias);
+            const uint32_t bias = cpu.Reg(0) != 0 ? kMiddleBias : 0;
+            WriteIo(kSoundBiasRegister, 2, bias);
             return true;
         }
     case kGetPitchTable:

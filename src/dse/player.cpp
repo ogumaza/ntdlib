@@ -34,9 +34,6 @@ namespace snd = ntr::snd;
 
 static_assert(kAxFrameMs == 1000.0 * rvl::ax::kSamplesPerFrame / rvl::ax::kSampleRate);
 
-constexpr uint32_t kSoundBias = 0x04000504;
-constexpr uint32_t kSoundBiasMiddle = 0x200;
-
 // The channels' status in the shared work (SNDSharedWork).
 constexpr uint32_t kChannelStatus = 0x08;
 
@@ -55,26 +52,8 @@ const snd::CommandList kAlarm = {
 
 } // namespace
 
-Player::UnitRegisters::UnitRegisters(ntr::SoundUnit& unit) : unit_(unit)
-{
-}
-
-uint32_t Player::UnitRegisters::Read(uint32_t address, int size)
-{
-    return unit_.Read(address, size);
-}
-
-void Player::UnitRegisters::Write(uint32_t address, int size, uint32_t value)
-{
-    unit_.Write(address, size, value);
-}
-
 Player::Player(const PlayerOptions& options)
-    : memory_(kMainMemorySize),
-      unit_(memory_),
-      registers_(unit_),
-      driver_(memory_, registers_),
-      dse_(options.build, options.tick_microseconds, xsflib::KnownBugs(options.known_bugs, options.enhanced)),
+    : dse_(options.build, options.tick_microseconds, xsflib::KnownBugs(options.known_bugs, options.enhanced)),
       next_frame_(options.first_frame),
       tick_clocks_(TickClocks(options.tick_microseconds)),
       next_tick_(tick_clocks_)
@@ -83,11 +62,10 @@ Player::Player(const PlayerOptions& options)
     {
         throw std::invalid_argument("the first frame lies outside 1 to snd::kFrameClocks");
     }
-    unit_.Write(kSoundBias, 2, kSoundBiasMiddle);
-    driver_.Start();
+    system_.Start();
     dse_.HoldVoices(options.held_voices);
     dse_.SetVoiceCount(options.voices);
-    snd::InitSharedWork(std::span(memory_).subspan(kSharedWork - kMainMemory, snd::kSharedWorkSize));
+    snd::InitSharedWork(system_.Memory().subspan(kSharedWork - kMainMemory, snd::kSharedWorkSize));
     snd::CommandList start_up = kStartUp;
     if (options.tick_microseconds == dse::Driver::kTickMicroseconds)
     {
@@ -95,11 +73,11 @@ Player::Player(const PlayerOptions& options)
     }
     const std::vector<snd::CommandList> lists = {{{snd::CommandId::kSetSharedWork, {kSharedWork, 0, 0, 0}}},
                                                  std::move(start_up)};
-    driver_.Frame(true, lists);
+    system_.SoundDriver().Frame(true, lists);
     channel_tracks_.fill(-1);
     if (options.enhanced)
     {
-        unit_.StartEnhanced();
+        system_.Unit().StartEnhanced();
     }
 }
 
@@ -118,7 +96,7 @@ std::optional<uint16_t> Player::AddBank(const WaveBank& bank)
         banks_[*id] = &bank;
         if (bank.samples)
         {
-            std::ranges::copy(*bank.samples, memory_.begin() + (address - kMainMemory));
+            std::ranges::copy(*bank.samples, system_.Memory().begin() + (address - kMainMemory));
             free_ = address + static_cast<uint32_t>(size);
         }
     }
@@ -194,7 +172,7 @@ void Player::PlaceWaves(uint16_t id, const WaveBank& main_bank)
     }
     const WaveBank& bank = *found->second;
     const uint32_t address = AlignUp(free_, 32);
-    const std::span<uint8_t> memory = std::span(memory_).subspan(address - kMainMemory);
+    const std::span<uint8_t> memory = system_.Memory().subspan(address - kMainMemory);
     const std::span<const uint8_t> samples =
         main_bank.samples ? std::span<const uint8_t>(*main_bank.samples) : std::span<const uint8_t>();
 
@@ -241,10 +219,6 @@ const dse::Driver& Player::Driver() const
 
 void Player::RunTick(std::vector<ntr::SoundOutput>& out)
 {
-    if (unit_.Enhanced())
-    {
-        throw std::logic_error("the player mixes in the enhanced mode");
-    }
     Play(next_tick_, &out, nullptr);
 }
 
@@ -255,19 +229,11 @@ void Player::RunTick()
 
 void Player::Run(uint64_t clocks, std::vector<ntr::SoundOutput>& out)
 {
-    if (unit_.Enhanced())
-    {
-        throw std::logic_error("the player mixes in the enhanced mode");
-    }
     Play(clock_ + clocks, &out, nullptr);
 }
 
 void Player::Run(uint64_t clocks, std::vector<float>& out)
 {
-    if (!unit_.Enhanced())
-    {
-        throw std::logic_error("the player doesn't mix in the enhanced mode");
-    }
     Play(clock_ + clocks, nullptr, &out);
 }
 
@@ -319,32 +285,20 @@ void Player::Advance(uint64_t clock, std::vector<ntr::SoundOutput>* out, std::ve
         }
         meters[channel] = meter;
     }
-    unit_.SetMutedChannels(muted);
+    system_.Unit().SetMutedChannels(muted);
     const bool metering = metered_ && (out != nullptr || enhanced_out != nullptr);
     if (metering)
     {
-        unit_.SetMeters(meters);
+        system_.Unit().SetMeters(meters);
     }
 
     // A channel's timer counts once each 2 system clocks.
-    const uint64_t ticks = (clock - clock_) / 2;
-    if (out)
-    {
-        unit_.Run(ticks, *out);
-    }
-    else if (enhanced_out)
-    {
-        unit_.Run(ticks, *enhanced_out);
-    }
-    else
-    {
-        unit_.Run(ticks);
-    }
+    system_.Unit().Run((clock - clock_) / 2, out, enhanced_out);
     clock_ = clock;
 
     if (metering)
     {
-        const std::array<std::array<int32_t, 2>, 16>& unit_peaks = unit_.MeterPeaks();
+        const std::array<std::array<int32_t, 2>, 16>& unit_peaks = system_.Unit().MeterPeaks();
         for (std::size_t track = 0; track < meter_of_track.size(); track++)
         {
             if (const int meter = meter_of_track[track]; meter >= 0)
@@ -363,7 +317,7 @@ void Player::Tick()
 {
     // DSE's thread sends the commands of a tick that has some.
     const std::size_t at = kSharedWork - kMainMemory + kChannelStatus;
-    status_ = xsflib::LoadLe16(&memory_[at]);
+    status_ = xsflib::LoadLe16(&system_.Memory()[at]);
     snd::CommandList list = dse_.Tick(status_);
     if (!list.empty())
     {
@@ -374,13 +328,15 @@ void Player::Tick()
 
 void Player::Play(uint64_t end, std::vector<ntr::SoundOutput>* out, std::vector<float>* enhanced_out)
 {
+    ntr::RequireOutputMode(system_.Unit(), out, enhanced_out);
+
     peaks_ = {};
     while (std::min(next_frame_, next_tick_) <= end)
     {
         if (next_frame_ <= next_tick_)
         {
             Advance(next_frame_, out, enhanced_out);
-            driver_.Frame(true, pending_);
+            system_.SoundDriver().Frame(true, pending_);
             pending_.clear();
             next_frame_ += snd::kFrameClocks;
         }
@@ -435,7 +391,7 @@ void Player::MeterTracks(bool meter)
     {
         std::array<int8_t, snd::kChannelCount> none;
         none.fill(-1);
-        unit_.SetMeters(none);
+        system_.Unit().SetMeters(none);
     }
 }
 
@@ -449,7 +405,7 @@ uint16_t Player::BusyChannels() const
     uint16_t busy = 0;
     for (int channel = 0; channel < snd::kChannelCount; channel++)
     {
-        if (unit_.Busy(channel))
+        if (system_.Unit().Busy(channel))
         {
             busy = static_cast<uint16_t>(busy | 1u << channel);
         }
@@ -464,35 +420,35 @@ uint16_t Player::LastStatus() const
 
 const ntr::snd::Driver& Player::SoundDriver() const
 {
-    return driver_;
+    return system_.SoundDriver();
 }
 
 const ntr::SoundUnit& Player::Unit() const
 {
-    return unit_;
+    return system_.Unit();
 }
 
 std::span<const uint8_t> Player::MainMemory() const
 {
-    return memory_;
+    return system_.Memory();
 }
 
 Player::Snapshot Player::Save() const
 {
     // The samples change only when a bank loads. A snapshot shares them with the last while they haven't.
-    const auto begin = memory_.begin() + (kSamples - kMainMemory);
-    const auto end = memory_.begin() + (std::max(free_, kSamples) - kMainMemory);
-    if (!saved_samples_ || !std::ranges::equal(*saved_samples_, std::span(begin, end)))
+    const std::span<const uint8_t> samples =
+        system_.Memory().subspan(kSamples - kMainMemory, std::max(free_, kSamples) - kSamples);
+    if (!saved_samples_ || !std::ranges::equal(*saved_samples_, samples))
     {
-        saved_samples_ = std::make_shared<const std::vector<uint8_t>>(begin, end);
+        saved_samples_ = std::make_shared<const std::vector<uint8_t>>(samples.begin(), samples.end());
     }
 
     Snapshot snapshot;
     snapshot.owner_ = this;
     snapshot.dse_.emplace(dse_);
-    snapshot.driver_.emplace(driver_);
-    snapshot.unit_.emplace(unit_);
-    std::ranges::copy(std::span(memory_).subspan(kSharedWork - kMainMemory, snd::kSharedWorkSize),
+    snapshot.driver_.emplace(system_.SoundDriver());
+    snapshot.unit_.emplace(system_.Unit());
+    std::ranges::copy(system_.Memory().subspan(kSharedWork - kMainMemory, snd::kSharedWorkSize),
                       snapshot.shared_work_.begin());
     snapshot.samples_ = saved_samples_;
     snapshot.free_ = free_;
@@ -516,10 +472,10 @@ void Player::Restore(const Snapshot& snapshot)
     SequenceHooks hooks = dse_.GetHooks();
     dse_ = *snapshot.dse_;
     dse_.SetHooks(std::move(hooks));
-    driver_ = *snapshot.driver_;
-    unit_ = *snapshot.unit_;
-    std::ranges::copy(snapshot.shared_work_, memory_.begin() + (kSharedWork - kMainMemory));
-    std::ranges::copy(*snapshot.samples_, memory_.begin() + (kSamples - kMainMemory));
+    system_.SoundDriver() = *snapshot.driver_;
+    system_.Unit() = *snapshot.unit_;
+    std::ranges::copy(snapshot.shared_work_, system_.Memory().begin() + (kSharedWork - kMainMemory));
+    std::ranges::copy(*snapshot.samples_, system_.Memory().begin() + (kSamples - kMainMemory));
     free_ = snapshot.free_;
     banks_ = snapshot.banks_;
     clock_ = snapshot.clock_;

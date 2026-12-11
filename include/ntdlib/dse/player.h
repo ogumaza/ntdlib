@@ -42,6 +42,7 @@
 #include "ntdlib/dse/formats.h"
 #include "ntdlib/ntr/main_memory.h"
 #include "ntdlib/ntr/snd/driver.h"
+#include "ntdlib/ntr/snd/unit_driver.h"
 #include "ntdlib/ntr/sound.h"
 
 namespace ntdlib::dse
@@ -236,18 +237,6 @@ public:
     void Restore(const Snapshot& snapshot);
 
 private:
-    class UnitRegisters final : public ntr::snd::Registers
-    {
-    public:
-        explicit UnitRegisters(ntr::SoundUnit& unit);
-
-        uint32_t Read(uint32_t address, int size) override;
-        void Write(uint32_t address, int size, uint32_t value) override;
-
-    private:
-        ntr::SoundUnit& unit_;
-    };
-
     // Copies `bytes` to the next free place in main memory and returns its address.
     uint32_t Store(std::span<const uint8_t> bytes);
 
@@ -263,10 +252,7 @@ private:
     // Runs DSE's tick.
     void Tick();
 
-    std::vector<uint8_t> memory_;
-    ntr::SoundUnit unit_;
-    UnitRegisters registers_;
-    ntr::snd::Driver driver_;
+    ntr::snd::UnitDriver system_; // main memory, the sound unit and the SDK's driver
     dse::Driver dse_;
     uint32_t free_ = kSamples;
     std::map<uint16_t, const WaveBank*> banks_; // the files of DSE's banks, by their ids

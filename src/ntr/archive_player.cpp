@@ -33,10 +33,6 @@ namespace ntdlib::ntr
 namespace
 {
 
-// SOUNDBIAS, at the level that the BIOS gives it before a game starts.
-constexpr uint32_t kSoundBias = 0x04000504;
-constexpr uint32_t kSoundBiasMiddle = 0x200;
-
 // The captures of the SDK's reverb and output effect. kReverbChannels gives their channels.
 constexpr uint32_t kReverbCaptures = 3;
 
@@ -522,7 +518,7 @@ ArchivePlayer::ArchivePlayer(const sdat::Archive& archive, const ArchivePlayerOp
             on_tick(player);
         }
     };
-    unit_.Write(kSoundBias, 2, kSoundBiasMiddle);
+    unit_.Write(kSoundBiasRegister, 2, kMiddleBias);
     driver_.Start();
     driver_.SetRandomState(options.random_state);
     for (uint64_t frame = 0; frame < options.frames; frame++)
@@ -643,19 +639,11 @@ void ArchivePlayer::Send(snd::CommandList list)
 
 void ArchivePlayer::RunFrame(std::vector<SoundOutput>& out)
 {
-    if (unit_.Enhanced())
-    {
-        throw std::logic_error("the player mixes in the enhanced mode");
-    }
     Play(&out, nullptr);
 }
 
 void ArchivePlayer::RunFrame(std::vector<float>& out)
 {
-    if (!unit_.Enhanced())
-    {
-        throw std::logic_error("the player doesn't mix in the enhanced mode");
-    }
     Play(nullptr, &out);
 }
 
@@ -666,6 +654,8 @@ void ArchivePlayer::RunFrame()
 
 void ArchivePlayer::Play(std::vector<SoundOutput>* out, std::vector<float>* enhanced_out)
 {
+    RequireOutputMode(unit_, out, enhanced_out);
+
     const std::size_t channels = static_cast<std::size_t>(unit_.ChannelCount());
     noted_tracks_.resize(std::max(noted_tracks_.size(), channels), -1);
     channel_tracks_.resize(noted_tracks_.size(), -1);
@@ -701,19 +691,7 @@ void ArchivePlayer::Play(std::vector<SoundOutput>* out, std::vector<float>* enha
     uint64_t at = clock_;
     const auto play_to = [this, out, enhanced_out, &at](uint64_t until)
     {
-        const uint64_t ticks = (until - at) / 2;
-        if (out)
-        {
-            unit_.Run(ticks, *out);
-        }
-        else if (enhanced_out)
-        {
-            unit_.Run(ticks, *enhanced_out);
-        }
-        else
-        {
-            unit_.Run(ticks);
-        }
+        unit_.Run((until - at) / 2, out, enhanced_out);
         at = until;
     };
     while (effect_ && effect_->next_alarm < end)

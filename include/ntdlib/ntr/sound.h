@@ -91,6 +91,12 @@ constexpr double kEnhancedRate = kSystemClockHz / 2.0 * kEnhancedFrameSamples / 
 constexpr uint32_t kSoundRegisters = 0x04000400;
 constexpr uint32_t kSoundRegistersEnd = 0x04000520;
 
+// SOUNDCNT, with the master volume in bits 0 to 6 and the unit's enable in bit 15, and SOUNDBIAS, the output's bias.
+// The BIOS raises the bias to kMiddleBias before a game starts.
+constexpr uint32_t kSoundControlRegister = 0x04000500;
+constexpr uint32_t kSoundBiasRegister = 0x04000504;
+constexpr uint16_t kMiddleBias = 0x200;
+
 // The registers of the channels past the console's 16 that a driver grows in the enhanced mixing mode
 // (snd::Driver::GrowChannels). Channel n's are at kGrownChannelRegisters + (n - 16) * kGrownChannelBytes, laid out as a
 // channel's at kSoundRegisters. The word at kGrownChannelTwin then gives its twin: the console's channel whose part it
@@ -256,6 +262,10 @@ public:
     // right side in turn. Sample n of the mode is kEnhancedFrameTicks * n / kEnhancedFrameSamples ticks after
     // StartEnhanced. Throws std::logic_error outside the mode.
     void Run(uint64_t ticks, std::vector<float>& out);
+
+    // Runs the timers with the output to `out` when there is one, else with the enhanced mode's output to
+    // `enhanced_out`, else without the output: the forms above.
+    void Run(uint64_t ticks, std::vector<SoundOutput>* out, std::vector<float>* enhanced_out);
 
     // The channels: the console's 16, and the channels that a driver has grown since (kGrownChannelRegisters).
     int ChannelCount() const;
@@ -466,5 +476,10 @@ private:
     std::array<std::array<int32_t, 2>, 16> peaks_{};
     std::optional<EnhancedState> enhanced_;
 };
+
+// The check of a player's run on `unit` with the outputs of SoundUnit::Run. Throws std::logic_error for `out` in the
+// enhanced mode and for `enhanced_out` outside it. A run with neither output passes in either mode.
+void RequireOutputMode(const SoundUnit& unit, const std::vector<SoundOutput>* out,
+                       const std::vector<float>* enhanced_out);
 
 } // namespace ntdlib::ntr

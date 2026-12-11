@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "xsflib/testing/check.h"
@@ -231,6 +232,48 @@ void TestStep()
     XSFLIB_CHECK(channel.data == (std::vector<uint8_t>{0x73, 0x0F}));
 }
 
+// A rule that allows only the nibbles that add to the sample.
+bool Rising(ImaAdpcmState, uint8_t nibble)
+{
+    return (nibble & 8) == 0;
+}
+
+// A rule that allows no nibble.
+bool None(ImaAdpcmState, uint8_t)
+{
+    return false;
+}
+
+// With a rule, the encoder takes only the nibbles that it allows: each decoded sample is the closest that an allowed
+// nibble reaches from the state before it.
+void TestAllowed()
+{
+    const std::vector<int16_t> sine = Sine(1.0 / 50.0, 20000.0, 2000);
+
+    const ImaAdpcmChannel channel = EncodeImaAdpcm(sine, 0, ImaAdpcmNext, Rising);
+
+    const std::vector<ImaAdpcmState> states = StatesOf(channel.data, sine.size(), channel.start);
+    std::size_t refused = 0;
+    std::size_t farther = 0;
+    for (std::size_t i = 0; i < sine.size(); i++)
+    {
+        refused += Rising(channel.start, NibbleAt(channel.data, i)) ? 0 : 1;
+        const ImaAdpcmState before = i == 0 ? channel.start : states[i - 1];
+        const int32_t error = std::abs(sine[i] - states[i].sample);
+        for (uint8_t n = 0; n < 8; n++)
+        {
+            farther += std::abs(sine[i] - ImaAdpcmNext(before, n).sample) < error ? 1 : 0;
+        }
+    }
+    XSFLIB_CHECK(refused == std::size_t{0});
+    XSFLIB_CHECK(farther == std::size_t{0});
+    XSFLIB_CHECK(EncodeImaAdpcm(sine, 0).data != channel.data);
+
+    // A rule that allows no nibble.
+    XSFLIB_CHECK(
+        !xsflib::testing::ErrorOf<std::invalid_argument>([&] { EncodeImaAdpcm(sine, 0, ImaAdpcmNext, None); }).empty());
+}
+
 } // namespace
 
 int main()
@@ -241,6 +284,7 @@ int main()
     TestOpening();
     TestLoop();
     TestStep();
+    TestAllowed();
 
     return xsflib::testing::Summary("IMA-ADPCM encoder");
 }

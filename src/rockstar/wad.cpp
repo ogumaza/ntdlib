@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,6 +17,10 @@
 #include "xsflib/ascii.h"
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
+#include "xsflib/text.h"
+
+#include "ntdlib/ntr/rom_writer.h"
+#include "ntdlib/rounding.h"
 
 namespace ntdlib::rockstar
 {
@@ -30,6 +37,41 @@ constexpr std::size_t kRecordBytes = 8;
 constexpr std::size_t kOffsetField = 3;
 constexpr std::size_t kSizeIndexField = 6;
 constexpr uint32_t kOffsetUnit = 256;
+
+// The ROM.WAD bytes of the record at `order[i]` of `records`, sorted by offset: from its offset to the next record's
+// offset, or to the end of `wad`.
+uint32_t SpaceOf(const std::vector<WadRecord>& records, const std::vector<std::size_t>& order, std::size_t i,
+                 std::size_t wad_size)
+{
+    const uint32_t end = i + 1 < order.size() ? records[order[i + 1]].offset : static_cast<uint32_t>(wad_size);
+
+    return end - records[order[i]].offset;
+}
+
+// The place in the image of `file`, a file of ROM.WAD (`data`). Throws xsflib::FormatError, naming the file `name`,
+// when the file passes ROM.WAD's end.
+WadPlace PlaceIn(const ntr::RomFile& data, const WadFile& file, std::string_view name)
+{
+    if (file.offset > data.end - data.start || file.size > data.end - data.start - file.offset)
+    {
+        throw xsflib::FormatError("ROM.WAD: " + std::string(name) + " passes the file's end");
+    }
+
+    return WadPlace{.image_offset = data.start + file.offset, .size = file.size};
+}
+
+// The bytes of `place` in `rom`'s image. Throws xsflib::FormatError, naming the file `name`, when they pass the image's
+// end, as a file of a partial image can (ntr::Rom::ParsePartial).
+std::span<const uint8_t> BytesOf(const ntr::Rom& rom, const WadPlace& place, std::string_view name)
+{
+    const std::span<const uint8_t> image = rom.Image();
+    if (place.image_offset > image.size() || place.size > image.size() - place.image_offset)
+    {
+        throw xsflib::FormatError("ROM.WAD: " + std::string(name) + " passes the end of the image");
+    }
+
+    return image.subspan(place.image_offset, place.size);
+}
 
 } // namespace
 
@@ -98,6 +140,19 @@ WadIndex WadIndex::Parse(std::span<const uint8_t> toc)
 
 std::optional<WadFile> WadIndex::Find(std::string_view name) const
 {
+    const std::optional<std::size_t> place = RecordOf(name);
+    if (!place)
+    {
+        return std::nullopt;
+    }
+
+    const WadRecord& record = records_[*place];
+
+    return WadFile{.offset = record.offset, .size = sizes_[record.size_index]};
+}
+
+std::optional<std::size_t> WadIndex::RecordOf(std::string_view name) const
+{
     const uint32_t hash = NameHash(name);
     const auto record = std::ranges::lower_bound(records_, hash, {}, &WadRecord::hash);
     if (record == records_.end() || record->hash != hash)
@@ -105,7 +160,7 @@ std::optional<WadFile> WadIndex::Find(std::string_view name) const
         return std::nullopt;
     }
 
-    return WadFile{.offset = record->offset, .size = sizes_[record->size_index]};
+    return static_cast<std::size_t>(record - records_.begin());
 }
 
 const std::vector<WadRecord>& WadIndex::Records() const
@@ -116,6 +171,127 @@ const std::vector<WadRecord>& WadIndex::Records() const
 const std::vector<uint32_t>& WadIndex::Sizes() const
 {
     return sizes_;
+}
+
+// ntdlib/testing/rockstar_toc.h writes the same layout a second time, by hand, on purpose: the tests of the readers
+// then read files that this writer didn't make.
+std::vector<uint8_t> IndexBytes(std::span<const WadRecord> records, std::span<const uint32_t> sizes)
+{
+    std::vector<uint8_t> toc;
+    xsflib::AppendLe32(toc, static_cast<uint32_t>(records.size() * kRecordBytes));
+    for (const WadRecord& record : records)
+    {
+        if (record.hash > kHashMask || record.offset % kOffsetUnit != 0 || record.size_index >= sizes.size())
+        {
+            throw std::invalid_argument("ROM.TOC: a record of hash " + std::to_string(record.hash) + ", offset " +
+                                        std::to_string(record.offset) + " and size " +
+                                        std::to_string(record.size_index) + " doesn't fit the index");
+        }
+
+        const uint32_t units = record.offset / kOffsetUnit;
+        for (const uint32_t byte : {record.hash, record.hash >> 8, record.hash >> 16, units, units >> 8, units >> 16})
+        {
+            toc.push_back(static_cast<uint8_t>(byte));
+        }
+        xsflib::AppendLe16(toc, record.size_index);
+    }
+
+    xsflib::AppendLe32(toc, static_cast<uint32_t>(sizes.size()));
+    for (const uint32_t size : sizes)
+    {
+        xsflib::AppendLe32(toc, size);
+    }
+
+    return toc;
+}
+
+ntr::RomWrite WithWadFiles(std::span<const uint8_t> image,
+                           const std::map<std::string, std::vector<uint8_t>, std::less<>>& files,
+                           const std::optional<ntr::DsiKeys>& keys)
+{
+    const ntr::Rom rom = ntr::Rom::Parse(image);
+    const ntr::RomFile* index_file = rom.Find(kIndexName);
+    const ntr::RomFile* data_file = rom.Find(kDataName);
+    if (index_file == nullptr || data_file == nullptr)
+    {
+        throw xsflib::FormatError("the image has no ROM.TOC and ROM.WAD");
+    }
+
+    const WadIndex index = WadIndex::Parse(rom.FileData(index_file->id));
+    const std::span<const uint8_t> wad = rom.FileData(data_file->id);
+    std::vector<WadRecord> records = index.Records();
+    std::vector<uint32_t> sizes = index.Sizes();
+
+    // The new bytes of each record, by its place in the index.
+    std::map<std::size_t, const std::vector<uint8_t>*> changed;
+    for (const auto& [name, bytes] : files)
+    {
+        const std::optional<std::size_t> place = index.RecordOf(name);
+        if (!place)
+        {
+            throw std::invalid_argument("ROM.TOC has no file " + name);
+        }
+
+        const WadRecord& record = records[*place];
+        const auto shares = [&](const WadRecord& other)
+        {
+            return &other != &record && (other.offset == record.offset || (other.size_index == record.size_index &&
+                                                                           bytes.size() != sizes[record.size_index]));
+        };
+        if (std::ranges::any_of(records, shares))
+        {
+            throw std::invalid_argument(name + " shares its bytes or its size entry with another file of ROM.TOC");
+        }
+
+        changed[*place] = &bytes;
+    }
+
+    // ROM.WAD again, file by file in the order of their offsets. The bytes before the first file stay.
+    std::vector<std::size_t> order(records.size());
+    for (std::size_t i = 0; i < order.size(); i++)
+    {
+        order[i] = i;
+    }
+    std::ranges::stable_sort(order, {}, [&](std::size_t i) { return records[i].offset; });
+    if (!order.empty() && records[order.back()].offset > wad.size())
+    {
+        throw xsflib::FormatError("ROM.WAD: a file at " + std::to_string(records[order.back()].offset) +
+                                  " passes the file's end");
+    }
+
+    std::vector<uint8_t> new_wad;
+    new_wad.reserve(wad.size());
+    if (!order.empty())
+    {
+        new_wad.assign(wad.begin(), wad.begin() + std::min<std::size_t>(records[order[0]].offset, wad.size()));
+    }
+    uint32_t shift = 0;
+    for (std::size_t i = 0; i < order.size(); i++)
+    {
+        WadRecord& record = records[order[i]];
+        const uint32_t space = SpaceOf(index.Records(), order, i, wad.size());
+        const uint32_t old_offset = record.offset;
+        record.offset += shift;
+        const auto found = changed.find(order[i]);
+        if (found == changed.end())
+        {
+            new_wad.insert(new_wad.end(), wad.begin() + old_offset, wad.begin() + old_offset + space);
+            continue;
+        }
+
+        const std::vector<uint8_t>& bytes = *found->second;
+        const uint32_t size = static_cast<uint32_t>(bytes.size());
+        const uint32_t grown = size > space ? AlignUp(size - space, kWadSectorBytes) : 0;
+        new_wad.insert(new_wad.end(), bytes.begin(), bytes.end());
+        new_wad.resize(new_wad.size() + (space + grown - size), 0);
+        sizes[record.size_index] = size;
+        shift += grown;
+    }
+
+    const std::map<uint32_t, std::vector<uint8_t>> rom_files = {{index_file->id, IndexBytes(records, sizes)},
+                                                                {data_file->id, std::move(new_wad)}};
+
+    return ntr::WithFiles(image, rom_files, keys);
 }
 
 bool HasWad(const ntr::Rom& rom)
@@ -138,12 +314,39 @@ std::optional<WadPlace> FindWadFile(const ntr::Rom& rom, std::string_view name)
         return std::nullopt;
     }
 
-    if (file->offset > data->end - data->start || file->size > data->end - data->start - file->offset)
+    return PlaceIn(*data, *file, name);
+}
+
+std::optional<std::span<const uint8_t>> WadFileBytes(const ntr::Rom& rom, std::string_view name)
+{
+    const std::optional<WadPlace> place = FindWadFile(rom, name);
+    if (!place)
     {
-        throw xsflib::FormatError("ROM.WAD: " + std::string(name) + " passes the file's end");
+        return std::nullopt;
     }
 
-    return WadPlace{.image_offset = data->start + file->offset, .size = file->size};
+    return BytesOf(rom, *place, name);
+}
+
+std::map<uint32_t, std::span<const uint8_t>> WadFilesByHash(const ntr::Rom& rom)
+{
+    const ntr::RomFile* index_file = rom.Find(kIndexName);
+    const ntr::RomFile* data = rom.Find(kDataName);
+    if (index_file == nullptr || data == nullptr)
+    {
+        return {};
+    }
+
+    const WadIndex index = WadIndex::Parse(rom.FileData(index_file->id));
+    std::map<uint32_t, std::span<const uint8_t>> files;
+    for (const WadRecord& record : index.Records())
+    {
+        const WadFile file = {.offset = record.offset, .size = index.Sizes()[record.size_index]};
+        const std::string name = "the file of hash " + xsflib::Hex(record.hash, 6, true);
+        files[record.hash] = BytesOf(rom, PlaceIn(*data, file, name), name);
+    }
+
+    return files;
 }
 
 } // namespace ntdlib::rockstar

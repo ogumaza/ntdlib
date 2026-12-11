@@ -107,9 +107,6 @@ constexpr uint32_t kSystemStack = 0x0380FF00;
 // The BIOS's vector of undefined instructions. The CPU stops there.
 constexpr uint32_t kUndefinedVector = 0x04;
 
-constexpr uint16_t kSoundBiasMiddle = 0x200;
-constexpr uint32_t kSoundBias = 0x04000504;
-
 // The BIOS in place of the console's: the exception vectors, the IRQ handler, and IntrWait in ARM code. They run as the
 // console's BIOS runs them. The IRQ handler calls the program's handler at 0x0380FFFC. The SWI vector serves only
 // IntrWait and VBlankIntrWait: it runs IntrWait in system mode with the caller's IRQ mask. The console's BIOS runs its

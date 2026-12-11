@@ -90,7 +90,7 @@ Arm7System::Arm7System(const Rom& rom, Arm9Link* link)
 
     io_[kPostFlag] = 1;
     io_[kPowerControl] = 1;
-    sound_.Write(kSoundBias, 2, kSoundBiasMiddle);
+    sound_.Write(kSoundBiasRegister, 2, kMiddleBias);
 
     cpu_->SetSwiHandler([this](arm::Cpu& cpu, uint32_t comment) { return Swi(cpu, comment); });
     cpu_->SetStopAddress(kUndefinedVector);
