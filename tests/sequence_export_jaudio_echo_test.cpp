@@ -255,6 +255,17 @@ void TestGames()
     const GameFxLines double_dash = rules("a90e5f2b804e154a043f8b89e0bd9d33f4798a99");
     Check(FxResponses(double_dash).Of(kAutoSends).silent && !FxResponses(double_dash).Of(kDefaultSends).silent,
           "Double Dash's lines 2 and 3 have no level");
+
+    // The Wind Waker HD, USA and Japanese releases. The game plays the default mixers' sends silent. Its lines 0 and 1
+    // fell 60 dB in 2.561 s in a run of its mixer, with a sample written into a line after start-up.
+    for (const std::string sha1 :
+         {"c66c0103a5c7c1292b5fc6c3371ed1458035cde7", "aa3077a9dafc178e46b80b4e5d975550cb28c517"})
+    {
+        const GameFxLines wind_waker_hd = rules(sha1);
+        Check(FxResponses(wind_waker_hd).Of(kDefaultSends).silent,
+              "The Wind Waker HD's default mixers send to no line");
+        check("The Wind Waker HD, the auto mixer", wind_waker_hd, kAutoSends, 2.561);
+    }
 }
 
 } // namespace

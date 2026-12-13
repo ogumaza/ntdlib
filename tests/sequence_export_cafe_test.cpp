@@ -9,9 +9,9 @@
 #include <string_view>
 #include <vector>
 
-#include "seqlib/midi/reverb.h"
 #include "xsflib/testing/check.h"
 
+#include "cc91_effect_value.h"
 #include "ntdlib/cafe/snd/effect_setup.h"
 #include "ntdlib/cafe/snd/game_effects.h"
 #include "ntdlib/cafe/snd/known_archives.h"
@@ -24,17 +24,10 @@ namespace
 
 namespace cc91 = ntdlib::sequence_export::cafe;
 namespace snd = ntdlib::cafe::snd;
+using cc91_effect_tests::ValueOf;
 using ntdlib::sequence_export::Cc91Effect;
 using ntdlib::sequence_export::steps::ReverbKind;
 using xsflib::testing::Check;
-
-// General MIDI 2's Reverb Time value of the one time of `effect`, or -1 for none.
-int ValueOf(const Cc91Effect& effect)
-{
-    return effect.times.size() == 1 && effect.times[0].tick == 0
-               ? static_cast<int>(seqlib::midi::ReverbTimeValue(effect.times[0].seconds))
-               : -1;
-}
 
 // The time of each game's effects on the TV's aux A, as General MIDI 2's Reverb Time:
 // - amiibo Festival's delay of 300 ms with a feedback of 0.4: 2.254 s, 73. The model gives the same samples as the

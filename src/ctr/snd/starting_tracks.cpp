@@ -1325,4 +1325,16 @@ std::span<const SequenceArrangement> BankArrangements(std::string_view archive_s
     return {};
 }
 
+bool HasSequenceStarts(std::string_view archive_sha1)
+{
+    const auto of_archive = [archive_sha1](const auto& entry)
+    {
+        return entry.archive_sha1 == archive_sha1;
+    };
+
+    return std::ranges::find(kTunePlayerArchives, archive_sha1) != kTunePlayerArchives.end() ||
+           std::ranges::any_of(kStartingSequences, of_archive) || std::ranges::any_of(kArrangedSequences, of_archive) ||
+           std::ranges::any_of(kArrangedFamilies, of_archive) || std::ranges::any_of(kBankRules, of_archive);
+}
+
 } // namespace ntdlib::ctr::snd

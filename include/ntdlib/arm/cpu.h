@@ -63,7 +63,9 @@ public:
 
     // The host memory of the 4 KiB page at `page` (a multiple of 0x1000), or nullptr for I/O or an unmapped address.
     // The CPU reads and writes such a page in place, in little-endian order. A page's host memory must not move while
-    // the CPU runs. The CPU calls Page again after InvalidatePages().
+    // the CPU runs. The CPU calls Page again after InvalidatePages(). With the skip of idle loops on
+    // (Cpu::SetIdleLoopSkip), the bytes of a page may change during Run only through the CPU's stores and inside Read,
+    // Write and the SWI handler.
     virtual uint8_t* Page(uint32_t page) = 0;
 
     // A read or write of 1, 2 or 4 bytes at an address whose page has no host memory.
@@ -115,6 +117,18 @@ public:
 
     // The cycles counted since the CPU was made.
     uint64_t Cycles() const;
+
+    // The skip of idle loops, off by default. A loop is idle when the CPU takes the same direct branch backward twice
+    // in a row with r0 to r14 and the CPSR the same, and with nothing between the two that can change what the next
+    // pass reads: no store, no access of the bus's Read or Write, no exception or SWI, no write of a PSR, of a register
+    // of the user bank or of CP15, and no halt. Each pass then runs the same instructions on the same memory. After 64
+    // such passes, Run passes the cycles of the whole passes that fit before its end without running them, and runs
+    // the rest. The registers, the PC and Cycles() end as they would without the skip. The bus must keep the contract
+    // of Bus::Page. The memory of Itcm() and Dtcm() may change during Run under the same rule.
+    void SetIdleLoopSkip(bool skip);
+
+    // The cycles that the skip of idle loops passed without running them, since the CPU was made.
+    uint64_t IdleLoopCycles() const;
 
     // Asks Run to return after the current instruction (StopReason::kStopped).
     void Stop();

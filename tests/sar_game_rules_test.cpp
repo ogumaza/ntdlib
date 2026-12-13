@@ -68,7 +68,6 @@ int main()
     const ntdlib::sar::ReverbPreset* waltz = m.FindBusBPreset(m.bus_b_always);
     Check(m.layered.empty() && m.bus_b.empty() && waltz && waltz->name == "I3DL2_Waltz" && waltz->DryGain() == 0.0f,
           "a game that keeps one reverb on bus B for every sound");
-    Check(m.bus_a_delay && !r.bus_a_delay, "Move It! keeps a delay on bus A, and Get It Together! a reverb");
     const std::array<float, 8> delay{2'000'000.0f, 250'000.0f, 0.5f, 0.2f, 0.0f, 0.4f, 0.3f, 1.0f};
     const std::array<float, 8> limiter{1000.0f, 0.0f, 50'000.0f, 0.0f, 0.3f, 1.0f, 1.0f, 1.0f};
     Check(m.bus_a_delay_preset && m.bus_a_delay_preset->name == "Delay_Waltz" &&

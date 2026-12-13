@@ -172,35 +172,4 @@ std::optional<sar::SoundArchive> LoadArchiveToRip(const std::vector<uint8_t>& by
     return archive;
 }
 
-std::vector<Job> SkipIncomplete(const sar::SoundArchive& archive, std::vector<Job> jobs, const sar::Options& options,
-                                Skipped& skipped)
-{
-    std::vector<Job> complete;
-    for (Job& job : jobs)
-    {
-        const std::vector<std::string> missing = MissingData(archive, job.index, options);
-        if (!missing.empty())
-        {
-            skipped.missing_data++;
-            std::string what;
-            for (std::size_t i = 0; i < missing.size(); i++)
-            {
-                what += (i ? ", " : "") + missing[i];
-            }
-            std::fprintf(stderr, "skipped %s: missing %s\n", job.label.c_str(), what.c_str());
-        }
-        else if (archive.Sounds()[job.index].volume == 0)
-        {
-            skipped.silent++;
-            std::fprintf(stderr, "skipped %s: it makes no sound (volume 0)\n", job.label.c_str());
-        }
-        else
-        {
-            complete.push_back(std::move(job));
-        }
-    }
-
-    return complete;
-}
-
 } // namespace ntdlib::rip

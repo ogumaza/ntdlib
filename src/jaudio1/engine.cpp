@@ -21,8 +21,8 @@
 #include "xsflib/binary.h"
 
 #include "jaudio1/engine_internal.h"
+#include "ntdlib/jaudio/conductor.h"
 #include "ntdlib/jaudio1/channel.h"
-#include "ntdlib/jaudio1/conductor.h"
 #include "ntdlib/jaudio1/oscillator.h"
 #include "ntdlib/jaudio1/track.h"
 #include "ntdlib/jaudio2/dsp.h"
@@ -98,6 +98,91 @@ bool OscillatorHeld(const Oscillator& oscillator)
     return state == Oscillator::kHold || (state == Oscillator::kStart && oscillator.Data()->attack.Null()) ||
            oscillator.Cycling();
 }
+
+// The registers that hold the handle of a track's module (PSSystem::setObject with 20). The handle is 1 more than the
+// conductor's track number times 256 plus the module's number.
+constexpr uint32_t kModuleRegister = 20;
+
+// The track parameters that a module sets at once (JASTrack::setParam).
+constexpr uint32_t kParamVolume = 0;
+constexpr uint32_t kParamPan = 3;
+
+// The side of track `index` in a request to the conductor. The conductor's track is the slot in the track's route. A
+// read past the sequence gives 0xff bytes, as Sequence's reads do.
+class TrackConductorHost final : public ntdlib::jaudio::ConductorHost
+{
+public:
+    TrackConductorHost(Tracks& tracks, uint32_t index, RandomFast& random)
+        : tracks_(tracks), index_(index), random_(random)
+    {
+    }
+
+    uint16_t Data16(uint32_t offset) const override
+    {
+        const Sequence* sequence = tracks_.TrackAt(index_).sequence;
+        return sequence != nullptr ? sequence->U16(offset) : uint16_t{0xffff};
+    }
+
+    uint32_t Data24(uint32_t offset) const override
+    {
+        const Sequence* sequence = tracks_.TrackAt(index_).sequence;
+        return sequence != nullptr ? sequence->U24(offset) : 0xffffffu;
+    }
+
+    uint16_t ReadPort(uint32_t port) const override
+    {
+        return tracks_.ReadPortAppDirect(index_, port);
+    }
+
+    void WritePort(uint32_t port, uint16_t value) override
+    {
+        tracks_.WritePortAppDirect(index_, port, value);
+    }
+
+    int TrackNumber() const override
+    {
+        return static_cast<int>(tracks_.TrackAt(index_).route & 0xf);
+    }
+
+    std::optional<ntdlib::jaudio::ConductorModuleRef> Module() const override
+    {
+        const Track& track = tracks_.TrackAt(index_);
+        const uint32_t handle =
+            uint32_t{track.registers[kModuleRegister]} << 16 | uint32_t{track.registers[kModuleRegister + 1]};
+        if (handle == 0)
+        {
+            return std::nullopt;
+        }
+
+        return ntdlib::jaudio::ConductorModuleRef{(handle - 1) >> 8, (handle - 1) & 0xff};
+    }
+
+    void SetTempo(uint8_t tempo) override
+    {
+        tracks_.SetTempo(index_, tempo);
+    }
+
+    void StartModule(const ntdlib::jaudio::ConductorModuleRef& ref,
+                     const ntdlib::jaudio::ConductorModule& module) override
+    {
+        const uint32_t handle = 1 + (ref.track << 8) + ref.module;
+        tracks_.WriteRegDirect(index_, kModuleRegister, handle >> 16);
+        tracks_.WriteRegDirect(index_, kModuleRegister + 1, handle & 0xffff);
+        tracks_.SetParam(index_, kParamVolume, ntdlib::jaudio::ConductorLevel(module.volume), -1);
+        tracks_.SetParam(index_, kParamPan, ntdlib::jaudio::ConductorLevel(module.pan), -1);
+        tracks_.TrackAt(index_).transpose = static_cast<int8_t>(module.transpose & 0xff);
+    }
+
+    uint32_t Draw(uint32_t n) override
+    {
+        return static_cast<uint32_t>(random_.Next() * static_cast<float>(n));
+    }
+
+private:
+    Tracks& tracks_;
+    uint32_t index_;
+    RandomFast& random_;
+};
 
 // Whether a channel holds its note: it plays on a looping wave, and each of its envelopes keeps its level or repeats a
 // cycle.
@@ -177,12 +262,16 @@ std::optional<std::string> Engine::Start(uint16_t id, const PieceSettings& piece
         return std::string("the sequence archive has no such file");
     }
 
-    std::unique_ptr<Conductor> conductor;
+    std::unique_ptr<ntdlib::jaudio::Conductor> conductor;
     if (piece.kind == PieceSettings::kAuto)
     {
         try
         {
-            conductor = std::make_unique<Conductor>(ConductorFile::Parse(piece.conductor));
+            // The game reads whatever its memory holds where nothing has set a length or a phrase. The model gives
+            // 0xffff, the value of the game's "none".
+            conductor = std::make_unique<ntdlib::jaudio::Conductor>(
+                ntdlib::jaudio::ReadConductor(piece.conductor, /*big_endian=*/false),
+                ntdlib::jaudio::ConductorRules{.unset = 0xffff});
         }
         catch (const xsflib::FormatError& e)
         {
@@ -331,7 +420,9 @@ void Engine::OuterInit(uint32_t number, uint16_t kept)
         // AutoBgm piece's start gives each of the conductor's tracks its effect send.
         args.volume = 1.0f;
         args.pitch = 1.0f;
-        args.fxmix = m.conductor ? m.conductor->Fxmix(number).value_or(0.0f) : 0.0f;
+        args.fxmix = m.conductor && number < m.conductor->File().tracks.size()
+                         ? ntdlib::jaudio::ConductorLevel(m.conductor->File().tracks[number].send)
+                         : 0.0f;
         args.pan = 0.5f;
         args.dolby = 0.0f;
         args.interrupt = false;
@@ -440,7 +531,12 @@ uint16_t Engine::Sync(uint32_t index, uint32_t value)
     const bool directed = m.piece.kind != PieceSettings::kBgm;
     const bool jump = m.piece.kind == PieceSettings::kJump;
     uint16_t answer = 0;
-    const std::optional<uint16_t> conducted = m.conductor ? m.conductor->Sync(m.tracks, index, value) : std::nullopt;
+    std::optional<uint16_t> conducted;
+    if (m.conductor)
+    {
+        TrackConductorHost host(m.tracks, index, m.conductor_random);
+        conducted = m.conductor->Request(host, value);
+    }
     switch (conducted ? kSyncConducted : value)
     {
     case kSyncConducted:
@@ -512,7 +608,7 @@ uint16_t Engine::Sync(uint32_t index, uint32_t value)
     default:
         // The game's other code. Any other request changes nothing and gets 0. A request that reaches the cave
         // music's conductor (PSAutoBgm) from a piece without one counts as a step that the model leaves out.
-        if (Conductor::TakesRequest(value))
+        if (ntdlib::jaudio::Conductor::TakesRequest(value))
         {
             m.unmodelled++;
         }
@@ -567,7 +663,7 @@ uint16_t Engine::SyncBeat(bool directed)
         {
             m.conductor->CountBeat();
         }
-        answer = m.conductor->BeatInterval();
+        answer = m.conductor->File().poll;
     }
 
     return answer;

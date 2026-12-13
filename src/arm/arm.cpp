@@ -687,13 +687,17 @@ void BlockTransfer(Core& core, uint32_t op)
 template <bool kLink>
 void Branch(Core& core, uint32_t op)
 {
-    const auto offset = static_cast<uint32_t>(BranchOffset(op));
+    const int32_t offset = BranchOffset(op);
     if constexpr (kLink)
     {
         core.regs_[14] = core.regs_[15] - 4;
     }
 
-    core.next_pc_ = core.regs_[15] + offset;
+    core.next_pc_ = core.regs_[15] + static_cast<uint32_t>(offset);
+    if (!kLink && offset < 0)
+    {
+        core.BackwardBranch();
+    }
 }
 
 void SoftwareInterruptInstruction(Core& core, uint32_t op)

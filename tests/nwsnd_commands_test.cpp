@@ -4,6 +4,7 @@
 // encoder of NintendoWare's sequence bytecode (ntdlib/nwsnd/commands.h). The bytes are made up. The expected commands
 // are those that the sequence player's parser (SequenceTrack::Parse) reads from them.
 
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -465,6 +466,54 @@ void TestRefusals()
     XSFLIB_CHECK(ntdlib::nwsnd::EncodeSequence(between, kSwitch).bytes == std::vector<uint8_t>({0xC1, 0x64}));
 }
 
+// The walk counts the tracks that a sequence opens and the notes on every path, each once. It sizes each command's
+// arguments as the player does (prefixes, variable-length numbers), and reads on past a conditional jump. A send to an
+// aux bus marks the bus unless its value is 0. The bytes are a 3DS sequence's.
+void TestWalkSequence()
+{
+    const std::vector<uint8_t> kData = {
+        0x88, 0x01, 0x00, 0x00, 0x10,             // 0x00: opentrack 1 at 0x10
+        0x88, 0x02, 0x00, 0x00, 0x20,             // 0x05: opentrack 2 at 0x20
+        0x3c, 0x64, 0x30,                         // 0x0a: a note, 48 ticks long
+        0xff, 0xff, 0xff,                         // 0x0d: fin
+        0x3e, 0x64, 0x30,                         // 0x10: a note
+        0x80, 0x30,                               // 0x13: wait
+        0x89, 0x00, 0x00, 0x10,                   // 0x15: jump back to 0x10
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // 0x19: fin
+        0xa0, 0x40, 0x64, 0x00, 0x00, 0x00, 0x30, // 0x20: a note with a random length (4 bytes)
+        0xa2, 0x89, 0x00, 0x00, 0x30,             // 0x27: a conditional jump to 0x30, not an end of the track
+        0xff, 0xff, 0xff, 0xff,                   // 0x2c: fin
+        0x41, 0x64, 0x81, 0x00,                   // 0x30: a note 128 ticks long (a two-byte length)
+        0xff,                                     // 0x34: fin
+    };
+    const std::vector<uint8_t> kPastCondition = {0xa2, 0x89, 0x00, 0x00, 0x08, 0x3c, 0x64, 0x30, 0xff};
+    const std::vector<uint8_t> kCutShort = {0x88, 0x01};
+    const std::vector<uint8_t> kSends = {0xd9, 0x40, 0xda, 0x00, 0xff}; // send A 64, send B 0, fin
+    const Grammar grammar = ntdlib::nwsnd::GrammarOf<ntdlib::nwsnd::CtrPolicy>();
+
+    const ntdlib::commands::SequenceShape shape = ntdlib::nwsnd::WalkSequence(kData, 0, grammar);
+    const ntdlib::commands::SequenceShape conditional = ntdlib::nwsnd::WalkSequence(kPastCondition, 0, grammar);
+    const ntdlib::commands::SequenceShape truncated = ntdlib::nwsnd::WalkSequence(kCutShort, 0, grammar);
+    const ntdlib::commands::SequenceShape sends = ntdlib::nwsnd::WalkSequence(kSends, 0, grammar);
+
+    XSFLIB_CHECK(shape.tracks == 3 && shape.notes == 4);
+    XSFLIB_CHECK((shape.aux_sends == std::array<bool, 3>{}));
+    XSFLIB_CHECK(conditional.tracks == 1 && conditional.notes == 1);
+    XSFLIB_CHECK(truncated.tracks == 1 && truncated.notes == 0);
+    XSFLIB_CHECK((sends.aux_sends == std::array<bool, 3>{true, false, false}));
+}
+
+// A sequence plays like music from 3 tracks and 50 notes on.
+void TestPlaysLikeMusic()
+{
+    using ntdlib::commands::PlaysLikeMusic;
+    using ntdlib::commands::SequenceShape;
+
+    XSFLIB_CHECK(PlaysLikeMusic(SequenceShape{.tracks = 3, .notes = 50}));
+    XSFLIB_CHECK(!PlaysLikeMusic(SequenceShape{.tracks = 2, .notes = 500}));
+    XSFLIB_CHECK(!PlaysLikeMusic(SequenceShape{.tracks = 16, .notes = 49}));
+}
+
 } // namespace
 
 int main()
@@ -482,6 +531,8 @@ int main()
     TestEncode();
     TestEditsOfPaddedWait();
     TestRefusals();
+    TestWalkSequence();
+    TestPlaysLikeMusic();
 
     return xsflib::testing::Summary("Sequence command");
 }

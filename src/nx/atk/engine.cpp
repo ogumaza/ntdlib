@@ -92,7 +92,8 @@ Engine::Engine(audio::Renderer& renderer, const sar::SoundArchive& archive, cons
       voice_renderer_(allocator_, options_.hardware, PoolSize(options)),
       voices_(options.voice_count, PoolSize(options)),
       channels_(PoolSize(options)),
-      files_(archive, kSarOptions)
+      files_(archive, kSarOptions),
+      ringing_(kSecondFrames)
 {
     global_vars_.fill(-1);
 }
@@ -266,14 +267,7 @@ void Engine::RunFrame()
 
     // The effects ring on from the output's last sound, or from the last frame in which a channel played and could
     // send to them (EffectsRinging).
-    if (xsflib::rip::Audible(renderer_->DeviceOutput()) || channels_.ActiveCount() > 0)
-    {
-        quiet_frames_ = 0;
-    }
-    else if (quiet_frames_ != kNeverSounded)
-    {
-        ++quiet_frames_;
-    }
+    ringing_.Update(xsflib::rip::Audible(renderer_->DeviceOutput()) || channels_.ActiveCount() > 0);
 }
 
 void Engine::AppendEffect(int bus, std::unique_ptr<EffectAux> effect)
@@ -371,7 +365,7 @@ bool Engine::EffectsRinging() const
 
     const auto delay_frames = static_cast<uint64_t>((longest + kFrameNanoseconds - 1) / kFrameNanoseconds);
 
-    return quiet_frames_ < kSecondFrames + delay_frames;
+    return ringing_.Ringing(delay_frames);
 }
 
 void Engine::MuteTrack(int player, int track, bool mute)
@@ -498,8 +492,9 @@ void Engine::MeterVoices()
 
 Engine::Snapshot Engine::Save() const
 {
-    Snapshot snapshot{this,         allocator_.Save(), voice_renderer_.Save(), voices_, channels_, random_,
-                      global_vars_, players_.Save(),   player_archives_,       {},      {},        quiet_frames_};
+    Snapshot snapshot{this,    allocator_.Save(),     voice_renderer_.Save(), voices_,          channels_,
+                      random_, global_vars_,          players_.Save(),        player_archives_, {},
+                      {},      ringing_.QuietFrames()};
     for (std::size_t bus = 0; bus < effects_.size(); ++bus)
     {
         for (const AttachedEffect& attached : effects_[bus])
@@ -548,7 +543,7 @@ void Engine::Restore(const Snapshot& snapshot)
     channels_ = snapshot.channels;
     random_ = snapshot.random;
     global_vars_ = snapshot.global_vars;
-    quiet_frames_ = snapshot.quiet_frames;
+    ringing_.Restore(snapshot.quiet_frames);
     for (std::size_t bus = 0; bus < effects_.size(); ++bus)
     {
         std::size_t aux = 0;

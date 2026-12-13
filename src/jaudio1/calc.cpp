@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ntdlib/jaudio/calc.h"
+
 namespace ntdlib::jaudio1
 {
 
@@ -125,9 +127,9 @@ float SinRadian(float radians)
 
 float RandomFast::Next()
 {
-    value = value * 0x19660du + 0x3c6ef35fu;
+    value = ntdlib::jaudio::NextFastRandom(value);
 
-    return std::bit_cast<float>(0x3f800000u | value >> 9) + -1.0f;
+    return ntdlib::jaudio::FastRandomUnit(value);
 }
 
 std::array<uint8_t, 2> DelaySamples(float level)

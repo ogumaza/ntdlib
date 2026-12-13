@@ -729,6 +729,30 @@ void TestRendererReverb()
     XSFLIB_CHECK(refused);
 }
 
+// The client gives the renderer an effect's settings in Q14 and in milliseconds, as the client of WarioWare: Get It
+// Together!'s and Move It!'s sdks writes them for Clubhouse Games' piano reverb and Move It!'s delay.
+void TestRendererEffectParameters()
+{
+    NoiseVoice voice;
+    const int reverb = AddReverb(voice.renderer);
+    voice.renderer.SetReverbEarlyGain(reverb, 0.7f);
+    voice.renderer.SetReverbPredelayTime(reverb, 15'000'000);
+    voice.renderer.SetReverbDecayTime(reverb, 2'500'000'000);
+    voice.renderer.SetReverbHighFrequencyDecayRatio(reverb, 0.8f);
+    const int delay = voice.renderer.AddDelay(audio::Renderer::kFinalMix, 2 * kSecond, 1);
+    voice.renderer.SetDelayTime(delay, 250'000'000);
+    voice.renderer.SetDelayFeedbackGain(delay, 0.2f);
+    voice.renderer.SetDelayChannelSpread(delay, 0.3f);
+
+    const audio::ReverbParameter& r = voice.renderer.ReverbParameters(reverb);
+    const audio::DelayParameter& d = voice.renderer.DelayParameters(delay);
+
+    XSFLIB_CHECK(r.early_gain == 11468 && r.predelay == 245760 && r.decay_time == 40960 &&
+                 r.high_frequency_decay_ratio == 13107);
+    XSFLIB_CHECK(d.delay == 250 && d.feedback_gain == 3276 && d.channel_spread == 4915);
+    XSFLIB_CHECK(Throws<std::out_of_range>([&] { voice.renderer.ReverbParameters(reverb + 1); }));
+}
+
 // A new limiter has a threshold and gains of 0, and its output is silent. With a threshold and gains of 1, it gives
 // its buffer a sample late, at the look-ahead of a sample that it starts with. Its first sample then comes from the
 // silent input before.
@@ -860,6 +884,7 @@ int main()
     TestRendererDelayDisabled();
     TestRendererDelayWithoutMixing();
     TestRendererReverb();
+    TestRendererEffectParameters();
     TestRendererLimiter();
     TestRendererEffectsSnapshot();
     TestRendererEnhancedDelay();

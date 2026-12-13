@@ -12,7 +12,6 @@
 #include <array>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -20,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/effects_ringing.h"
 #include "ntdlib/nwsnd/archive_files.h"
 #include "ntdlib/nwsnd/channel.h"
 #include "ntdlib/nwsnd/engine_host.h"
@@ -252,8 +252,6 @@ public:
 private:
     using Players = ntdlib::nwsnd::SoundPlayers<SequenceSoundPlayer, WaveSoundPlayer, StreamSoundPlayer>;
 
-    static constexpr uint64_t kNeverSounded = std::numeric_limits<uint64_t>::max();
-
     // An effect on a bus: an aux effect with the renderer's aux and the buffer it processes the samples in, or an
     // effect that the renderer runs.
     struct AttachedEffect
@@ -313,9 +311,8 @@ private:
     ntdlib::nwsnd::TrackMutes muted_tracks_; // the host's mutes (MuteTrack)
     int metered_player_ = -1;                // the player whose tracks have meters (MeterTracks)
 
-    // The frames since the output last had sound or a channel last played (EffectsRinging), or kNeverSounded before
-    // either.
-    uint64_t quiet_frames_ = kNeverSounded;
+    // The frames since the output last had sound or a channel last played (EffectsRinging).
+    RingCounter ringing_;
 };
 
 // The voices at each level, the channels, the players and the starts that wait, the archive of each player, the random
@@ -334,7 +331,7 @@ struct Engine::Snapshot
     std::vector<int> player_archives;
     std::array<std::vector<std::shared_ptr<const EffectAux>>, 4> effects;           // by bus, as the engine holds them
     std::array<std::vector<std::shared_ptr<const EffectBase>>, 4> renderer_effects; // the same
-    uint64_t quiet_frames = kNeverSounded;
+    uint64_t quiet_frames = RingCounter::kNeverSounded;                             // RingCounter::QuietFrames
 };
 
 // Archive mode's whole stack for one sound archive: the renderer, set up as nn::atk sets it up by default, and the

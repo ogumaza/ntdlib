@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 
 #include "ntdlib/bezel/sheet.h"
 #include "ntdlib/bezel/sound_levels.h"
+#include "ntdlib/bezel/startup_effects.h"
 #include "temp_folder.h"
 
 namespace
@@ -333,6 +335,31 @@ void TestFolders()
           "a record named after a sound takes the level of the sheet whose name sorts last");
 }
 
+// The presets on the aux buses as a game starts, by the names in its effect list.
+void TestStartupPresets()
+{
+    const auto list = [](std::vector<std::string> names)
+    {
+        return [names = std::move(names)](std::string_view name)
+        {
+            return std::find(names.begin(), names.end(), name) != names.end();
+        };
+    };
+
+    const auto move_it = bezel::StartupPresets(list({"I3DL2_Default", "Delay_Waltz", "I3DL2_Waltz", "Limiter_Waltz"}));
+    const auto get_it_together = bezel::StartupPresets(list({"I3DL2_Default", "I3DL2_Hall", "Delay_Default"}));
+    const auto two_of_three = bezel::StartupPresets(list({"Delay_Waltz", "I3DL2_Waltz"}));
+    const auto other = bezel::StartupPresets(list({"I3DL2_Hall"}));
+
+    Check(move_it[0] == "Delay_Waltz" && move_it[1] == "I3DL2_Waltz" && move_it[2] == "Limiter_Waltz",
+          "Move It!'s three presets go on buses A, B and C");
+    Check(get_it_together[0] == "I3DL2_Default" && get_it_together[1].empty() && get_it_together[2].empty(),
+          "a list with I3DL2_Default gets it on bus A");
+    Check(two_of_three[0].empty() && two_of_three[1].empty() && two_of_three[2].empty(),
+          "two of Move It!'s presets without the third get none");
+    Check(other[0].empty() && other[1].empty() && other[2].empty(), "another list gets none");
+}
+
 } // namespace
 
 int main()
@@ -344,6 +371,7 @@ int main()
     TestNamesInBss();
     TestSheetNames();
     TestFolders();
+    TestStartupPresets();
 
     return xsflib::testing::Summary("bezel");
 }

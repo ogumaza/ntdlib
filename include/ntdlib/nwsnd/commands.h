@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ntdlib/commands/sequence.h"
+#include "ntdlib/commands/shape.h"
 
 namespace ntdlib::nwsnd
 {
@@ -99,6 +100,10 @@ PlayedCommand ReadPlayedCommand(std::span<const uint8_t> data, uint32_t at, cons
 // Whether a track goes on to the next command after `command`. An unconditional jump, return or end ends it, and so
 // does a conditional end where the grammar's ends ignore the condition.
 bool FallsThrough(const commands::Command& command, const Grammar& grammar);
+
+// The shape of the sequence whose bytecode is `data`, from byte offset `start` (commands::WalkSequence), with each
+// command read as the console's sequence player reads it (DecodeCommand and FallsThrough).
+commands::SequenceShape WalkSequence(std::span<const uint8_t> data, uint32_t start, const Grammar& grammar);
 
 // The bytes of a sequence, and each item's offset in them. `offsets` holds one more entry than the sequence has items:
 // the end.

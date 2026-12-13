@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -19,9 +20,12 @@
 #include "xsflib/binary.h"
 
 #include "ntdlib/ntr/sound.h"
+#include "ntdlib/sdat/files.h"
 #include "ntdlib/sequence_export/linear_pan.h"
+#include "ntdlib/sequence_export/ntr/echo_time.h"
 #include "ntdlib/sequence_export/passes.h"
 #include "ntdlib/sequence_export/spd/convert.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 #include "ntdlib/spd/loops.h"
 #include "ntdlib/spd/player.h"
 #include "sources.h"
@@ -47,6 +51,15 @@ constexpr uint32_t kHoldFrames = static_cast<uint32_t>(10.0 / sp::kFrameSeconds)
 constexpr int kTicksPerQuarter = 48;
 
 const LoopRules kLoopRules{{}, false};
+
+// The capture reverb at `level` as the SDK's reverb, whose echo gives its time (EchoTime): two buffers of kReverbLength
+// words of PCM16, at the rate whose timer is kReverbTimer.
+ntdlib::ntr::Reverb CaptureReverb(int level)
+{
+    return {.size = sp::kReverbLength * 4 * 2,
+            .sample_rate = static_cast<int>(ntdlib::sdat::kTimerClockHz / (0x10000 - sp::kReverbTimer)),
+            .volume = level};
+}
 
 // A hardware channel's registers as the driver last wrote them.
 struct Registers
@@ -105,6 +118,7 @@ public:
         player_.SetBranchFlag(options.branch_flag);
         player_.Post(sp::StartMessage(slot, sound));
         reverb_ = static_cast<uint8_t>(player_.Reverb() & 0x7F); // the start-up's level, from the header
+        NoteEchoTime();
         for (std::size_t c = 0; c < outputs_.size(); c++)
         {
             outputs_[c].midi_track = static_cast<uint8_t>(c);
@@ -171,10 +185,11 @@ public:
         out_.timebase = static_cast<uint32_t>(
             std::max(1L, std::lround(static_cast<double>(kTicksPerQuarter) * sp::kTickFrames / tempo)));
         recorder_.SetTempo(out_, 0, 60.0 / (out_.timebase * sp::kFrameSeconds));
-        if (captures_ > 0)
-        {
-            out_.approximations["capture reverb as CC91, the synth's reverb at the driver's return level"] += captures_;
-        }
+        const steps::ReverbEffect echo{.name = ntdlib::sequence_export::ntr::kCaptureReverb,
+                                       .kind = steps::ReverbKind::kEcho,
+                                       .sends = steps::SendsOf(out_),
+                                       .times = echo_times_};
+        steps::SetReverbTimes(out_, std::span(&echo, 1));
         for (const auto& [what, count] : recorder_.Approximations())
         {
             out_.approximations[what] += count;
@@ -373,7 +388,6 @@ private:
         if (format != ntdlib::ntr::ChannelFormat::kPsg && data >= memory_.layout.area + sp::kCaptureLeft &&
             data < memory_.layout.area + sp::kCaptureEnd)
         {
-            captures_++;
             return;
         }
 
@@ -440,7 +454,8 @@ private:
 
     // The capture reverb records the mix and plays it back on channels 1 and 3 at the reverb's level, the channels'
     // volume. Every channel goes through it. The nearest form is therefore the synth's reverb with that level as each
-    // channel's send. A change of the level goes to every channel that sounds, and a note's start sends the level.
+    // channel's send, and the time of the repeats as the reverb time. A change of the level goes to every channel that
+    // sounds, and a note's start sends the level.
     void NoteReverb()
     {
         const auto level = static_cast<uint8_t>(player_.Reverb() & 0x7F);
@@ -450,12 +465,28 @@ private:
         }
 
         reverb_ = level;
+        NoteEchoTime();
         for (std::size_t c = 0; c < voices_.size(); c++)
         {
             if (voices_[c].id != 0)
             {
                 recorder_.SendSetting(out_, outputs_[c], frame_, EventKind::kReverb, reverb_);
             }
+        }
+    }
+
+    // A level of the capture reverb adds the time of its repeats at the frame. A level of 0 sends nothing, and the time
+    // stays.
+    void NoteEchoTime()
+    {
+        if (reverb_ == 0)
+        {
+            return;
+        }
+
+        if (const std::optional<double> seconds = ntdlib::sequence_export::ntr::EchoTime(CaptureReverb(reverb_)))
+        {
+            echo_times_.push_back({.tick = frame_, .seconds = *seconds});
         }
     }
 
@@ -489,8 +520,8 @@ private:
     std::vector<Strike> strikes_;
     uint32_t frame_ = 0;
     int first_tempo_ = 0;
-    uint32_t captures_ = 0;
     uint8_t reverb_ = 0; // the capture reverb's level, CC91
+    std::vector<seqlib::midi::Performance::ReverbTime> echo_times_;
 };
 
 } // namespace

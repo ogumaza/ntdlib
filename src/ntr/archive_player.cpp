@@ -246,15 +246,47 @@ snd::CommandList CaptureCommands(uint32_t buffer, uint32_t half, int timer, int 
     return list;
 }
 
+// The bytes of each half of a reverb's buffer.
+uint32_t HalfOf(const Reverb& reverb)
+{
+    return reverb.size / 2;
+}
+
+// The timer of a reverb's channels and captures: kTimerClock over the rate, as the SDK works it out.
+int TimerOf(const Reverb& reverb)
+{
+    return kTimerClock / reverb.sample_rate;
+}
+
 } // namespace
 
 snd::CommandList ReverbCommands(const Reverb& reverb, uint32_t buffer)
 {
-    snd::CommandList list =
-        CaptureCommands(buffer, reverb.size / 2, kTimerClock / reverb.sample_rate, reverb.volume, reverb.pcm8);
+    snd::CommandList list = CaptureCommands(buffer, HalfOf(reverb), TimerOf(reverb), reverb.volume, reverb.pcm8);
     list.push_back({snd::CommandId::kStartTimer, {kReverbChannels, kReverbCaptures, 0, 0}});
 
     return list;
+}
+
+std::optional<ReverbEcho> EchoOf(const Reverb& reverb)
+{
+    if (reverb.volume <= 0 || reverb.volume > kMaximumVolume || reverb.size == 0 || reverb.size % 8 != 0 ||
+        reverb.sample_rate <= 0)
+    {
+        return std::nullopt;
+    }
+
+    const int timer = TimerOf(reverb);
+    if (timer <= 0 || timer > 0xFFFF)
+    {
+        return std::nullopt;
+    }
+
+    // A channel's timer counts at kTimerClock Hz, and a half holds a sample in each byte of PCM8 or each 2 of PCM16.
+    const uint32_t samples = HalfOf(reverb) / (reverb.pcm8 ? 1 : 2);
+
+    return ReverbEcho{.delay = static_cast<double>(samples) * timer / kTimerClock,
+                      .gain = VolumeFactor(static_cast<uint32_t>(reverb.volume)) / 128.0};
 }
 
 void ApplyOutputMode(OutputMode mode, std::span<int16_t> left, std::span<int16_t> right, OutputHistory& history)

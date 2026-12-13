@@ -5,7 +5,6 @@
 #include "ntdlib/sequence_export/ntr/archive_input.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -99,6 +98,23 @@ std::vector<Sequence> Selected(const ArchiveInput& input, const std::regex& only
     return selected;
 }
 
+// The paragraph of the help on the output folders of an image.
+constexpr char kFoldersOfAnImage[] =
+    "A cartridge image gives each sound archive in its files a folder of its own in the image's output folder, and so "
+    "does each folder of DSE's songs (.smd) and sound effects (.sed). A sound effect is named after its file and its "
+    "slot: se_sys_005. The songs of Universomo's driver (.ums, as in Beat City) go in the folder universomo, each "
+    "named "
+    "after its file: au81. The sounds of Nintendo SPD's driver (sounddata.bin, as in Super Princess Peach) go in the "
+    "folder spd, each named after its block and its sound: 01_000. The music files of Krawall on the DS (.mus, as in "
+    "M&M's Break 'Em) go in the folder krawall, each named after its file: 1_Menu. They get no SFZ files.";
+
+// The help of --dse-model (DseModelOption).
+const xsflib::cli::HelpOption kDseModelHelp{
+    "--dse-model earlier|later",
+    "convert DSE songs and sound effects on the model of Explorers of Time (earlier) or Explorers of Sky (later) where "
+    "no model covers the game's driver build; the result only approximates the game. Packs compressed other than with "
+    "LZ77 or in GFSA archives aren't found, and give no warning."};
+
 // Reads --dse-model earlier or later into `perform.dse_model`. Returns false for any other option.
 bool DseModelOption(const std::string& option, OptionReader& reader, PerformOptions& perform)
 {
@@ -121,48 +137,7 @@ bool DseModelOption(const std::string& option, OptionReader& reader, PerformOpti
 
 std::string UsageText(const ArchiveConverter& archive_converter)
 {
-    const ArchiveConverter& c = archive_converter;
-    std::string app = c.program;
-    if (!app.empty())
-    {
-        app[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(app[0])));
-    }
-
-    std::string text = c.description;
-    text += "\n";
-    text += "usage: " + c.program + " [options] <archive.sdat | image.nds> [...]\n";
-    text += "\n";
-    text += "Each sequence gets <name>.mid, <name>.sf2, and per-track SFZ files in sfz/<name>.\n";
-    text += "Shared samples go in sfz/samples. Output is written to <input name>_" + c.program + "\n";
-    text += "beside the input. A cartridge image gives each sound archive in its files a\n";
-    text += "folder of its own there, and so does each folder of DSE's songs (.smd) and sound\n";
-    text += "effects (.sed). A sound effect is named after its file and its slot: se_sys_005.\n";
-    text += "The songs of Universomo's driver (.ums, as in Beat City) go in the folder\n";
-    text += "universomo, each named after its file: au81.\n";
-    text += "The sounds of Nintendo SPD's driver (sounddata.bin, as in Super Princess Peach)\n";
-    text += "go in the folder spd, each named after its block and its sound: 01_000.\n";
-    text += "The music files of Krawall on the DS (.mus, as in M&M's Break 'Em) go in the\n";
-    text += "folder krawall, each named after its file: 1_Menu. They get no SFZ files.\n";
-    text += "You can also drop inputs onto " + c.program + ".exe on Windows or " + app + ".app on\n";
-    text += "macOS.\n";
-    text += "\n";
-    text += "options:\n";
-    text += OutputOnlyHelp("input", "BGM");
-    text += kLoopsHelp;
-    text += kFixDriverBugsHelp;
-    text += "  --seed N       the driver's initial random state (default 0x12345678)\n";
-    text += "  --var N=V      set variable N (0-15 player, 16-31 global) to V before each\n";
-    text += "                 sequence starts; repeat for more variables\n";
-    text += "  --dse-model earlier|later\n";
-    text += "                 convert DSE songs and sound effects on the model of Explorers\n";
-    text += "                 of Time (earlier) or Explorers of Sky (later) where no model\n";
-    text += "                 covers the game's driver build; the result only approximates\n";
-    text += "                 the game. Packs compressed other than with LZ77 or in GFSA\n";
-    text += "                 archives aren't found, and give no warning\n";
-    text += c.extra_options;
-    text += kListQuietVersionHelp;
-
-    return text;
+    return HelpOf(MakeArchiveConverter(archive_converter));
 }
 
 std::vector<ArchiveEntry> ArchiveEntries(const ArchiveInput& input, const ArchiveConverter& archive_converter)
@@ -202,13 +177,16 @@ Converter<PerformOptions, ArchiveInput, Conversion> MakeArchiveConverter(const A
     Converter<PerformOptions, ArchiveInput, Conversion> converter;
     converter.program = c->program;
     converter.version_line = c->version_line;
+    // An input is a sound archive or a cartridge image. The usage line keeps the standard's "<input> [<input> ...]", and
+    // the error of -o with several inputs takes its word.
     converter.input_word = "input";
-    converter.folder_message = " is a folder, not a sound archive or a cartridge image";
+    converter.folder_message = "a folder, not a sound archive or a cartridge image";
     converter.samples_folder = seqlib::sfz::kSamplesFolder;
-    converter.usage = [c]
-    {
-        std::puts(UsageText(*c).c_str());
-    };
+    converter.description = c->description;
+    converter.description.push_back(kFoldersOfAnImage);
+    converter.seed_help = "the driver's initial random state (default 0x12345678)";
+    converter.options = {kVarHelp, kDseModelHelp};
+    converter.options.insert(converter.options.end(), c->options.begin(), c->options.end());
     converter.option = [c](const std::string& option, OptionReader& reader, PerformOptions& perform)
     {
         return DseModelOption(option, reader, perform) || (c->option && c->option(option, reader, perform));
@@ -567,7 +545,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         std::ranges::none_of(found_spd, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
         std::ranges::none_of(found_krawall, [](const FoundGroup& group) { return !group.selected.empty(); }))
     {
-        std::fprintf(stderr, "%s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
+        std::fprintf(stderr, "error: %s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
         return 1;
     }
 

@@ -7,7 +7,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -19,7 +18,6 @@
 #include <regex>
 #include <span>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -30,8 +28,10 @@
 #include "xsflib/rip/file_names.h"
 #include "xsflib/rip/length_tags.h"
 #include "xsflib/rip/tool.h"
+#include "xsflib/text.h"
 
 #include "ntdlib/rip/archive.h"
+#include "ntdlib/rip/skip.h"
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/shortest_decimal.h"
 
@@ -243,18 +243,28 @@ void KeepJobsData(const sar::SoundArchive& archive, const std::vector<Job>& jobs
     }
 }
 
+// What RipArchive did: the number of minis that it wrote, or -1 after an error, and the text of the sounds that it
+// skipped (xsflib::cli::SkippedText). `picked` is false when --only or --bgm picked no sound of the archive: a rip of
+// a game then prints no line for it.
+struct RippedArchive
+{
+    int minis = 0;
+    std::string skipped;
+    bool picked = true;
+};
+
 // Rips one sound archive into `out_dir`, and adds the number of jobs that --only and --bgm picked to `matched`.
-// `names` is the registry of file names for `out_dir`. Returns the number of minis written, or -1 on an error.
+// `names` is the registry of file names for `out_dir`. The caller prints the last line of the rip.
 template <typename Format, typename Rip>
-int RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::path& out_dir,
-               xsflib::rip::FileNames& names, const std::string& lib_base, Rip to_rip, const std::string& game_name,
-               const xsflib::cli::RipOptions& o, std::size_t& matched)
+RippedArchive RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::path& out_dir,
+                         xsflib::rip::FileNames& names, const std::string& lib_base, Rip to_rip,
+                         const std::string& game_name, const xsflib::cli::RipOptions& o, std::size_t& matched)
 {
     const std::string& path = to_rip.archive.path;
     std::optional<sar::SoundArchive> archive = LoadArchiveToRip(to_rip.archive.data, path, tool.sar_options);
     if (!archive)
     {
-        return -1;
+        return {-1, ""};
     }
 
     AddGroupFiles(tool, to_rip, *archive);
@@ -270,7 +280,8 @@ int RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::p
     matched += jobs.size();
     if (jobs.empty())
     {
-        return 0;
+        // An archive without sequences has nothing to rip. One in which --only or --bgm picked nothing isn't reported.
+        return {.picked = o.only_text.empty() && !o.bgm};
     }
 
     if (tool.sound_volume)
@@ -283,22 +294,29 @@ int RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::p
 
     // The sounds to rip: those that have all their data and make a sound, each variant of a sound that has variants.
     // The length analysis finds the silent sequences whose volume isn't 0, and the variants that play nothing.
-    Skipped skipped;
-    std::vector<Job> complete =
-        AddVariants(tool, to_rip, SkipIncomplete(*archive, std::move(jobs), tool.sar_options, skipped));
+    const auto sounds_of = [](const Job& job)
+    {
+        return std::vector<uint32_t>{job.index};
+    };
+    const auto missing = [&archive, &tool](uint32_t sound)
+    {
+        return MissingData(*archive, sound, tool.sar_options);
+    };
+    const std::size_t missing_data = SkipIncomplete(jobs, *archive, sounds_of, missing);
+    std::size_t silent = SkipMuted(jobs, *archive, sounds_of);
+    std::vector<Job> complete = AddVariants(tool, to_rip, std::move(jobs));
     if (o.lengths && !complete.empty())
     {
         tool.analyze_lengths(complete, std::move(*archive), to_rip.settings, o.jobs);
         archive.reset();
-        skipped.silent += xsflib::cli::SkipSilent(complete);
+        silent += xsflib::cli::SkipSilent(complete);
     }
 
-    const std::string skipped_text =
-        xsflib::cli::SkippedText(skipped.missing_data, "data not there", skipped.silent, "sequence");
+    const std::string skipped =
+        xsflib::cli::SkippedText({{missing_data, xsflib::cli::kDataMissing}, {silent, xsflib::cli::kNoSound}}, "sound");
     if (complete.empty())
     {
-        std::fprintf(stderr, "%s: nothing to rip%s\n", path.c_str(), skipped_text.c_str());
-        return 0;
+        return {0, skipped};
     }
 
     // An archive mode's library holds only the files that its sequences play. The cut reads the archive again, with the
@@ -331,7 +349,7 @@ int RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::p
         xsflib::cli::WriteLibrary(out_dir, names, lib_base, tool.build_library(to_rip, sounds, common));
     if (!written_lib)
     {
-        return -1;
+        return {-1, skipped};
     }
     const std::string& lib_name = *written_lib;
 
@@ -354,29 +372,41 @@ int RipArchive(const ArchiveRipTool<Format, Rip>& tool, const std::filesystem::p
     };
     const int count = xsflib::cli::WriteMinis(out_dir, names, complete, common, xsflib::rip::LengthFrom::kFirstSound,
                                               tool.format + "_sound", build_mini);
-    if (count >= 0)
-    {
-        std::fprintf(stderr, "%s: %d %s files%s\n", path.c_str(), count, tool.mini_word.c_str(), skipped_text.c_str());
-    }
 
-    return count;
+    return {count, skipped};
 }
 
-// What a sound archive holds (its version, and its counts of sequences, wave sounds and streams), or why it can't be
-// read, with the archive reader's `options`.
+// The kind of a sound archive of `flavor` and its version: "CSAR 2.2.0" on the 3DS, which keeps the major version in
+// the top byte, or "FSAR 1.2.3" on the Wii U and the Switch.
+inline std::string ArchiveVersionText(sar::Flavor flavor, uint32_t version)
+{
+    const bool ctr = flavor == sar::Flavor::kCtr;
+    const uint32_t major = ctr ? version >> 24 : version >> 16 & 0xFF;
+    const uint32_t minor = ctr ? version >> 16 & 0xFF : version >> 8 & 0xFF;
+    const uint32_t patch = ctr ? version >> 8 & 0xFF : version & 0xFF;
+
+    return std::string(ctr ? "CSAR " : "FSAR ") + std::to_string(major) + "." + std::to_string(minor) + "." +
+           std::to_string(patch);
+}
+
+// The counts of an archive's sounds of each type (CountSounds): "12 sequences, 1 wave sound, 3 streams".
+inline std::string SoundCountsText(const SoundCounts& counts)
+{
+    return xsflib::Counted(counts.sequences, "sequence", "sequences") + ", " +
+           xsflib::Counted(counts.wave_sounds, "wave sound", "wave sounds") + ", " +
+           xsflib::Counted(counts.streams, "stream", "streams");
+}
+
+// What a sound archive holds (its kind and version, and its counts of sequences, wave sounds and streams), or why it
+// can't be read, with the archive reader's `options`. The flavor of `options` names the kind (ArchiveVersionText).
 inline std::string DescribeArchive(std::vector<uint8_t> bytes, const sar::Options& options)
 {
     try
     {
         const sar::SoundArchive archive = sar::SoundArchive::Load(std::move(bytes), options);
-        const SoundCounts counts = CountSounds(archive);
-        const uint32_t v = archive.Version();
-        char text[160];
-        std::snprintf(text, sizeof(text), "FSAR %u.%u.%u, %zu sequences, %zu wave sounds, %zu streams%s",
-                      v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF, counts.sequences, counts.wave_sounds, counts.streams,
-                      archive.Truncated() ? ", truncated" : "");
 
-        return text;
+        return ArchiveVersionText(options.flavor, archive.Version()) + ", " + SoundCountsText(CountSounds(archive)) +
+               (archive.Truncated() ? ", truncated" : "");
     }
     catch (const std::exception& e)
     {
@@ -384,8 +414,9 @@ inline std::string DescribeArchive(std::vector<uint8_t> bytes, const sar::Option
     }
 }
 
-// Prints the lines of --list for a game's sound archives `archives`, a line each: the archive's path and size, and
-// what it holds (`describe`, such as DescribeArchive), or that `read_file` can't read it.
+// Prints the lines of --list for a game's sound archives `archives` to the output stream (xsflib::cli::Output), a line
+// each: the archive's path and size, and what it holds (`describe`, such as DescribeArchive), or that `read_file`
+// can't read it.
 template <typename ReadFile>
 void ListArchives(const std::vector<std::string>& archives, const ReadFile& read_file,
                   const std::function<std::string(std::vector<uint8_t>)>& describe)
@@ -396,93 +427,62 @@ void ListArchives(const std::vector<std::string>& archives, const ReadFile& read
         const bool read = read_file(path, bytes);
         const std::size_t size = bytes.size();
         const std::string held = read ? describe(std::move(bytes)) : "can't be read";
-        std::printf("  %s: %zu bytes, %s\n", path.c_str(), size, held.c_str());
+        std::fprintf(xsflib::cli::Output(), "  %s: %zu bytes, %s\n", path.c_str(), size, held.c_str());
     }
 }
 
 // Rips a game's sound archives `archives`, or the one --archive names, into a folder each in `out_dir`. Each starts as
-// `common` with the archive's file and the group files that `find_group` finds by their names. `read_file` reads a file
-// of the game. `check`, if set, may reject an archive: it reports why and returns false. `find_sarcs`, if set, lists
-// the game's SARC archives beside an archive. FindGroups searches them while a group is missing. Each archive's folder
-// takes its registry of file names from `registries`. Returns the exit code.
-template <typename Format, typename Rip, typename ReadFile, typename FindGroup>
+// `common` with the archive's file and its group files among the game's files at `game_paths` (GroupsOfGame).
+// `read_file` reads a file of the game. `check`, if set, may reject an archive: it reports why and returns false. Each
+// archive's folder takes its registry of file names from `registries`. Returns the exit code.
+template <typename Format, typename Rip, typename ReadFile, typename Paths>
 int RipArchives(const ArchiveRipTool<Format, Rip>& tool, const std::string& input, const std::filesystem::path& out_dir,
                 const std::vector<std::string>& archives, const Rip& common, const ReadFile& read_file,
-                const FindGroup& find_group, const std::string& game_name, const xsflib::cli::RipOptions& o,
+                const Paths& game_paths, const std::string& game_name, const xsflib::cli::RipOptions& o,
                 xsflib::cli::FileNameRegistries& registries,
-                const std::function<bool(const std::string& path, const std::vector<uint8_t>& bytes)>& check = {},
-                const std::function<std::vector<std::string>(const std::string& archive_path)>& find_sarcs = {})
+                const std::function<bool(const std::string& path, const std::vector<uint8_t>& bytes)>& check = {})
 {
     const std::vector<std::string> folders = xsflib::rip::ArchiveFolders(archives);
-    int total = 0;
     std::size_t matched = 0;
-    bool failed = false; // an archive that can't be ripped doesn't stop the others
-    for (std::size_t a = 0; a < archives.size(); a++)
+    const auto rip_one = [&](std::size_t a, const std::string& path, std::vector<uint8_t> bytes) -> long long
     {
-        const std::string& path = archives[a];
-        if (!o.only_archive.empty() && path != o.only_archive)
+        Rip to_rip = common;
+        to_rip.archive.path = path;
+        to_rip.archive.data = std::move(bytes);
+        if (check && !check(path, to_rip.archive.data))
         {
-            continue;
+            return -1;
         }
 
-        // An exception, such as the FormatError of a damaged group file, fails this archive alone.
-        try
+        to_rip.groups = GroupsOfGame<typename Format::FileChunk>(to_rip.archive.data, path, game_paths, read_file,
+                                                                 tool.sar_options);
+
+        // Each archive's set goes in a folder of its own.
+        const std::filesystem::path archive_dir = out_dir / folders[a];
+        const RippedArchive ripped =
+            RipArchive(tool, archive_dir,
+                       xsflib::cli::NamesIn(registries, archive_dir, tool.library_extension, tool.mini_extension),
+                       game_name + " " + folders[a], std::move(to_rip), game_name, o, matched);
+        if (ripped.minis >= 0 && ripped.picked)
         {
-            Rip to_rip = common;
-            to_rip.archive.path = path;
-            if (!read_file(path, to_rip.archive.data))
-            {
-                std::fprintf(stderr, "error: can't read %s\n", path.c_str());
-                failed = true;
-                continue;
-            }
-            if (check && !check(path, to_rip.archive.data))
-            {
-                failed = true;
-                continue;
-            }
-
-            // The game's SARCs are among its files.
-            const auto list_sarcs = [&find_sarcs, &path]
-            {
-                return find_sarcs ? find_sarcs(path) : std::vector<std::string>();
-            };
-            to_rip.groups = FindGroups<typename Format::FileChunk>(to_rip.archive.data, find_group, tool.sar_options,
-                                                                   list_sarcs, read_file);
-
-            // Each archive's set goes in a folder of its own.
-            const std::filesystem::path archive_dir = out_dir / folders[a];
-            const int n =
-                RipArchive(tool, archive_dir,
-                           xsflib::cli::NamesIn(registries, archive_dir, tool.library_extension, tool.mini_extension),
-                           game_name + " " + folders[a], std::move(to_rip), game_name, o, matched);
-            if (n < 0)
-            {
-                failed = true;
-                continue;
-            }
-            total += n;
+            std::fprintf(
+                xsflib::cli::Progress(), "%s\n",
+                xsflib::cli::RipSummary(path, static_cast<std::size_t>(ripped.minis), tool.mini_word, ripped.skipped)
+                    .c_str());
         }
-        catch (const std::exception& e)
-        {
-            std::fprintf(stderr, "error: %s: %s\n", path.c_str(), e.what());
-            failed = true;
-        }
-    }
 
-    if (matched == 0 && (!o.only_text.empty() || o.bgm) && !failed)
+        return ripped.minis;
+    };
+
+    const xsflib::cli::ArchivesRipped ripped = xsflib::cli::RipEachArchive(archives, o, read_file, rip_one, matched);
+    if (ripped.exit_code)
     {
-        return NoSoundMatches(o.only_text, o.bgm);
+        return *ripped.exit_code;
     }
 
-    std::fprintf(stderr, "%s: %d %s files\n", xsflib::rip::InputPath(input).filename().string().c_str(), total,
-                 tool.mini_word.c_str());
-    if (total > 0)
-    {
-        xsflib::rip::ReportOutput(out_dir);
-    }
+    xsflib::cli::ReportRip(input, out_dir, ripped.minis, tool.mini_word, "");
 
-    return failed ? 1 : 0;
+    return ripped.failed ? 1 : 0;
 }
 
 // Rips the loose sound archive `input` into `out_dir`, with `to_rip`'s settings. `names` is the registry of file names
@@ -499,62 +499,32 @@ int RipLooseArchive(const ArchiveRipTool<Format, Rip>& tool, const std::string& 
 
     const fs::path path = xsflib::rip::InputPath(input);
     const std::string file_name = path.filename().string();
-    if (!o.only_archive.empty())
+    if (const int refused = xsflib::cli::RefuseLooseArchiveOptions(input, o))
     {
-        std::fprintf(stderr, "error: --archive picks one of a game's sound archives, and %s is one already\n",
-                     input.c_str());
-        return 2;
+        return refused;
     }
 
     to_rip.archive.path = file_name;
     if (!xsflib::psf::ReadWholeFile(path.string(), to_rip.archive.data))
     {
-        std::fprintf(stderr, "error: can't read %s\n", input.c_str());
+        std::fprintf(stderr, "error: %s: can't read it\n", input.c_str());
         return 1;
     }
     if (o.list)
     {
-        std::printf("%s: a sound archive, %s\n", input.c_str(), describe(to_rip.archive.data).c_str());
+        std::fprintf(xsflib::cli::Output(), "%s: a sound archive, %s\n", input.c_str(),
+                     describe(to_rip.archive.data).c_str());
         return 0;
     }
 
-    // A group file is found by its name in the archive's folder or a folder below it. The group file is kept at its
-    // path from there (FindGroupFileIn).
-    const fs::path folder = path.parent_path();
-    const auto find_group = [&folder, flavor = tool.sar_options.flavor](const std::string& name)
-    {
-        return FindGroupFileIn<FileChunk>(folder, name, flavor);
-    };
-
-    // The SARC archives in the archive's folder, by their names' UTF-8 bytes. A group file in one is kept at the SARC's
-    // name, a slash and its name in the SARC.
-    const auto list_sarcs = [&folder]
-    {
-        std::vector<std::string> sarcs;
-        std::error_code ec;
-        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-        {
-            if (it->path().extension() == ".sarc")
-            {
-                sarcs.push_back(xsflib::Utf8(it->path().filename()));
-            }
-        }
-
-        std::sort(sarcs.begin(), sarcs.end());
-
-        return sarcs;
-    };
-    const auto read_sarc = [&folder](const std::string& name, std::vector<uint8_t>& bytes)
-    {
-        return xsflib::psf::ReadWholeFile((folder / xsflib::PathFromUtf8(name)).string(), bytes);
-    };
-    to_rip.groups = FindGroups<FileChunk>(to_rip.archive.data, find_group, tool.sar_options, list_sarcs, read_sarc);
+    // The group files in the archive's folder and the folders below it, and in the SARC archives in its folder.
+    to_rip.groups = GroupsInFolder<FileChunk>(to_rip.archive.data, path.parent_path(), tool.sar_options);
 
     std::fprintf(stderr, "%s", notice.c_str());
     const std::string game_name = o.game_name.empty() ? xsflib::rip::NameOfInput(input) : o.game_name;
     std::size_t matched = 0;
-    const int count = RipArchive(tool, out_dir, names, game_name, std::move(to_rip), game_name, o, matched);
-    if (count < 0)
+    const RippedArchive ripped = RipArchive(tool, out_dir, names, game_name, std::move(to_rip), game_name, o, matched);
+    if (ripped.minis < 0)
     {
         return 1;
     }
@@ -563,16 +533,8 @@ int RipLooseArchive(const ArchiveRipTool<Format, Rip>& tool, const std::string& 
         return NoSoundMatches(o.only_text, o.bgm);
     }
 
-    // An archive without sequences, such as one that holds only streams and wave sounds, rips nothing. The line says
-    // why no file came out.
-    if (matched == 0)
-    {
-        std::fprintf(stderr, "%s: no sequences to rip\n", file_name.c_str());
-    }
-    if (count > 0)
-    {
-        xsflib::rip::ReportOutput(out_dir);
-    }
+    // An archive without sequences, such as one that holds only streams and wave sounds, has nothing to rip.
+    xsflib::cli::ReportRip(input, out_dir, static_cast<std::size_t>(ripped.minis), tool.mini_word, ripped.skipped);
 
     return 0;
 }

@@ -130,6 +130,7 @@ uint32_t Core::ReadUncached(const PageEntry& entry, uint32_t address, int size, 
         }
     }
 
+    idle_effect_ = true;
     return bus_.Read(address, size);
 }
 
@@ -283,6 +284,7 @@ bool Core::ReadCp15(uint32_t opcode1, uint32_t crn, uint32_t crm, uint32_t opcod
 
 bool Core::WriteCp15(uint32_t opcode1, uint32_t crn, uint32_t crm, uint32_t opcode2, uint32_t value)
 {
+    idle_effect_ = true;
     if (opcode1 != 0)
     {
         return false;

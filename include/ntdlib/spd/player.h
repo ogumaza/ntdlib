@@ -84,6 +84,11 @@ constexpr uint32_t kCaptureLeft = 0x83C00;
 constexpr uint32_t kCaptureRight = 0x85C00;
 constexpr uint32_t kCaptureEnd = 0x87C00;
 
+// The capture reverb's captures and its channels 1 and 3: the words of each buffer, and SOUNDxTMR, 1,024 ticks of the
+// timer a sample (16,364 samples a second). Each sound therefore repeats every 187.7 ms.
+constexpr uint32_t kReverbLength = 1536;
+constexpr uint32_t kReverbTimer = 0xFC00;
+
 // Super Princess Peach's layout: the area at 0x0214A140, set A at the offset that the header gives slot 0, and set B
 // right after set A. The game's start-up sends the area's address to the driver in command 1, and 0x10000 in command
 // 2. A boot of the game on ntdlib's DS sends both within 0.11 s.

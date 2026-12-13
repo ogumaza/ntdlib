@@ -288,6 +288,11 @@ void Renderer::SetDelayLowPassAmount(int delay, float amount)
     }
 }
 
+const DelayParameter& Renderer::DelayParameters(int delay) const
+{
+    return delays_.at(static_cast<std::size_t>(delay)).parameter;
+}
+
 void Renderer::SetDelayEnabled(int delay, bool enabled)
 {
     // An enabled delay starts again. A disabled one takes its gains again once it's enabled.
@@ -469,6 +474,11 @@ void Renderer::SetReverbEnabled(int reverb, bool enabled)
     {
         observer_->SetReverbEnabled(reverb, enabled);
     }
+}
+
+const ReverbParameter& Renderer::ReverbParameters(int reverb) const
+{
+    return reverbs_.at(static_cast<std::size_t>(reverb)).parameter;
 }
 
 int Renderer::AddLightLimiter(int mix, int64_t max_look_ahead, int channel_count)

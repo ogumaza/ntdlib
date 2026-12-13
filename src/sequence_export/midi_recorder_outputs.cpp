@@ -113,23 +113,6 @@ void MidiRecorder::SetSends(const Performer& engine, int t, PartControllers& c) 
         // CC91 takes the sends to the buses whose effects the conversion names (PerformOptions::cc91_effects).
         c.reverb = engine.Cc91Send(t);
     }
-    else if (engine.settings_.sends == Sends::kReverbDry &&
-             (engine.options_.bus_reverbs[1] || engine.options_.bus_reverbs[2]))
-    {
-        // A reverb on bus B or C takes that bus's send too (PerformOptions::bus_reverbs). CC91 stands in for every
-        // reverb. A delay on bus A then leaves CC91 (PerformOptions::bus_a_delay).
-        if (engine.options_.bus_a_delay)
-        {
-            c.reverb = 0;
-        }
-        for (int bus = 1; bus < 3; ++bus)
-        {
-            if (engine.options_.bus_reverbs[static_cast<std::size_t>(bus)])
-            {
-                c.reverb = std::min(127, c.reverb + engine.EffectSend(t, bus));
-            }
-        }
-    }
     if (engine.settings_.sends == Sends::kReverb || engine.settings_.sends == Sends::kNone)
     {
         c.chorus = 0;

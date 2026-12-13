@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +20,7 @@
 
 #include "xsflib/rip/length.h"
 
+#include "ntdlib/effects_ringing.h"
 #include "ntdlib/first_sample.h"
 #include "ntdlib/nwsnd/length_model.h"
 #include "ntdlib/rvl/ax/pb.h"
@@ -36,8 +36,10 @@ namespace ntdlib::rvl::snd
 // volumes after that.
 struct LengthArchiveModel : ArchiveModel
 {
+    static constexpr uint64_t kRingingFrames = 334; // a second of frames
+
     std::vector<int16_t> output;                                       // the last frame's output, left then right
-    int ringing_frames = 0;                                            // the frames until the effects stop ringing
+    RingCounter ringing{kRingingFrames};                               // the frames since the output last had sound
     std::optional<std::array<uint16_t, ax::kAuxBusCount>> aux_returns; // the buses' return volumes, in 1.15
 };
 
@@ -65,8 +67,7 @@ struct LengthConsole
             return false;
         }
 
-        model.ringing_frames =
-            xsflib::rip::Audible(model.output) ? kRingingFrames : std::max(model.ringing_frames - 1, 0);
+        model.ringing.Update(xsflib::rip::Audible(model.output));
 
         return true;
     }
@@ -78,7 +79,7 @@ struct LengthConsole
 
     static bool Ringing(const Model& model)
     {
-        return model.engine->HasEffects() && model.ringing_frames > 0;
+        return model.engine->HasEffects() && model.ringing.Ringing();
     }
 
     static std::size_t VoiceCount(const Model& model)
@@ -93,9 +94,6 @@ struct LengthConsole
         return {pb.state == static_cast<uint16_t>(ax::VoiceState::kRun), pb.addr.loop_flag != 0,
                 static_cast<int64_t>(ax::Join(pb.addr.current_address_hi, pb.addr.current_address_lo))};
     }
-
-private:
-    static constexpr int kRingingFrames = 334; // a second of frames
 };
 
 // Archive mode's model for a length analysis that may run without the DSP and that may play only some tracks. A model

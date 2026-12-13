@@ -4,7 +4,8 @@
 // RVZ, whole or split into pieces. An Image provides the disc's bytes. WIA and RVZ store a Wii partition's data
 // decrypted and without its hashes. They store it separately from the rest of the disc. PartitionData provides that
 // data. ntdlib::disc reads ISO, WBFS and WDF. ntdlib::disc_containers reads GCZ, CISO, WIA and RVZ, with zlib,
-// Zstandard, liblzma and bzip2 (containers.h).
+// Zstandard, liblzma and bzip2 (containers.h). ntdlib::disc also reads a TGC file, one game of a GameCube disc that
+// holds several (tgc.h).
 
 #pragma once
 
@@ -47,7 +48,7 @@ class Image
 public:
     virtual ~Image() = default;
 
-    // The container's name for messages: "ISO", "GCZ", "CISO", "WBFS", "WDF", "WIA" or "RVZ".
+    // The container's name for messages: "ISO", "GCZ", "CISO", "WBFS", "WDF", "WIA", "RVZ" or "TGC".
     virtual std::string Format() const = 0;
 
     // Reads `size` bytes of the disc at `offset` into `out`. Bytes that the image doesn't store read as zeros. These
@@ -83,8 +84,8 @@ struct ImageOptions
 // Opens an image file in any of the formats above, with `options` for disc_containers' formats. The format is detected
 // from the file's contents. The name doesn't matter. A split image is opened by its first piece. WBFS continues in
 // .wbf1 to .wbf9. The other formats append .1, .01 or .001 and onwards to the name. Wiimm's tools split images this
-// way. For `Console::kGameCube`, a WBFS file opens as a plain image, and a WIA or RVZ file's Wii partitions are
-// ignored. Throws Error.
+// way. For `Console::kGameCube`, a WBFS file opens as a plain image, a WIA or RVZ file's Wii partitions are ignored,
+// and a TGC file opens as the disc of the game in it (tgc.h). Throws Error.
 std::unique_ptr<Image> OpenImage(const std::filesystem::path& path, Console console, const ImageOptions& options = {});
 
 } // namespace ntdlib::disc

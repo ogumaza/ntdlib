@@ -90,8 +90,6 @@ inline std::string NoDescription(const std::vector<uint8_t>&)
     return std::string();
 }
 
-using xsflib::testing::OutputOf;
-
 // A Switch archive with two sequences. SEQ_A's bank, file 2, is only in GROUP_A, a group file beside the archive.
 // SEQ_B's bank, file 3, has a place in the FILE block. GROUP_B, beside the archive, holds a copy of it.
 inline std::vector<uint8_t> ArchiveWithTwoGroups()
@@ -174,10 +172,11 @@ inline std::map<std::string, std::vector<uint8_t>> RipLoose(const rip::ArchiveRi
     const auto rip_loose = [&]
     {
         xsflib::rip::FileNames names(".tstlib", ".minitst");
-        rip::RipLooseArchive(tool, input.string(), folder, options, names, TestRip{}, NoDescription);
+
+        return rip::RipLooseArchive(tool, input.string(), folder, options, names, TestRip{}, NoDescription);
     };
 
-    messages += OutputOf(stderr, rip_loose);
+    messages += xsflib::testing::Capture(input.parent_path(), rip_loose).err;
 
     return LibraryFiles(folder / (input.stem().string() + ".tstlib"));
 }

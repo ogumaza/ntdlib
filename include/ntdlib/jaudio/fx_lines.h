@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "xsflib/binary.h"
 
@@ -52,8 +53,10 @@ inline constexpr std::array<uint16_t, 12> kFxLineSends = {
 inline constexpr std::size_t kFxLineBytes = 0x20;
 
 // Reads an FxlineConfig_ at `at`: the flags, the indexes and levels of the two sends, the length of the delay and the
-// filter. A delay over `max_subframes` becomes that long. Throws FormatError for a send past the end of the table of
-// buses.
-FxLine ReadFxLine(const xsflib::Reader& r, std::size_t at, uint32_t max_subframes);
+// filter. `buses` is the game's table of buses: the main of Pikmin's Switch release keeps another one (Jac's), at
+// 0x5bfa40 in version 1.0.0. A delay over `max_subframes` becomes that long. Throws FormatError for a send past the end
+// of `buses`.
+FxLine ReadFxLine(const xsflib::Reader& r, std::size_t at, uint32_t max_subframes,
+                  std::span<const uint16_t> buses = kFxLineSends);
 
 } // namespace ntdlib::jaudio

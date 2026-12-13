@@ -23,6 +23,7 @@
 
 #include "seqlib/midi/recorder.h"
 
+#include "ntdlib/jaudio/conductor.h"
 #include "ntdlib/sequence_export/jaudio/instruments.h"
 #include "ntdlib/sequence_export/jaudio/performance.h"
 #include "ntdlib/sequence_export/passes.h"
@@ -279,22 +280,16 @@ private:
     float TempoShare(int t) const;
 
     // --- Pikmin 2's conductors ---
+    // The side of track `t` in a call to the conductor (ntdlib::jaudio::ConductorHost).
+    class ConductorTrackHost;
+
     int ChildNumber(int t) const;
     uint32_t ConductorRandom(uint32_t n);
+
+    // The answer to call `id` of track `t`: the conductor's calls (ntdlib::jaudio::Conductor::Request) and the beat
+    // (0x2e00), or nothing for another call.
     std::optional<uint16_t> ConductorCall(int t, uint16_t id);
-
-    // The conductor calls of ConductorCall: the tables and the number of tracks (0x300), the restart of a track (0x600)
-    // or its next module (0x800), the rounds of a module (0x900 to 0xd00) and the beat (0x2e00).
-    uint16_t ConductorTables(int t);
-    uint16_t ConductorTrackCall(int t, uint16_t id);
-    uint16_t NextConductorModule(int t, int number, const ConductorTrack* followed);
-    void FindConductorLists(const ConductorModule& mod, ConductorModuleState& m);
-    uint16_t ConductorModuleCall(int t, uint16_t id);
     uint16_t ConductorBeat();
-
-    uint16_t ConductorLength(int t, std::size_t number, bool in_order);
-    void ConductorTip(int t, std::size_t number);
-    uint16_t ConductorPlay(int t, std::size_t number);
     bool ConductorDone() const;
 
     // --- Sub-frames ---
@@ -620,11 +615,9 @@ private:
     std::map<uint32_t, uint8_t> tie_velocities_in_; // an earlier run's TieVelocities
     std::map<uint32_t, uint8_t> tie_velocities_;
 
-    // A conductor's state (SequenceSound::conductor): its tracks, the sequence's tables of lists of phrases and of
-    // lengths, PSSystem::oRandom, and the first track's beat (SeqTrackRoot +0x3c).
-    std::vector<ConductorTrackState> conductor_tracks_;
-    uint32_t conductor_phrases_ = 0;
-    uint32_t conductor_lengths_ = 0;
+    // A conductor's state (SequenceSound::conductor), PSSystem::oRandom, and the first track's beat (SeqTrackRoot
+    // +0x3c).
+    std::optional<ntdlib::jaudio::Conductor> conductor_;
     uint32_t conductor_random_ = 0;
     bool beat_top_ = false;
 

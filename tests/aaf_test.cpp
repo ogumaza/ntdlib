@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/binary.h"
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
@@ -508,6 +509,28 @@ void TestFxLines()
                  "an FX line sends to a bus past the end of the table of buses");
 }
 
+// A game's table of buses in place of JASDsp's: the sends name its entries, and a send past its end is refused.
+void TestFxLineBuses()
+{
+    const std::array<uint16_t, 3> buses = {0x0d00, 0x0dc8, 0x0a00};
+    std::vector<uint8_t> settings(jaudio::kFxLineBytes);
+    settings[0] = 2;
+    xsflib::StoreLe16(settings.data() + 2, 2);
+    xsflib::StoreLe16(settings.data() + 4, 0x4000);
+    xsflib::StoreLe16(settings.data() + 6, 1);
+    xsflib::StoreLe16(settings.data() + 8, 0x8000);
+    xsflib::StoreLe32(settings.data() + 0xc, 200);
+    const xsflib::Reader reader(settings);
+
+    const jaudio::FxLine line = jaudio::ReadFxLine(reader, 0, jaudio::FxLine::kMaxSubframes, buses);
+
+    XSFLIB_CHECK((line == jaudio::FxLine{2, 128, {0x0a00, 0x0dc8}, {0x4000, 0x8000}, {}}));
+    XSFLIB_CHECK(jaudio::ReadFxLine(reader, 0, 300).buses == (std::array<uint16_t, 2>{0x0dc0, 0x0d60}));
+    xsflib::StoreLe16(settings.data() + 6, 3);
+    XSFLIB_CHECK(ErrorOf([&] { jaudio::ReadFxLine(xsflib::Reader(settings), 0, 128, buses); }) ==
+                 "an FX line sends to a bus past the end of the table of buses");
+}
+
 // A little-endian archive in the layout of the Switch's release of Pikmin 2 gives what the big-endian one gives. Its
 // block of type 5 comes before the lists. A reader that took the block as 12 bytes would miss the lists.
 void TestLittleEndian()
@@ -540,6 +563,7 @@ int main()
     TestEffectsSequence();
     TestEffectSlots();
     TestFxLines();
+    TestFxLineBuses();
     TestSequenceFormat();
     TestEffectFormat();
     TestSequenceIndex();

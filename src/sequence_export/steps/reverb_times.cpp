@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 
@@ -120,6 +121,30 @@ ReverbTimes ChooseReverbTimes(std::span<const ReverbEffect> effects, uint32_t la
     }
 
     return out;
+}
+
+std::optional<double> EchoReverbTime(double delay, double gain)
+{
+    if (delay <= 0 || gain <= 0 || gain >= 1)
+    {
+        return std::nullopt;
+    }
+
+    return delay * 60.0 / (-20.0 * std::log10(gain));
+}
+
+std::string EightBitTail(std::string_view name)
+{
+    return "reverb time of " + std::string(name) + " without the console's 8-bit rounding, which ends its tail";
+}
+
+void AddEightBitTail(std::map<std::string, uint32_t>& approximations, std::string_view name, bool timed,
+                     const ReverbSends& sends)
+{
+    if (timed && sends.notes > 0)
+    {
+        approximations[EightBitTail(name)] += sends.notes;
+    }
 }
 
 std::string NameOnBusA(ReverbKind kind)

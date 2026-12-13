@@ -38,6 +38,7 @@
 #include "ntdlib/disc/header.h"
 #include "ntdlib/disc/image.h"
 #include "ntdlib/disc/source.h"
+#include "ntdlib/disc/tgc.h"
 #include "ntdlib/dol.h"
 #include "ntdlib/windows1252.h"
 
@@ -71,10 +72,6 @@ constexpr uint32_t kJapan = 0;
 // "NKIT v01". The original disc has zeros there.
 constexpr uint64_t kNkitHeader = 0x200;
 constexpr uint64_t kNkitHeaderEnd = 0x220;
-
-// Where the disc header gives the offset of main.dol: in bytes on a GameCube disc, and in units of 4 bytes in a Wii
-// partition.
-constexpr size_t kHeaderDolOffset = 0x420;
 
 // The size of main.dol's header. The header gives the size of the whole file (Dol::Size).
 constexpr size_t kDolHeaderSize = 0x100;
@@ -740,6 +737,10 @@ std::optional<std::string> ImageFormat(std::span<const uint8_t> header)
     if (std::string format = ContainerFormat(header); !format.empty())
     {
         return format;
+    }
+    if (IsTgc(header))
+    {
+        return "TGC";
     }
     if (text.starts_with(detail::kWbfsMagic))
     {

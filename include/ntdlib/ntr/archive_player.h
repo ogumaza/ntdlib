@@ -69,6 +69,18 @@ struct Reverb
 // over the rate, as the SDK works it out. The SDK clears the buffer before it sends them.
 snd::CommandList ReverbCommands(const Reverb& reverb, uint32_t buffer);
 
+// The repeats of a capture reverb: each side comes back `delay` seconds later, at `gain` times its level.
+struct ReverbEcho
+{
+    double delay = 0;
+    double gain = 0;
+};
+
+// The echo of `reverb`, as ReverbCommands sets it up: the delay is a half buffer at the channels' timer, and the gain
+// is the channels' volume over 128 (VolumeFactor). None for a volume outside 1 to 127, for halves that aren't words,
+// and for a rate that gives no timer.
+std::optional<ReverbEcho> EchoOf(const Reverb& reverb);
+
 // The functions that games give the SDK's output effect, by the mode of their sound setting. Each changes a part of
 // both halves of the effect's buffer. The functions read and write 16-bit samples. The ARM9 binary of New Super Mario
 // Bros. (USA) contains them at 0x02060A40, 0x020608A0, 0x020606A8 and 0x02060660, and their setter at 0x02060AD8.

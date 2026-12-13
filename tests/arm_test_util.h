@@ -201,6 +201,18 @@ inline void SetNzcv(Cpu& cpu, uint32_t flags)
     cpu.SetCpsr((cpu.Cpsr() & 0x0FFFFFFF) | (flags << 28));
 }
 
+// Whether two CPUs have the same registers r0 to r15, CPSR, PC and cycles.
+inline bool SameState(const Cpu& a, const Cpu& b)
+{
+    bool same = a.Cpsr() == b.Cpsr() && a.Pc() == b.Pc() && a.Cycles() == b.Cycles();
+    for (int i = 0; i < 16; ++i)
+    {
+        same = same && a.Reg(i) == b.Reg(i);
+    }
+
+    return same;
+}
+
 // Puts ARM code at `address` and runs it from there in the current mode until the CPU reaches `stop`.
 inline StopReason RunArmAt(Machine& m, uint32_t address, std::initializer_list<uint32_t> program, uint32_t stop)
 {

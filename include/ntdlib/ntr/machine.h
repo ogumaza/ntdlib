@@ -17,6 +17,8 @@
 // burst of code takes no time. The ARM9's clock runs at twice the system's. A burst of the ARM9 that runs for more than
 // kSlice of its cycles passes its cycles' time. So does a burst that polls: one that reads a register that changes with
 // time kPollReads times. The BIOS's WaitByLoop passes its time too, and so do halts that a masked IRQ ends at once.
+// The ARM9 passes the cycles of its idle loops without running them (arm::Cpu::SetIdleLoopSkip), with the same clock
+// and output as a run of every pass.
 //
 // An image that runs only on a DSi (RunsInDsiMode) boots in DSi mode, as the DSi's launcher leaves a game that it
 // starts from the card (GBATEK's "DSi BIOS RAM"): 16 MiB of main memory with the firmware's area at 0x02FFF000, the

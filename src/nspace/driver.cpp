@@ -16,6 +16,7 @@
 
 #include "xsflib/ascii.h"
 #include "xsflib/binary.h"
+#include "xsflib/files.h"
 
 #include "ntdlib/file_paths.h"
 #include "ntdlib/nspace/song.h"
@@ -57,7 +58,7 @@ const ntr::RomFile* FindRomFile(const ntr::Rom& rom, std::string_view name)
 {
     const auto named = [&](const ntr::RomFile& f)
     {
-        return xsflib::AsciiLower(FileNameOf(f.path)) == name;
+        return xsflib::AsciiLower(xsflib::FileNameOf(f.path)) == name;
     };
     const auto file = std::ranges::find_if(rom.Files(), named);
 

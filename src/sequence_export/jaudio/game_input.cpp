@@ -130,16 +130,16 @@ bool GameInput::Converts(std::size_t index, const std::string& program)
 }
 
 GameConverter MakeGameConverter(const std::string& program, const std::string& version_line,
-                                OptionHandler<PerformOptions> option, std::function<void()> usage,
+                                OptionHandler<PerformOptions> option, const ConverterHelp& help,
                                 const GameOptions& game_options)
 {
     GameConverter converter;
+    static_cast<ConverterHelp&>(converter) = help;
     converter.program = program;
     converter.version_line = version_line;
     converter.input_word = "input";
-    converter.folder_message = " is a folder: give its .baa or .aaf file";
+    converter.folder_message = "a folder; give its .baa or .aaf file";
     converter.samples_folder = kSfzSamplesFolder;
-    converter.usage = std::move(usage);
     converter.option = std::move(option);
     converter.open = [program, game_options](const std::filesystem::path& input, const std::string& name)
     {
@@ -166,38 +166,21 @@ GameConverter MakeGameConverter(const std::string& program, const std::string& v
     return converter;
 }
 
-OptionHandler<PerformOptions> ArchiveProgramOptions(OptionHandler<sequence_export::PerformOptions> archive_options)
-{
-    return [archive_handler = std::move(archive_options)](const std::string& option, OptionReader& reader,
-                                                          PerformOptions& perform)
-    {
-        sequence_export::PerformOptions archive;
-        if (!archive_handler || !archive_handler(option, reader, archive))
-        {
-            return false;
-        }
-
-        if (option == "--voices")
-        {
-            perform.voice_limit = archive.voice_limit;
-        }
-
-        return true;
-    };
-}
-
-OtherInput<sequence_export::PerformOptions> ArchiveProgramGames(const std::vector<std::string>& args,
-                                                                const GameConverter& games)
+OtherInput<sequence_export::PerformOptions> ArchiveProgramGames(const GameConverter& games)
 {
     const GameConverter* g = &games;
 
-    return [g, options = ParseOptions<PerformOptions>(args, games.option)](
-               const std::string& path, const Options<sequence_export::PerformOptions>&, const std::regex& only,
+    return [g](const std::string& path, const Options<sequence_export::PerformOptions>& options, const std::regex& only,
                bool several, std::vector<std::pair<std::filesystem::path, std::string>>& used_folders)
     {
-        return IsStartUpArchiveFile(PathFromUtf8(path))
-                   ? std::optional<int>(ConvertInput(path, options, only, several, used_folders, *g))
-                   : std::nullopt;
+        if (!IsStartUpArchiveFile(PathFromUtf8(path)))
+        {
+            return std::optional<int>();
+        }
+
+        const Options<PerformOptions> game_options = OptionsWithPerform<PerformOptions>(options);
+
+        return std::optional<int>(ConvertInput(path, game_options, only, several, used_folders, *g));
     };
 }
 

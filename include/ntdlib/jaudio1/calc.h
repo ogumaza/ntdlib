@@ -20,9 +20,9 @@ using jaudio2::ToUint32;
 // π/2 in single precision.
 inline constexpr float kHalfPi = 1.57079637f;
 
-// JMath::TRandom_fast_: x = x × 0x19660d + 0x3c6ef35f. JASInstRand, JAI (JAInter::Const::random), JALCalc
-// (getRandom_0_1) and the sound code (PSSystem::oRandom) each draw from a generator of this kind. The game starts each
-// generator at 0.
+// JMath::TRandom_fast_ (ntdlib/jaudio/calc.h): x = x × 0x19660d + 0x3c6ef35f. JASInstRand, JAI
+// (JAInter::Const::random), JALCalc (getRandom_0_1) and the sound code (PSSystem::oRandom) each draw from a generator
+// of this kind. The game starts each generator at 0.
 struct RandomFast
 {
     uint32_t value = 0;

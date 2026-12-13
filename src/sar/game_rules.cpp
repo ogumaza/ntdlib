@@ -543,7 +543,6 @@ ArchiveRules WarioWare()
 ArchiveRules MoveIt()
 {
     ArchiveRules a;
-    a.bus_a_delay = true;
     a.bus_a_delay_preset =
         AuxEffectPreset{"Delay_Waltz", {2'000'000.0f, 250'000.0f, 0.5f, 0.2f, 0.0f, 0.4f, 0.3f, 1.0f}};
     a.bus_c_limiter = AuxEffectPreset{"Limiter_Waltz", {1000.0f, 0.0f, 50'000.0f, 0.0f, 0.3f, 1.0f, 1.0f, 1.0f}};

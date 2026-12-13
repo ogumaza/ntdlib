@@ -30,6 +30,7 @@ namespace fs = std::filesystem;
 namespace disc = ntdlib::disc;
 using disc_helpers::AppleDouble;
 using disc_helpers::StoreBe32;
+using disc_helpers::StoreFstEntry;
 using ntdlib::testing::TempFolder;
 using ntdlib::testing::WriteFile;
 using ntdlib::testing::disc_files::DiscHeader;
@@ -39,14 +40,6 @@ using xsflib::testing::Check;
 namespace
 {
 
-// A file system table's entry: a folder's flag and name offset, then its two words.
-void Entry(std::vector<uint8_t>& fst, size_t index, bool folder, uint32_t name, uint32_t a, uint32_t b)
-{
-    StoreBe32(fst, index * 12, (folder ? 1u << 24 : 0u) | name);
-    StoreBe32(fst, index * 12 + 4, a);
-    StoreBe32(fst, index * 12 + 8, b);
-}
-
 // A GameCube image: the disc header, a file system table at 0x2800 that lists "z.aw" and "a.baa" in that order, and the
 // files' data from 0x3000. main.dol is an empty header at 0x2500. `entries` overrides the table's count, and `baa_size`
 // the size of "a.baa".
@@ -54,9 +47,9 @@ std::vector<uint8_t> GameCubeImage(uint32_t entries = 3, uint32_t baa_size = 16)
 {
     std::vector<uint8_t> fst(3 * 12);
     const std::string names = std::string("z.aw") + '\0' + "a.baa" + '\0';
-    Entry(fst, 0, true, 0, 0, entries);
-    Entry(fst, 1, false, 0, 0x3000, 16);
-    Entry(fst, 2, false, 5, 0x3010, baa_size);
+    StoreFstEntry(fst, 0, true, 0, 0, entries);
+    StoreFstEntry(fst, 1, false, 0, 0x3000, 16);
+    StoreFstEntry(fst, 2, false, 5, 0x3010, baa_size);
     fst.insert(fst.end(), names.begin(), names.end());
 
     std::vector<uint8_t> image(0x3020, 0);

@@ -120,10 +120,6 @@ struct ArchiveRules
     // first.
     std::vector<VariableStarts> starts;
 
-    // Whether the game's code keeps a delay on aux bus A, rather than a reverb. Where a reverb on bus B takes CC91, the
-    // sends to bus A then leave it (PerformOptions::bus_a_delay).
-    bool bus_a_delay = false;
-
     // The delay that the game's code keeps on aux bus A, and the limiter that it keeps on aux bus C, or none.
     std::optional<AuxEffectPreset> bus_a_delay_preset;
     std::optional<AuxEffectPreset> bus_c_limiter;
@@ -132,7 +128,7 @@ struct ArchiveRules
     bool Empty() const
     {
         return layered.empty() && bus_b_presets.empty() && bus_b.empty() && bus_b_later.empty() &&
-               bus_b_always.empty() && starts.empty() && !bus_a_delay && !bus_a_delay_preset && !bus_c_limiter;
+               bus_b_always.empty() && starts.empty() && !bus_a_delay_preset && !bus_c_limiter;
     }
 
     // The preset named `name`, or none.

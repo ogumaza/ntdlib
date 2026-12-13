@@ -9,6 +9,7 @@
 
 #include "jac/channel_internal.h"
 #include "ntdlib/jac/channel.h"
+#include "ntdlib/jaudio/mixer_steps.h"
 #include "ntdlib/jaudio1/channel.h"
 #include "ntdlib/jaudio2/calc.h"
 
@@ -137,59 +138,21 @@ struct ChannelPans
 // before the clamp, `volume` the volume that the channel plays at, and `max` the mixers' full level.
 void SetMixerLevels(Channel& c, const ChannelPans& pans, float volume_level, float volume, float max)
 {
-    const float pan = pans.pan;
-    const float fxmix = pans.fxmix;
-    const float dolby = pans.dolby;
+    using ntdlib::jaudio::StepSource;
+    const ntdlib::jaudio::StepLevels levels{pans.pan, pans.fxmix, pans.dolby};
 
-    // Each mixer's config: its bus in the high byte, then two steps of 4 bits. Each step multiplies the level by a
-    // curve of a value: a quarter sine (Sinf3), the value itself, or the surround curve (the second step's surround
-    // level). A step of 4 or above 7 takes the value of the last step before it, in this mixer or an earlier one,
-    // or the volume before any step. The first mixer's first step takes the pan there.
-    const float pan_rest = 1.0f - pan;
-    const float fxmix_rest = 1.0f - fxmix;
-    const float dolby_rest = 1.0f - dolby;
+    // Each mixer's config: its bus in the high byte, then two steps of 4 bits (ntdlib/jaudio/mixer_steps.h). Each step
+    // multiplies the level by a curve of a value: a quarter sine (Sinf3), the value itself, or the surround curve (the
+    // second step's surround level). A step of 4 or above 7 takes the value of the last step before it, in this mixer
+    // or an earlier one, or the volume before any step. The first mixer's first step takes the pan there.
     float value = volume_level;
 
-    // A step's value: 1 to 3 take the pan, the effect send and the surround level, 5 to 7 what each leaves of 1. The
-    // step gives the level that it took, or kKept for a step that keeps the value.
-    enum Source
-    {
-        kKept,
-        kPanLevel,
-        kFxmixLevel,
-        kDolbyLevel,
-    };
+    // A step's value (StepValue). The step gives the level that it took (SourceOf).
     const auto take = [&](uint32_t step)
     {
-        switch (step)
-        {
-        case 1:
-            value = pan;
-            return kPanLevel;
+        value = ntdlib::jaudio::StepValue(step, levels, value);
 
-        case 2:
-            value = fxmix;
-            return kFxmixLevel;
-
-        case 3:
-            value = dolby;
-            return kDolbyLevel;
-
-        case 5:
-            value = pan_rest;
-            return kPanLevel;
-
-        case 6:
-            value = fxmix_rest;
-            return kFxmixLevel;
-
-        case 7:
-            value = dolby_rest;
-            return kDolbyLevel;
-
-        default:
-            return kKept;
-        }
+        return ntdlib::jaudio::SourceOf(step);
     };
 
     for (std::size_t i = 0; i < c.mix_configs.size(); i++)
@@ -207,25 +170,25 @@ void SetMixerLevels(Channel& c, const ChannelPans& pans, float volume_level, flo
         const uint32_t first = (config >> 4) & 0xf;
         if (first != 0)
         {
-            const Source source = take(first);
-            if (source == kKept && i == 0)
+            const StepSource source = take(first);
+            if (source == StepSource::kKept && i == 0)
             {
-                value = pan;
+                value = levels.pan;
             }
-            level = volume * (source == kFxmixLevel ? value : Sinf3(value));
+            level = volume * (source == StepSource::kFxmix ? value : Sinf3(value));
         }
 
         // The second step's curve is the surround curve for the surround level.
         const uint32_t second = config & 0xf;
         if (second != 0)
         {
-            const Source source = take(second);
+            const StepSource source = take(second);
             float factor = value;
-            if (source == kDolbyLevel)
+            if (source == StepSource::kDolby)
             {
                 factor = SurroundCurve(value);
             }
-            else if (source != kFxmixLevel)
+            else if (source != StepSource::kFxmix)
             {
                 factor = Sinf3(value);
             }

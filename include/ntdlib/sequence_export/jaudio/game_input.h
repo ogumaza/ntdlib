@@ -70,22 +70,17 @@ using GameConverter = Converter<PerformOptions, std::unique_ptr<GameInput>, Conv
 
 // The frame's converter of JAudio games for `program`, whose --version prints `version_line`. An input is a start-up
 // archive with its game's other files beside it (Game::FromFolder). `option` reads the program's options beyond the
-// frame's. `usage` prints the program's help. `game_options` says which sounds of each game to list, and whether the
-// games run on the Wii U.
+// frame's. `help` gives the parts of the program's help. `game_options` says which sounds of each game to list, and
+// whether the games run on the Wii U.
 GameConverter MakeGameConverter(const std::string& program, const std::string& version_line,
-                                OptionHandler<PerformOptions> option, std::function<void()> usage,
+                                OptionHandler<PerformOptions> option, const ConverterHelp& help,
                                 const GameOptions& game_options = {});
 
-// The options for JAudio games of a program that converts another sound library's archives. `archive_options` reads
-// the program's options beyond the frame's for its archives. A JAudio game takes the same options. Of those, only
-// --voices applies to its sequences.
-OptionHandler<PerformOptions> ArchiveProgramOptions(OptionHandler<sequence_export::PerformOptions> archive_options);
-
 // The JAudio games among the inputs of a program that converts another sound library's archives, for the frame's Run
-// (OtherInput). An input that starts as a start-up archive converts with `games`, with the options that the command
-// line `args` gives the games. Run's converter takes the other inputs. `games` has to outlive the handler.
-OtherInput<sequence_export::PerformOptions> ArchiveProgramGames(const std::vector<std::string>& args,
-                                                                const GameConverter& games);
+// (OtherInput). An input that starts as a start-up archive converts with `games`, with the options of the command line
+// that apply to a game (OptionsWithPerform). Run's converter takes the other inputs. `games` has to outlive the
+// handler.
+OtherInput<sequence_export::PerformOptions> ArchiveProgramGames(const GameConverter& games);
 
 // `converter` with another way to open its input. Each input, whatever its path, is the game that `open` returns.
 GameConverter MakeOpenGameConverter(const GameConverter& converter, std::function<std::optional<Game>()> open);

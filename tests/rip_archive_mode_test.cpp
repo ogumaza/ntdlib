@@ -27,12 +27,14 @@
 #include "xsflib/psf/psf.h"
 #include "xsflib/psf/streaming.h"
 #include "xsflib/rip/file_names.h"
+#include "xsflib/testing/capture.h"
 #include "xsflib/testing/check.h"
 
 #include "ntdlib/rip/archive_mode.h"
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/testing/sar_files.h"
 #include "rip_archive_mode_test_util.h"
+#include "rip_archive_test_util.h"
 #include "temp_folder.h"
 
 namespace
@@ -130,7 +132,7 @@ void TestLooseArchiveGroupPastLockedFolders()
     Check(RipsWithGroup(folder, input), "SEQ rips with its bank from the group file past the locked folders");
 }
 
-// A loose archive without sequences rips nothing, and the rip says so in a line of its own. The exit code is 0. With
+// A loose archive without sequences rips nothing, and the last line of the rip says so. The exit code is 0. With
 // --bgm, the rip reports instead that no sequence is music, and the exit code is 1.
 void TestLooseArchiveWithoutSequences()
 {
@@ -139,23 +141,27 @@ void TestLooseArchiveWithoutSequences()
     const fs::path out = folder.Path() / "out";
     xsflib::cli::RipOptions bgm = NoLengths();
     bgm.bgm = true;
-    int result = -1;
-    int bgm_result = -1;
     const auto rip_archive = [&]
     {
         xsflib::rip::FileNames names(".tstlib", ".minitst");
-        result = rip::RipLooseArchive(TestTool(), input.string(), out, NoLengths(), names, TestRip{}, NoDescription);
+
+        return rip::RipLooseArchive(TestTool(), input.string(), out, NoLengths(), names, TestRip{}, NoDescription);
     };
     const auto rip_music = [&]
     {
         xsflib::rip::FileNames names(".tstlib", ".minitst");
-        bgm_result = rip::RipLooseArchive(TestTool(), input.string(), out, bgm, names, TestRip{}, NoDescription);
+
+        return rip::RipLooseArchive(TestTool(), input.string(), out, bgm, names, TestRip{}, NoDescription);
     };
 
-    const std::string messages = OutputOf(stderr, rip_archive);
-    const std::string bgm_messages = OutputOf(stderr, rip_music);
+    const xsflib::testing::Printed ripped = xsflib::testing::Capture(folder.Path(), rip_archive);
+    const xsflib::testing::Printed ripped_music = xsflib::testing::Capture(folder.Path(), rip_music);
+    const int result = ripped.result;
+    const int bgm_result = ripped_music.result;
+    const std::string& messages = ripped.err;
+    const std::string& bgm_messages = ripped_music.err;
 
-    Check(result == 0 && messages == "streams.bfsar: no sequences to rip\n",
+    Check(result == 0 && messages == "streams.bfsar: nothing to rip\n",
           "the rip of an archive without sequences says so: " + messages);
     Check(bgm_result == 1 && bgm_messages == "error: no sequence is music (--bgm)\n",
           "with --bgm, the rip reports that no sequence is music: " + bgm_messages);
@@ -164,48 +170,87 @@ void TestLooseArchiveWithoutSequences()
 
 // A game's rip goes on past an archive whose rip throws. The first archive's group file is damaged. AddGroupFile throws
 // a FormatError for it. The rip reports the archive, counts it as failed and rips the second archive. The exit code is
-// then 1. An archive that can't be read gives 1 too.
+// then 1. An archive that can't be read gives 1 too. Each archive that rips gets the summary line of its rip, and the
+// game gets the last line and the output folder.
 void TestGameRipGoesOnPastAnError()
 {
     const TempFolder folder("rip_archive_mode_test");
-    const std::map<std::string, std::vector<uint8_t>> files = {{"Sound/broken.bfsar", ArchiveWithGroup()},
-                                                               {"Sound/whole.bfsar", ArchiveWithoutGroups()}};
+    const std::map<std::string, std::vector<uint8_t>> files = {
+        {"Sound/broken.bfsar", ArchiveWithGroup()},
+        {"Sound/GROUP_A.bfgrp", {'d', 'a', 'm', 'a', 'g', 'e', 'd'}},
+        {"Sound/whole.bfsar", ArchiveWithoutGroups()}};
+    const std::vector<std::string> paths = {"Sound/broken.bfsar", "Sound/GROUP_A.bfgrp", "Sound/whole.bfsar"};
 
-    const auto read_file = [&files](const std::string& path, std::vector<uint8_t>& bytes)
-    {
-        const auto file = files.find(path);
-        if (file == files.end())
-        {
-            return false;
-        }
-
-        bytes = file->second;
-
-        return true;
-    };
-
-    const auto find_group = [](const std::string& name) -> std::optional<TestFormat::FileChunk>
-    {
-        return TestFormat::FileChunk{name + ".bfgrp", {'d', 'a', 'm', 'a', 'g', 'e', 'd'}};
-    };
+    const auto read_file = rip_archive_tests::ReaderOf(files);
 
     xsflib::cli::FileNameRegistries registries;
     int result = -1;
     const auto rip_game = [&]
     {
         result = rip::RipArchives(TestTool(), "game", folder.Path(), {"Sound/broken.bfsar", "Sound/whole.bfsar"},
-                                  TestRip{}, read_file, find_group, "Game", NoLengths(), registries);
+                                  TestRip{}, read_file, paths, "Game", NoLengths(), registries);
+    };
+    std::string escaped;
+    const auto run = [&]
+    {
+        escaped = xsflib::testing::ErrorOf(rip_game);
+
+        return 0;
     };
 
-    const std::string escaped = xsflib::testing::ErrorOf(rip_game);
+    const TempFolder messages_folder("rip_archive_mode_test");
+    const std::string messages = xsflib::testing::Capture(messages_folder.Path(), run).err;
 
     Check(escaped.empty(), "no error escapes the game's rip: " + escaped);
     Check(result == 1, "the game's rip exits with 1");
+    Check(messages.starts_with("error: Sound/broken.bfsar: ") &&
+              messages.ends_with("\nSound/whole.bfsar: 1 minitst file\ngame: 1 minitst file\noutput: " +
+                                 folder.Path().string() + "\n"),
+          "the messages of the game's rip: " + messages);
     Check(!fs::exists(folder.Path() / "broken"), "the archive whose rip throws writes nothing");
     // FileNames replaces the space in the library's name, "Game whole", with '_'.
     Check(fs::exists(folder.Path() / "whole" / "Game_whole.tstlib") &&
               fs::exists(folder.Path() / "whole" / "0000 SEQ.minitst"),
           "the next archive rips");
+}
+
+// A game's rip with --only prints the summary line of each archive in which --only picked a sound, and no line for the
+// others. Without --only, an archive without sequences gets "nothing to rip".
+void TestGameRipReportsPickedArchives()
+{
+    const TempFolder folder("rip_archive_mode_test");
+    const std::map<std::string, std::vector<uint8_t>> files = {{"Sound/music.bfsar", ArchiveWithoutGroups()},
+                                                               {"Sound/streams.bfsar", ArchiveWithoutSequences()}};
+    const std::vector<std::string> paths = {"Sound/music.bfsar", "Sound/streams.bfsar"};
+    const auto read_file = rip_archive_tests::ReaderOf(files);
+    const auto messages_of = [&](const std::string& only, const std::string& out)
+    {
+        xsflib::cli::RipOptions options = NoLengths();
+        if (!only.empty())
+        {
+            options.only = std::regex(only);
+            options.only_text = only;
+        }
+        xsflib::cli::FileNameRegistries registries;
+        const auto rip_game = [&]
+        {
+            return rip::RipArchives(TestTool(), "game", folder.Path() / out, paths, TestRip{}, read_file, paths, "Game",
+                                    options, registries);
+        };
+        const TempFolder messages_folder("rip_archive_mode_test");
+
+        return xsflib::testing::Capture(messages_folder.Path(), rip_game).err;
+    };
+
+    const std::string picked = messages_of("^SEQ$", "picked");
+    const std::string all = messages_of("", "all");
+
+    Check(picked.ends_with("\nSound/music.bfsar: 1 minitst file\ngame: 1 minitst file\noutput: " +
+                           (folder.Path() / "picked").string() + "\n") &&
+              picked.find("streams.bfsar") == std::string::npos,
+          "an archive in which --only picked nothing gets no line: " + picked);
+    Check(all.find("\nSound/music.bfsar: 1 minitst file\nSound/streams.bfsar: nothing to rip\n") != std::string::npos,
+          "without --only, an archive without sequences has nothing to rip: " + all);
 }
 
 // The reserved area of the mini at `path`, or "unreadable".
@@ -502,6 +547,7 @@ void TestWholeArchiveWhenFilesCantBeCut()
 // --list prints a line for each of a game's archives: its path, its size and what it holds, or that it can't be read.
 void TestListArchives()
 {
+    const TempFolder folder("rip_archive_mode_test");
     const std::vector<uint8_t> archive = ArchiveWithoutGroups();
     const auto read_file = [&archive](const std::string& path, std::vector<uint8_t>& bytes)
     {
@@ -521,14 +567,35 @@ void TestListArchives()
     const auto list = [&]
     {
         rip::ListArchives({"Sound/whole.bfsar", "Sound/gone.bfsar"}, read_file, describe);
+
+        return 0;
     };
 
-    const std::string lines = OutputOf(stdout, list);
+    const std::string lines = xsflib::testing::Capture(folder.Path(), list).out;
 
     const std::string size = std::to_string(archive.size());
     Check(lines == "  Sound/whole.bfsar: " + size + " bytes, described in " + size + " bytes\n" +
                        "  Sound/gone.bfsar: 0 bytes, can't be read\n",
           "the lines of a game's archives: " + lines);
+}
+
+// What --list says of an archive: its kind and version by the flavor, with the 3DS's major version in the top byte, and
+// the counts of its sounds of each type.
+void TestDescribeArchive()
+{
+    XSFLIB_CHECK(rip::ArchiveVersionText(sar::Flavor::kCtr, 0x02020300) == "CSAR 2.2.3");
+    XSFLIB_CHECK(rip::ArchiveVersionText(sar::Flavor::kCafe, 0x00020100) == "FSAR 2.1.0");
+    XSFLIB_CHECK(rip::ArchiveVersionText(sar::Flavor::kNx, 0x00000400) == "FSAR 0.4.0");
+    XSFLIB_CHECK(rip::SoundCountsText({.sequences = 1, .wave_sounds = 2, .streams = 0}) ==
+                 "1 sequence, 2 wave sounds, 0 streams");
+
+    const sar::Options options{sar::Flavor::kNx, {}, false, sar::Rules::kStopAtFirstProblem};
+    const std::string described = rip::DescribeArchive(ArchiveWithoutGroups(), options);
+    const std::string broken = rip::DescribeArchive({1, 2, 3}, options);
+
+    Check(described.starts_with("FSAR ") && described.ends_with(", 1 sequence, 0 wave sounds, 0 streams"),
+          "an archive's description: " + described);
+    Check(broken.starts_with("can't be read: "), "an archive that can't be read: " + broken);
 }
 
 // The warning for a group that isn't found names the group's file as the archive's console names it: .bfgrp on the Wii
@@ -553,8 +620,11 @@ void TestMissingGroupFileNames()
         const auto search = [&]
         {
             found = rip::FindGroups<TestFormat::FileChunk>(archive, find, options);
+
+            return 0;
         };
-        const std::string text = OutputOf(stderr, search);
+        const TempFolder folder("rip_archive_mode_test");
+        const std::string text = xsflib::testing::Capture(folder.Path(), search).err;
 
         return found.empty() ? text : "a group found";
     };
@@ -611,6 +681,29 @@ void TestMiniOfSounds()
     XSFLIB_CHECK(!empty.empty());
 }
 
+// A format with SoundId names each sound by it, such as an RSAR sound by its plain index, in place of the item ID.
+void TestMiniOfSoundsWithSoundId()
+{
+    struct PlainFormat : TestFormat
+    {
+        static uint32_t SoundId(uint32_t index)
+        {
+            return index;
+        }
+    };
+    xsflib::psf::StreamingProgramBuilder expected;
+    expected.AddSounds(std::vector<uint32_t>{9, 8});
+    xsflib::psf::StreamingProgramBuilder expected_one;
+    expected_one.AddSound(5);
+
+    const std::vector<uint8_t> mini =
+        rip::BuildMiniOfSounds<PlainFormat>(std::vector<uint32_t>{9, 8}, "lib.psflib", {});
+    const std::vector<uint8_t> one = rip::BuildMini<PlainFormat>(5, "lib.psflib", {});
+
+    XSFLIB_CHECK(mini == expected.WritePsf(TestFormat::kPsfVersion, {}, {{"_lib", "lib.psflib"}}));
+    XSFLIB_CHECK(one == expected_one.WritePsf(TestFormat::kPsfVersion, {}, {{"_lib", "lib.psflib"}}));
+}
+
 // An archive that can be read loads, and one that can't gives nothing.
 void TestLoadArchiveToRip()
 {
@@ -626,11 +719,13 @@ int main()
 {
     TestLibraryDescriptor();
     TestMiniOfSounds();
+    TestMiniOfSoundsWithSoundId();
     TestLoadArchiveToRip();
     TestLooseArchiveGroupPastBrokenLink();
     TestLooseArchiveGroupPastLockedFolders();
     TestLooseArchiveWithoutSequences();
     TestGameRipGoesOnPastAnError();
+    TestGameRipReportsPickedArchives();
     TestLibraryKeepsSequenceData();
     TestLibraryKeepsPlayedSounds();
     TestLibraryGetsRippedSounds();
@@ -638,6 +733,7 @@ int main()
     TestSecondRipKeepsFirstLibrary();
     TestWholeArchiveWhenFilesCantBeCut();
     TestListArchives();
+    TestDescribeArchive();
     TestMissingGroupFileNames();
     TestSoundStates();
 

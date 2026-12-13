@@ -24,7 +24,7 @@
 
 #include "seqlib/midi/performance.h"
 
-#include "ntdlib/sequence_export/jaudio/conductor.h"
+#include "ntdlib/jaudio/conductor.h"
 #include "ntdlib/sequence_export/jaudio/echo.h"
 #include "ntdlib/sequence_export/jaudio/envelope.h"
 #include "ntdlib/sequence_export/jaudio/sound_data.h"
@@ -337,13 +337,25 @@ struct SequenceSound
     // these.
     uint16_t muted_children = 0;
 
+    // The children of muted_children that the game's code turns on `turn_on_frames` game frames after each start of
+    // the child, a bit for each child's number. The mute ends at the first sub-frame after that many of the game's
+    // frame boundaries (frame_seconds). A note that the child starts before then is dropped. Pikmin 2's tension
+    // director turns on l_boss's track 15 while a captain stands near the big boss: the director's frame work powers
+    // on (DirectorBase::exec, 0x8034317c in the USA release's main.dol) and turns the track on (directOn, 0x803432c8,
+    // through SeqTrackChild::muteOffAndFadeIn, 0x80342c50). The track's mute clears at its next task update
+    // (JASTrack::muteTrack, 0x800a12e4), two frames after the children open. Until then the director's pause status
+    // 0x40 (TrackOnDirectorBase::onPlayInit, 0x8045732c) makes JASTrack::noteOn drop the track's notes (0x8009f7e0).
+    // The Wii release checks the tension at 0x804f2130. GameRules::Part::turned_on_children sets these.
+    uint16_t turned_on_children = 0;
+    uint16_t turn_on_frames = 0;
+
     // The conductor of one of Pikmin 2's pieces of cave music (PSAutoBgm::AutoBgm), or nothing. The conductor answers
     // the calls of the piece's tracks before SequenceSound::sync_answers does. It gives the first track its tempo and
     // the time between its calls. For each child of the first track, it picks the phrases and rests that the child
     // plays, at random, and sets the child's bank, program, volume, pan and transpose. The game draws its random
     // numbers from PSSystem::oRandom (0x80515edc in the USA release's main.dol). Nothing else draws from it, and it
     // starts at 0. GameRules::conductors sets this.
-    std::optional<Conductor> conductor = std::nullopt;
+    std::optional<ntdlib::jaudio::ConductorFile> conductor = std::nullopt;
 
     // For a variant of a sound that differs only in some of `ports` (GameRules::port_variants): a bit for each of those
     // ports. The variant counts only if its sequence reads one of them (Performance::ports_read). Otherwise it plays as

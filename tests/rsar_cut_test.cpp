@@ -15,6 +15,7 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/rip/skip.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/rsar/cut.h"
 #include "ntdlib/rsar/formats.h"
@@ -270,8 +271,8 @@ void TestMissingData()
           "a sound past the table is missing");
 }
 
-// Tests the step that takes a rip's jobs with missing data out (SkipIncomplete): a job of one sequence, and a piece of
-// two whose second sequence's data is missing.
+// Tests the step that takes a rip's jobs with missing data out (rip::SkipIncomplete with MissingData): a job of one
+// sequence, and a piece of two whose second sequence's data is missing.
 void TestSkipIncomplete()
 {
     const SoundArchive archive = SoundArchive::Load(ArchiveWithMissingData(), kOptions);
@@ -286,7 +287,12 @@ void TestSkipIncomplete()
         return job.sounds;
     };
 
-    const std::size_t skipped = rsar::SkipIncomplete(jobs, archive, sounds);
+    const auto missing = [&archive](uint32_t sound)
+    {
+        return rsar::MissingData(archive, sound);
+    };
+
+    const std::size_t skipped = ntdlib::rip::SkipIncomplete(jobs, archive, sounds, missing);
 
     Check(skipped == 3, "every job with a sequence whose data is missing is taken out");
     Check(jobs.size() == 1 && jobs[0].label == "whole", "the job whose data is all there stays");

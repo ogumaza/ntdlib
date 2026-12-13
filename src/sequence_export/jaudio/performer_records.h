@@ -329,6 +329,8 @@ struct Track
     float handle_volume = 1.0f;  // its volume through the sound's handle, other than 0 (SequenceSound::child_volumes)
     float handle_octaves = 0.0f; // its pitch through the sound's handle, in octaves (SequenceSound::child_pitches)
     int conductor_track = -1;    // the conductor's track whose module its last call 0x800 started
+    uint32_t conductor_module = 0;            // the module that its last call 0x800 started, of that track
+    std::optional<uint64_t> turn_on_subframe; // the sub-frame in which the game turns it on (turned_on_children)
     int voice = -1;              // the companion's voice that the track plays, or -1 for the sequence
 
     // The reader.
@@ -431,32 +433,6 @@ struct Track
     uint32_t opened = 0;                 // the tick it last opened in
     std::optional<uint32_t> last_wait;
     std::map<uint32_t, std::pair<uint32_t, uint64_t>> visited; // each command's last tick, and the commands run then
-};
-
-// What the game's sound layer keeps for a module of a track of a conductor (PSAutoBgm::Module and its two rounds,
-// PSAutoBgm::OnCycle and OffCycle). Offsets are the fields' in the module.
-struct ConductorModuleState
-{
-    bool tables = false;               // the lists below are set (+0x2c1)
-    uint32_t phrase_list = 0;          // the module's list of phrases' offsets, 3 bytes each (+0x2a8)
-    uint8_t phrase_count = 0;          // (+0x2ac)
-    uint32_t length_list = 0;          // its list of lengths, 2 bytes each (+0x2b0)
-    uint8_t length_count = 0;          // (+0x2b4)
-    uint16_t beats = 0;                // the beats since the module started (+0x2a4)
-    uint8_t cycle = 0;                 // 0 in the round of phrases (OnCycle), 1 in the round of rests (+0x2c0)
-    std::array<uint8_t, 2> steps{};    // each round's step (+0x8 of each round)
-    std::array<uint8_t, 2> taken{};    // the lengths that each round has taken in order (+0x3c of each round)
-    uint16_t length = 0;               // the last length (+0x2b6)
-    uint16_t phrase = 0xffff;          // the last phrase (+0x2c2)
-    std::array<uint16_t, 2> history{}; // the round of phrases' last two phrases, the older first
-    uint8_t history_count = 0;
-};
-
-// What it keeps for a track of a conductor (PSAutoBgm::Track): the module that plays, or 0xff before the first.
-struct ConductorTrackState
-{
-    uint8_t module = 0xff; // (+0x99)
-    std::vector<ConductorModuleState> modules;
 };
 
 // A command run's outcome.

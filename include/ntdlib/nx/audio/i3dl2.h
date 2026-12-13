@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace ntdlib::nx::audio
@@ -33,6 +34,14 @@ struct I3dl2ReverbParameterSet
     float hf_reference = 0.0f;
     float dry_gain = 0.0f;
 };
+
+// The set whose fields, in order, are `values`: the 12 parameters of an I3DL2 reverb in a list of an effect's
+// parameters, such as sar::ReverbPreset's.
+inline I3dl2ReverbParameterSet I3dl2ParametersOf(std::span<const float, 12> values)
+{
+    return {values[0], values[1], values[2], values[3], values[4],  values[5],
+            values[6], values[7], values[8], values[9], values[10], values[11]};
+}
 
 // The presets that LoadI3dl2ReverbPreset gives, by their numbers 0 to 4, in the order of the set's fields. Each one
 // sets the room's high-frequency gain to -1000 mB and the reference frequency to 5000 Hz.

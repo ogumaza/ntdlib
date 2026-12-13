@@ -2,6 +2,11 @@
 
 // The DS's performer: the main loop's passes, the end of the performance and the runs (see performance.cpp).
 
+#include <optional>
+#include <span>
+
+#include "ntdlib/sequence_export/ntr/echo_time.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 #include "performance_internal.h"
 
 namespace ntdlib::sequence_export::ntr
@@ -332,6 +337,23 @@ Performance Performer::Run()
     // Last, once the passes have their preset events: PassStartAt took the next pass's presets before EndPerformance.
     detail::DropLeftPresets(s_.out, s_.left_presets);
     detail::AddRecorderNotes(s_.out, s_.recorder);
+
+    // CC91 takes the sends to the capture reverb, an echo. The file gets the time of its repeats. A buffer of PCM8
+    // rounds them, which the time leaves out.
+    if (options_.reverb)
+    {
+        steps::ReverbEffect echo{
+            .name = kCaptureReverb, .kind = steps::ReverbKind::kEcho, .sends = steps::SendsOf(s_.out)};
+        if (const std::optional<double> seconds = EchoTime(*options_.reverb))
+        {
+            echo.times = {{.tick = 0, .seconds = *seconds}};
+        }
+        steps::SetReverbTimes(s_.out, std::span(&echo, 1));
+        if (options_.reverb->pcm8)
+        {
+            steps::AddEightBitTail(s_.out.approximations, kCaptureReverb, !s_.out.reverb_times.empty(), echo.sends);
+        }
+    }
 
     return std::move(s_.out);
 }

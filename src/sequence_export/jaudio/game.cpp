@@ -49,7 +49,6 @@
 #include "ntdlib/jaudio/rarc.h"
 #include "ntdlib/jaudio/z2_starts.h"
 #include "ntdlib/jaudio/z2_states.h"
-#include "ntdlib/sequence_export/jaudio/conductor.h"
 #include "ntdlib/sequence_export/jaudio/game_input.h"
 #include "ntdlib/sequence_export/jaudio/performance.h"
 #include "ntdlib/sequence_export/jaudio/sound_data.h"
@@ -63,9 +62,9 @@ namespace
 
 namespace fs = std::filesystem;
 
-using ntdlib::FileNameOf;
 using ntdlib::detail::FolderOf;
 using xsflib::AsciiLower;
+using xsflib::FileNameOf;
 using xsflib::Utf8;
 
 // The subfolder of `folder` named `name` in any capitals, or nothing.
@@ -623,7 +622,8 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
     constexpr std::array<std::string_view, 2> kFourSwordsAdventures{"8c55097f2cc9f5800fd8ab96da4e3b09727e0a39",
                                                                     "aab07cea25ba957374524c4f29d36b72e6d36a67"};
     // The Wind Waker: the SHA-1s of the start-up archives of the USA and Japanese releases on the GameCube and of the
-    // USA and Japanese releases of The Wind Waker HD. The European releases have the USA releases' archives.
+    // USA and Japanese releases of The Wind Waker HD. The European releases have the USA releases' archives. So does
+    // the demo on the USA release of The Legend of Zelda: Collector's Edition, a TGC file on that disc (disc/tgc.h).
     constexpr std::array<std::string_view, 4> kWindWaker{
         "65ea70655099a196e0707bf4e4ce61e7818553d9", "0a0f93a5bb97313d895e0a5a16604ad77f567547",
         "c66c0103a5c7c1292b5fc6c3371ed1458035cde7", "aa3077a9dafc178e46b80b4e5d975550cb28c517"};
@@ -812,6 +812,32 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
     {
         // The Wind Waker HD runs the GameCube's coefficients at the Wii U's rate.
         rules.filter_rate = 48000.0;
+
+        // At start-up, JAInter::Fx::init (0x0280420c in the USA release's cking.rpx) passes the first FX scene of the
+        // start-up archive to setFXLine (0x02816254) for all four lines. Each line delays by 56 sub-frames, and its
+        // filter has one tap, tap 6, of 0x5800. The scene names the left and the right side for each line. HD's line 0
+        // goes to the left side at 0x4000 and its line 1 to the right side. The other side gets a level of 0.
+        //
+        // HD mixes on the CPU, and its lines read other buses than the DSP's. The line pass (0x0281b73c) feeds line n
+        // from logical bus n + 4. The table at 0x1017086c maps the logical buses to the buffers of the bus addresses in
+        // the table at 0x1017088c. HD's lines 0 to 3 therefore read the buses 0x0e80, 0x0ee0, 0x0a00 and 0x0a60. No
+        // line and no output reads 0x0dc0 or 0x0e20. The Japanese release's cking.rpx has the two tables at 0x10170894
+        // and 0x101708a8, and its archive has the same scene.
+        //
+        // Here a line is numbered by the bus that feeds it (kFxLineBuses). Lines 0 and 1 are off: the default mixers
+        // send to their buses, and HD plays those sends silent. Lines 2 and 3 are HD's lines 0 and 1, which the auto
+        // mixer reaches through its front share. HD's lines 2 and 3 take the auto mixer's surround share, which the
+        // model's stereo mix leaves out. HD's JAudio mixes for 32,028.5 Hz, and AX plays the mix at 32,000 Hz.
+        const ntdlib::jaudio::FxLine hd_line = {.flags = 1,
+                                                .subframes = 56,
+                                                .buses = {ntdlib::jaudio::kLeftBus, ntdlib::jaudio::kRightBus},
+                                                .filter = {0, 0, 0, 0, 0, 0, 0x5800, 0}};
+        GameFxLines fx{.rate = 32000.0};
+        fx.lines[2] = hd_line;
+        fx.lines[2].levels = {0x4000, 0};
+        fx.lines[3] = hd_line;
+        fx.lines[3].levels = {0, 0x4000};
+        rules.fx_lines = fx;
     }
 
     if (std::ranges::find(kWindWaker, archive_sha1) != kWindWaker.end())
@@ -1071,7 +1097,9 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
         // table of the game's pieces gives each part of m_boss and l_boss a variant that starts there (its start
         // point). Call 0x4000 gives the root that point. l_boss's tension director turns track 15 on while a captain
         // stands within 300 units of the boss (0x8046cc70). Parts 4 and 11 hold notes on that track, and play once more
-        // with it. The file itself plays from the start point that the bosses give it.
+        // with it. The director turns the track on two game frames after the part's children open, at a start and at a
+        // jump alike (SequenceSound::turned_on_children). A note at the part's first tick stays dropped. The file
+        // itself plays from the start point that the bosses give it.
         for (const ntdlib::jaudio::Pikmin2Piece& piece : ntdlib::jaudio::kPikmin2Pieces)
         {
             using enum ntdlib::jaudio::Pikmin2Piece::Kind;
@@ -1087,7 +1115,8 @@ GameRules RulesOf(const std::string& archive_sha1, const GameOptions& options)
                                  .sync_answers = {{0x4000, piece.start_point}}};
             if (piece.kind == kBigBossNear)
             {
-                part.muted_children = static_cast<uint16_t>(rules.muted_children.at(file) & ~0x8000u);
+                part.turned_on_children = 0x8000;
+                part.turn_on_frames = 2;
             }
             rules.parts[file].push_back(std::move(part));
         }
@@ -1798,7 +1827,9 @@ void Game::OpenArchive(std::vector<uint8_t> bytes)
     archive_sha1_ = xsflib::Sha1::Hex(xsflib::Sha1::Of(bytes));
     rules_ = RulesOf(archive_sha1_, options_);
 
-    // The reader of the FX scenes in a port can change them. The one of Twilight Princess HD does.
+    // A port's code can set up other lines than its start-up archive gives. Twilight Princess HD's reader of the FX
+    // scenes scales their delays, and The Wind Waker HD's mixer feeds its lines from other buses. A port's rules give
+    // the lines that its code sets up (RulesOf).
     if (ntdlib::jaudio::IsAaf(bytes) && !options_.wii_u)
     {
         if (const std::optional<ntdlib::jaudio::FxLines> lines = ntdlib::jaudio::ReadAafFxLines(bytes))
@@ -2085,7 +2116,7 @@ void Game::FindSequences()
                 {
                     throw FormatError("Conductor.arc has no " + conductor->second);
                 }
-                seq.conductor = ReadConductor(cnd->data);
+                seq.conductor = ntdlib::jaudio::ReadConductor(cnd->data, /*big_endian=*/true);
             }
             catch (const FormatError& e)
             {
@@ -2361,10 +2392,8 @@ void Game::FindSequences()
             {
                 again.sync_answers[id] = answer;
             }
-            if (part.muted_children)
-            {
-                again.muted_children = *part.muted_children;
-            }
+            again.turned_on_children = part.turned_on_children;
+            again.turn_on_frames = part.turn_on_frames;
             sequences_.push_back(std::move(again));
         }
     }

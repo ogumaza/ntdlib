@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 // The command-line frame of a converter: UTF-8 arguments and paths, files, the console on Windows, the options, the
-// batch of inputs with their output folders, and the lines that report a conversion. A program's macOS app reads those
-// lines. A converter supplies its name, its words and messages, its extra options, and how it reads an input and
-// converts a sequence (Converter).
+// help, the batch of inputs with their output folders, and the lines that report a conversion. A program's macOS app
+// reads those lines. A converter supplies its name, the parts of its help, its words and messages, its extra options,
+// and how it reads an input and converts a sequence (Converter). The frame reads the command line with xsflib's
+// ParseArguments and builds the help with xsflib's HelpText, by the standard of xsflib's docs/command-line.md: a bad
+// command line gives exit code 2, and the help after a command line without inputs goes to stderr.
 
 #pragma once
 
@@ -31,7 +33,9 @@
 
 #include "seqlib/file_name.h"
 #include "xsflib/ascii.h"
+#include "xsflib/cli/help.h"
 #include "xsflib/cli/progress_ticker.h"
+#include "xsflib/cli/tool.h"
 #include "xsflib/console.h"
 #include "xsflib/elapsed.h"
 #include "xsflib/files.h"
@@ -109,7 +113,7 @@ using xsflib::console::Arguments;
 
 // The body of a program's main(), on xsflib's RunTool. RunMain runs `run` on the command-line arguments as UTF-8 and
 // returns its exit status. RunMain reports an exception that escapes `run` as "error: <what>" and returns 1. A console
-// window that Windows opened for the program alone stays open until the user presses Enter.
+// window that Windows opened for the program alone stays open until the user presses Enter, with xsflib's prompt.
 int RunMain(int argc, char** argv, const std::function<int(const std::vector<std::string>&)>& run);
 
 // Command-line options. `perform` holds the program's options for playing a sequence. --loops and --seed set its
@@ -122,19 +126,65 @@ struct Options
     std::string only;
     bool list = false;
     bool quiet = false;
-    bool help = false;
-    bool version = false;
+    std::optional<uint32_t> seed; // the value of --seed, when the command line gives one (OptionsWithPerform)
     Perform perform;
 };
 
-// Reads the value of an option from the argument after it.
+// The options of `options` for a converter whose options to play a sequence are a `Perform`, such as a second
+// converter of a program. --loops, --seed, --fix-driver-bugs and --voices carry over, each where `Perform` has the
+// member. --seed carries over only when the command line gives it: the default seeds of the two may differ. The other
+// options of the program don't.
+template <typename Perform, typename From>
+Options<Perform> OptionsWithPerform(const Options<From>& options)
+{
+    Options<Perform> converted;
+    converted.archives = options.archives;
+    converted.output = options.output;
+    converted.only = options.only;
+    converted.list = options.list;
+    converted.quiet = options.quiet;
+    converted.seed = options.seed;
+    converted.perform.loops = options.perform.loops;
+    if (options.seed)
+    {
+        converted.perform.seed = *options.seed;
+    }
+
+    if constexpr (requires {
+                      converted.perform.known_bugs;
+                      options.perform.known_bugs;
+                  })
+    {
+        converted.perform.known_bugs = options.perform.known_bugs;
+    }
+
+    if constexpr (requires {
+                      converted.perform.voice_limit;
+                      options.perform.voice_limit;
+                  })
+    {
+        converted.perform.voice_limit = options.perform.voice_limit;
+    }
+
+    return converted;
+}
+
+// Thrown by OptionReader::Value when the command line ends before the value of an option. The frame then reports the
+// missing value with xsflib's message.
+class MissingValue : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// Reads the value of an option from the argument after it, through xsflib's OptionValue.
 class OptionReader
 {
 public:
-    // Reads the value of `args[i]`. Each read moves `i` on to the argument it read.
-    OptionReader(const std::vector<std::string>& args, std::size_t& i);
+    // Reads the value of `option`, the argument that `value` belongs to.
+    OptionReader(std::string option, xsflib::cli::OptionValue& value);
 
-    // The option's value. Throws std::runtime_error if no argument follows the option.
+    // The option's value. Throws MissingValue if no argument follows the option.
     std::string Value();
 
     // Parses an integer no greater than `max`, in decimal or hexadecimal with a 0x prefix.
@@ -147,9 +197,8 @@ private:
     // Parses `value` as Number does, from `min` to `max`. A value that isn't a number names `expected`.
     uint32_t Parse(const std::string& value, uint32_t min, uint32_t max, const std::string& expected) const;
 
-    const std::vector<std::string>& args_;
-    std::size_t& i_;
     std::string option_;
+    xsflib::cli::OptionValue& value_;
 };
 
 // Parses the value N=V of `option`: an index N from 0 to `max_index` and a number V from `min` to `max`. Throws
@@ -191,100 +240,79 @@ bool VoicesOption(const std::string& option, OptionReader& reader, Perform& perf
     return true;
 }
 
-// Reads one of a program's extra options into `perform`. Returns false for any other option.
+// Reads one of a program's extra options into `perform`. Returns false for any other option. Throws
+// std::runtime_error for a bad value: the frame prints "error: <what>" and gives exit code 2.
 template <typename Perform>
 using OptionHandler = std::function<bool(const std::string& option, OptionReader& reader, Perform& perform)>;
 
-// The help lines of --output and --only. ParseOptions reads both options for every program. `input` names what the
-// program converts, such as "archive", and `example` is a pattern for --only, such as "BGM". Each line ends with a
-// newline.
-std::string OutputOnlyHelp(std::string_view input, std::string_view example);
+// The help of --loops, which the frame reads for every program.
+inline const xsflib::cli::HelpOption kLoopsHelp{
+    "--loops N",
+    "repeat the main loop N times (default 1); MIDI loop markers are included for players that support them"};
 
-// The help lines of --loops. ParseOptions reads --loops for every program. Each line ends with a newline.
-inline constexpr std::string_view kLoopsHelp =
-    "  --loops N      repeat the main loop N times (default 1)\n"
-    "                 MIDI loop markers are included for players that support them\n";
+// The help of --fix-driver-bugs. The frame reads the option for every program, and sets the member `known_bugs`
+// (xsflib/known_bugs.h) of the options that have one.
+inline const xsflib::cli::HelpOption kFixDriverBugsHelp{
+    "--fix-driver-bugs",
+    "fix the known bugs of the game's sound driver (default: convert them as the game plays them)"};
 
-// The help lines of --fix-driver-bugs. ParseOptions reads the option for every program, and sets the member
-// `known_bugs` (xsflib/known_bugs.h) of the options that have one. Each line ends with a newline.
-inline constexpr std::string_view kFixDriverBugsHelp =
-    "  --fix-driver-bugs\n"
-    "                 fix the known bugs of the game's sound driver (default:\n"
-    "                 convert them as the game plays them)\n";
+// The help of --var (VarOption).
+inline const xsflib::cli::HelpOption kVarHelp{
+    "--var N=V",
+    "set variable N (0-15 player, 16-31 global) to V before each sequence starts; repeat for more variables"};
 
-// The help lines of --list, --quiet and --version. ParseOptions reads these options for every program. A program's
-// help ends with these lines. Each line ends with a newline.
-inline constexpr std::string_view kListQuietVersionHelp =
-    "  --list         list sequences without converting\n"
-    "  --quiet        print errors only\n"
-    "  --version      show the version\n";
+// The help of --voices (VoicesOption), for a console whose game has `voices` voices unless it sets another count.
+std::vector<xsflib::cli::HelpOption> VoicesHelp(int voices);
 
-// Parses arguments up to --help or --version. `extra` reads the program's extra options. Throws std::runtime_error for
-// unknown options, missing values or invalid values.
+// Takes the option `option`, one of the frame's or one that `extra` reads, into `o`. `reader` reads its value.
+// Returns false for any other option. Throws std::runtime_error for a bad value, and MissingValue for a missing one.
 template <typename Perform>
-Options<Perform> ParseOptions(const std::vector<std::string>& args, const OptionHandler<Perform>& extra)
+bool TakeOption(const std::string& option, OptionReader& reader, Options<Perform>& o,
+                const OptionHandler<Perform>& extra)
 {
-    Options<Perform> o;
-    for (std::size_t i = 1; i < args.size(); i++)
+    if (option == "--output" || option == "-o")
     {
-        const std::string& a = args[i];
-        OptionReader reader(args, i);
-        if (a == "--output" || a == "-o")
+        o.output = reader.Value();
+    }
+    else if (option == "--only")
+    {
+        o.only = reader.Value();
+        xsflib::cli::CompilePattern(option, o.only); // a bad pattern is a bad value
+    }
+    else if (option == "--loops")
+    {
+        o.perform.loops = std::max(1, static_cast<int>(reader.Number(std::numeric_limits<int>::max())));
+    }
+    else if (option == "--seed")
+    {
+        o.seed = reader.Number(std::numeric_limits<uint32_t>::max());
+        o.perform.seed = *o.seed;
+    }
+    else if (option == "--fix-driver-bugs")
+    {
+        if constexpr (requires { o.perform.known_bugs; })
         {
-            o.output = reader.Value();
-        }
-        else if (a == "--only")
-        {
-            o.only = reader.Value();
-        }
-        else if (a == "--loops")
-        {
-            o.perform.loops = std::max(1, static_cast<int>(reader.Number(std::numeric_limits<int>::max())));
-        }
-        else if (a == "--seed")
-        {
-            o.perform.seed = reader.Number(std::numeric_limits<uint32_t>::max());
-        }
-        else if (a == "--fix-driver-bugs")
-        {
-            if constexpr (requires { o.perform.known_bugs; })
-            {
-                o.perform.known_bugs = xsflib::KnownBugSetting::kFix;
-            }
-        }
-        else if (extra && extra(a, reader, o.perform))
-        {
-            // One of the program's extra options.
-        }
-        else if (a == "--list")
-        {
-            o.list = true;
-        }
-        else if (a == "--quiet" || a == "-q")
-        {
-            o.quiet = true;
-        }
-        else if (a == "--help" || a == "-h")
-        {
-            o.help = true;
-            return o;
-        }
-        else if (a == "--version")
-        {
-            o.version = true;
-            return o;
-        }
-        else if (a.size() > 1 && a[0] == '-')
-        {
-            throw std::runtime_error("unknown option " + a);
-        }
-        else
-        {
-            o.archives.push_back(a);
+            o.perform.known_bugs = xsflib::KnownBugSetting::kFix;
         }
     }
+    else if (extra && extra(option, reader, o.perform))
+    {
+        // One of the program's extra options.
+    }
+    else if (option == "--list")
+    {
+        o.list = true;
+    }
+    else if (option == "--quiet" || option == "-q")
+    {
+        o.quiet = true;
+    }
+    else
+    {
+        return false;
+    }
 
-    return o;
+    return true;
 }
 
 // A sequence of an input: its index there, and its name. A piece of several sequences that play together also gives
@@ -316,11 +344,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-// Converts the selected sequences to `out_dir` and reports each result unless `quiet` is set. `convert` converts a
-// sequence by its index. The SFZ files' shared samples go in sfz/<samples_folder>. A sequence whose conversion throws
-// NotConverted is listed on the standard error, quiet or not. Returns the failure count. Unless `quiet` is set, a line
-// such as "  converting SEQ_BGM (3 of 40)" comes whenever no line has come for `progress_interval`: the conversion of
-// one sequence can take a minute. An interval of zero turns these lines off.
+// Converts the selected sequences to `out_dir` and reports each result unless `quiet` is set. With `quiet`, each
+// warning of a sequence prints to stderr as "warning: NAME: text". `convert` converts a sequence by its index. The SFZ
+// files' shared samples go in sfz/<samples_folder>. A sequence that fails gets "error: NAME: text" on stderr, quiet or
+// not. A sequence whose conversion throws NotConverted gets "warning: NAME: not converted: text" there and isn't a
+// failure. Returns the failure count. Unless `quiet` is set, a line such as "  converting SEQ_BGM (3 of 40)" comes
+// whenever no line has come for `progress_interval`: the conversion of one sequence can take a minute. An interval of
+// zero turns these lines off.
 template <typename Conversion>
 int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::path& out_dir, bool quiet,
                const std::string& samples_folder, const std::function<Conversion(std::size_t index)>& convert,
@@ -382,20 +412,28 @@ int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::pat
                 samples_written.insert(sample.name);
             }
 
+            // --quiet silences the report of a sequence. Its warnings still print, on stderr.
             if (!quiet)
             {
                 ticker.Report([&name, &c] { PrintConversion(name, c); });
+            }
+            else
+            {
+                for (const std::string& w : c.warnings)
+                {
+                    std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), w.c_str());
+                }
             }
         }
         catch (const NotConverted& e)
         {
             not_converted++;
-            std::fprintf(stderr, "  %s: not converted: %s\n", name.c_str(), e.what());
+            std::fprintf(stderr, "warning: %s: not converted: %s\n", name.c_str(), e.what());
         }
         catch (const std::exception& e)
         {
             failed++;
-            std::fprintf(stderr, "  %s: %s\n", name.c_str(), e.what());
+            std::fprintf(stderr, "error: %s: %s\n", name.c_str(), e.what());
         }
     }
 
@@ -417,23 +455,50 @@ int ConvertAll(const std::vector<Sequence>& selected, const std::filesystem::pat
     return failed;
 }
 
+// The parts of a converter's help that differ from program to program (HelpOf). Each text of an option follows xsflib's
+// docs/command-line.md: a text of one sentence has no final period.
+struct ConverterHelp
+{
+    // The paragraphs of the program, after the usage line.
+    std::vector<std::string> description;
+
+    // What follows "usage: <program> [options] " on the usage line, such as "<archive.bxsar> [<archive.bxsar> ...]".
+    std::string usage_inputs = "<input> [<input> ...]";
+
+    // The inputs in the help of -o: "put the files in DIR (one <input_help> only)".
+    std::string input_help = "input";
+
+    // The pattern in the help of --only: "(for example --only <only_example>)".
+    std::string only_example = "BGM";
+
+    // The text of --seed N.
+    std::string seed_help = "initial game random state";
+
+    // The options of the program, in their order in the help, after --seed: --var and --voices where the program
+    // takes them, then the others.
+    std::vector<xsflib::cli::HelpOption> options;
+};
+
 // What a converter gives the frame. `Source` is what it reads from an input, such as a sound archive, and `Conversion`
-// is a sequence's files and report (see ConvertAll and PrintConversion).
+// is a sequence's files and report (see ConvertAll and PrintConversion). The parts of the help come from
+// ConverterHelp.
 template <typename Perform, typename Source, typename Conversion>
-struct Converter
+struct Converter : ConverterHelp
 {
     std::string program;        // the program's name. An input's output folder is <input>_<program> beside it.
-    std::string version_line;   // what --version prints, such as "xyz2midi 1.0.0"
-    std::string input_word;     // "archive" or "input", in the message for --output with several inputs
-    std::string folder_message; // follows an input's path when the input is a folder that the program doesn't read
+    std::string version_line;   // the program's name and its version, such as "xyz2midi 1.0.0", for --version
+    std::string input_word;     // the word of the usage line, such as "archive", in the error of -o with several inputs
+    std::string folder_message; // after "error: <input>: " for a folder, such as "a folder, not a sound archive"
     bool reads_folders = false; // the program reads folders as inputs, such as the folder of a ROM set's chips
     std::string samples_folder; // the SFZ files' shared folder of samples, in the sfz folder
 
-    // Prints the usage and options.
-    std::function<void()> usage;
-
     // Reads the program's extra options, if it has any.
     OptionHandler<Perform> option;
+
+    // Runs once the command line is read, with its options, if set. It may keep what it requires of them, such as the
+    // options of another converter of the program (OptionsWithPerform). It throws std::runtime_error for options that
+    // don't go together: the frame then prints "error: <what>" and gives exit code 2.
+    std::function<void(const Options<Perform>& options)> check_options;
 
     // Runs once the options are checked, before the first input, if set.
     std::function<void()> before_inputs;
@@ -487,7 +552,7 @@ int ConvertInput(const std::string& path, const Options<Perform>& options, const
     {
         if (!converter.reads_folders)
         {
-            std::fprintf(stderr, "%s%s\n", path.c_str(), converter.folder_message.c_str());
+            std::fprintf(stderr, "error: %s: %s\n", path.c_str(), converter.folder_message.c_str());
             return 1;
         }
 
@@ -498,7 +563,7 @@ int ConvertInput(const std::string& path, const Options<Perform>& options, const
     std::optional<Source> source = converter.open(input, name);
     if (!source)
     {
-        std::fprintf(stderr, "can't read %s\n", path.c_str());
+        std::fprintf(stderr, "error: %s: can't read it\n", path.c_str());
         return 1;
     }
 
@@ -511,7 +576,7 @@ int ConvertInput(const std::string& path, const Options<Perform>& options, const
 
     if (selected.empty())
     {
-        std::fprintf(stderr, "%s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
+        std::fprintf(stderr, "error: %s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
         return 1;
     }
 
@@ -549,33 +614,118 @@ using OtherInput = std::function<std::optional<int>(
     const std::string& path, const Options<Perform>& options, const std::regex& only, bool several,
     std::vector<std::pair<std::filesystem::path, std::string>>& used_folders)>;
 
-// Processes the inputs named on the command line and returns the exit status. `other`, if set, converts the inputs
-// that another of the program's converters reads.
+// The help of a converter, from the parts in `help`, in the layout of xsflib's HelpText: the usage line, the
+// paragraphs of the program, the paragraph of the frame (where the files go, and drag and drop), and the options in
+// the order of xsflib's docs/command-line.md. `program` is the program's name and `samples_folder` the SFZ files'
+// shared folder of samples. The macOS app's name is the program's name with a capital letter.
+std::string HelpOf(const std::string& program, const std::string& samples_folder, const ConverterHelp& help);
+
+// The help of `converter` (HelpOf above).
+template <typename Perform, typename Source, typename Conversion>
+std::string HelpOf(const Converter<Perform, Source, Conversion>& converter)
+{
+    return HelpOf(converter.program, converter.samples_folder, converter);
+}
+
+namespace detail
+{
+
+// The name and the version of a program for xsflib's ParseArguments, from a version line such as "xyz2midi 1.0.0".
+struct ProgramVersion
+{
+    std::string name;
+    std::string version;
+};
+
+ProgramVersion ProgramVersionOf(const std::string& version_line);
+
+} // namespace detail
+
+// Reads the command line `args`, in UTF-8 with the program's name first, into `options` with xsflib's ParseArguments.
+// -h and --help print the help (HelpOf) to stdout, and --version the version line. An unknown option, a missing or
+// bad value, -o with several inputs and options that `converter.check_options` refuses print an error and give exit
+// code 2. Without inputs, the help goes to stderr, with exit code 2. Returns 0 to go on, -1 when there's nothing more
+// to do (after --help or --version), or the exit code.
+template <typename Perform, typename Source, typename Conversion>
+int ReadOptions(const std::vector<std::string>& args, const Converter<Perform, Source, Conversion>& converter,
+                Options<Perform>& options)
+{
+    // xsflib's parser reads the arguments of a main function.
+    std::vector<std::string> arguments = args;
+    std::vector<char*> argv;
+    for (std::string& argument : arguments)
+    {
+        argv.push_back(argument.data());
+    }
+
+    argv.push_back(nullptr);
+
+    const auto usage = [&converter](std::FILE* out)
+    {
+        std::fputs(HelpOf(converter).c_str(), out);
+    };
+    const auto option = [&converter, &options](const std::string& a, xsflib::cli::OptionValue& value)
+    {
+        OptionReader reader(a, value);
+        try
+        {
+            return TakeOption(a, reader, options, converter.option) ? 0 : -1;
+        }
+        catch (const MissingValue&)
+        {
+            return 0; // ParseArguments reports the missing value
+        }
+        catch (const std::exception& e)
+        {
+            std::fprintf(stderr, "error: %s\n", e.what());
+            return 2;
+        }
+    };
+
+    const detail::ProgramVersion program = detail::ProgramVersionOf(converter.version_line);
+    const int argc = static_cast<int>(arguments.size());
+    if (const int parsed = xsflib::cli::ParseArguments(program, argc, argv.data(), usage, option, options.archives))
+    {
+        return parsed;
+    }
+
+    if (!options.output.empty())
+    {
+        if (const int several = xsflib::cli::RequireSingleInput(options.archives.size(), converter.input_word))
+        {
+            return several;
+        }
+    }
+
+    if (converter.check_options)
+    {
+        try
+        {
+            converter.check_options(options);
+        }
+        catch (const std::exception& e)
+        {
+            std::fprintf(stderr, "error: %s\n", e.what());
+            return 2;
+        }
+    }
+
+    return 0;
+}
+
+// Processes the inputs named on the command line and returns the exit status (ReadOptions). `other`, if set, converts
+// the inputs that another of the program's converters reads. An input that fails doesn't stop the rest. Its error is
+// "error: <input>: <what>".
 template <typename Perform, typename Source, typename Conversion>
 int Run(const std::vector<std::string>& args, const Converter<Perform, Source, Conversion>& converter,
         const std::type_identity_t<OtherInput<Perform>>& other = {})
 {
-    const Options<Perform> options = ParseOptions<Perform>(args, converter.option);
-    if (options.help)
+    Options<Perform> options;
+    if (const int read = ReadOptions(args, converter, options))
     {
-        converter.usage();
-        return 0;
+        return read < 0 ? 0 : read;
     }
-    if (options.version)
-    {
-        std::puts(converter.version_line.c_str());
-        return 0;
-    }
-    if (options.archives.empty())
-    {
-        converter.usage();
-        return 2;
-    }
-    if (!options.output.empty() && options.archives.size() > 1)
-    {
-        throw std::runtime_error("--output requires a single " + converter.input_word +
-                                 ". Otherwise, output goes in a folder beside each " + converter.input_word + ".");
-    }
+
     if (converter.before_inputs)
     {
         converter.before_inputs();
@@ -604,7 +754,7 @@ int Run(const std::vector<std::string>& args, const Converter<Perform, Source, C
         }
         catch (const std::exception& e)
         {
-            std::fprintf(stderr, "%s: %s\n", Utf8(PathFromUtf8(path).filename()).c_str(), e.what());
+            std::fprintf(stderr, "error: %s: %s\n", Utf8(PathFromUtf8(path).filename()).c_str(), e.what());
             rc = 1;
         }
     }

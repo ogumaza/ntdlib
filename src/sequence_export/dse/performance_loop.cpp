@@ -409,7 +409,7 @@ Performance Performer::Run()
     // on the bus (rvl::snd::SsdSetupOf), and the file gets none.
     if (options_.build == ntdlib::dse::Build::kRevolution && options_.bus_levels[0] > 0)
     {
-        const steps::ReverbEffect bus_a{.name = "the effect on bus A", .sends = steps::SendsOf(s_.out)};
+        const steps::ReverbEffect bus_a{.name = steps::kEffectOnBusA, .sends = steps::SendsOf(s_.out)};
         steps::SetReverbTimes(s_.out, std::span(&bus_a, 1));
     }
 

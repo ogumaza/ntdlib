@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-// Tests of the command-line frame: the text and file helpers, the options, and the batch with a converter made up here.
-// The batch's files go in a temporary folder. Also the help of a converter of sound archives.
-// MakeArchiveConverter's converters open both kinds of sound archive.
+// Tests of the command-line frame: the text and file helpers, the options with their messages and exit codes, and the
+// batch with a converter made up here. The batch's files go in a temporary folder. Also the help of a converter of
+// sound archives. MakeArchiveConverter's converters open both kinds of sound archive.
 
 #include <algorithm>
 #include <chrono>
@@ -24,8 +24,11 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/cli/help.h"
+#include "xsflib/cli/tool.h"
 #include "xsflib/testing/capture.h"
 #include "xsflib/testing/check.h"
+#include "xsflib/testing/command_line.h"
 
 #include "ntdlib/rsar/formats.h"
 #include "ntdlib/sar/formats.h"
@@ -116,12 +119,9 @@ struct FakeConverter
         converter.program = "fake";
         converter.version_line = "fake 1.2.3";
         converter.input_word = "input";
-        converter.folder_message = " is a folder";
+        converter.folder_message = "a folder, not a list of names";
         converter.samples_folder = "samples";
-        converter.usage = []()
-        {
-            std::puts("usage: fake [options] <input> [...]");
-        };
+        converter.description = {"fake converts the lines of a text file."};
         converter.option = VarOption<PerformOptions>;
         converter.before_inputs = [this]()
         {
@@ -181,6 +181,10 @@ struct FakeConverter
 
             prepared_loops = perform.loops;
             FakeConversion c;
+            if (name == "warned")
+            {
+                c.warnings.push_back("a warning");
+            }
             c.midi = Bytes("MIDI " + name);
             c.sf2 = Bytes("SF2 " + name);
             c.sfz.files.push_back({"Track 0.sfz", "<region> sample=../samples/shared.wav"});
@@ -194,6 +198,42 @@ struct FakeConverter
     int before_inputs = 0;
     int prepared_loops = 0;
 };
+
+// What ReadOptions gave for the made-up converter, with `extra` as its extra options, and the command line "fake"
+// followed by `arguments`: the options, and what it returned and printed.
+struct Read
+{
+    Options<PerformOptions> options;
+    xsflib::testing::Printed printed;
+};
+
+Read ReadArguments(const std::vector<std::string>& arguments, const OptionHandler<PerformOptions>& extra,
+                   const std::function<void(const Options<PerformOptions>&)>& check_options = {})
+{
+    const TempFolder folder("sequence_export_frame_test");
+    FakeConverter fake;
+    fake.converter.option = extra;
+    fake.converter.check_options = check_options;
+    std::vector<std::string> args = {"fake"};
+    args.insert(args.end(), arguments.begin(), arguments.end());
+    Read read;
+    const auto call = [&]
+    {
+        return ReadOptions(args, fake.converter, read.options);
+    };
+
+    read.printed = xsflib::testing::Capture(folder.Path(), call);
+
+    return read;
+}
+
+// The exit code and the stderr of ReadArguments, such as "2 error: unknown option --bad (see --help)\n".
+std::string ErrorOfArguments(const std::vector<std::string>& arguments, const OptionHandler<PerformOptions>& extra)
+{
+    const Read read = ReadArguments(arguments, extra);
+
+    return std::to_string(read.printed.result) + " " + read.printed.err;
+}
 
 void TestText()
 {
@@ -333,37 +373,75 @@ void TestGroupFilesOfThe3ds()
 
 void TestOptions()
 {
-    const std::vector<std::string> kArgs = {"fake",   "--output", "out",   "--only", "BGM",    "--loops", "0",
-                                            "--seed", "0x10",     "--var", "3=-5",   "--list", "-q",      "a.bin"};
     const OptionHandler<PerformOptions> var = VarOption<PerformOptions>;
 
-    const Options<PerformOptions> o = ParseOptions<PerformOptions>(kArgs, var);
-    const Options<PerformOptions> help = ParseOptions<PerformOptions>({"fake", "-h", "--bad"}, var);
+    const Read o = ReadArguments({"--output", "out", "--only", "BGM", "--loops", "0", "--seed", "0x10", "--var", "3=-5",
+                                  "--list", "-q", "a.bin"},
+                                 var);
+    const Read help = ReadArguments({"-h", "--bad"}, var);
+    const Read version = ReadArguments({"--version"}, var);
+    const Read none = ReadArguments({}, var);
 
-    XSFLIB_CHECK(o.output == "out" && o.only == "BGM" && o.list && o.quiet && !o.help);
-    XSFLIB_CHECK(o.perform.loops == 1 && o.perform.seed == 16);
-    XSFLIB_CHECK(o.perform.variables.size() == 1 && o.perform.variables.at(3) == -5);
-    XSFLIB_CHECK(o.archives == std::vector<std::string>{"a.bin"});
-    XSFLIB_CHECK(help.help);
+    XSFLIB_CHECK(o.printed.result == 0 && o.printed.out.empty() && o.printed.err.empty());
+    XSFLIB_CHECK(o.options.output == "out" && o.options.only == "BGM" && o.options.list && o.options.quiet);
+    XSFLIB_CHECK(o.options.perform.loops == 1 && o.options.perform.seed == 16 && o.options.seed == 16u);
+    XSFLIB_CHECK(o.options.perform.variables.size() == 1 && o.options.perform.variables.at(3) == -5);
+    XSFLIB_CHECK(o.options.archives == std::vector<std::string>{"a.bin"});
+    XSFLIB_CHECK(!ReadArguments({"a.bin"}, var).options.seed);
+    Check(help.printed.result == -1 && help.printed.out.starts_with("usage: fake [options] <input> [<input> ...]\n") &&
+              help.printed.err.empty(),
+          "-h prints the help to stdout and stops before the next option: " + help.printed.err);
+    Check(version.printed.result == -1 && version.printed.out == "fake 1.2.3\n", "--version: " + version.printed.out);
+    Check(none.printed.result == 2 && none.printed.out.empty() && none.printed.err.starts_with("usage: fake "),
+          "without inputs, the help goes to stderr with exit code 2");
 
-    auto error = [&](std::vector<std::string> args)
+    // A bad command line gives exit code 2 and one error line.
+    auto error = [&](const std::vector<std::string>& args)
     {
-        args.insert(args.begin(), "fake");
-
-        return ErrorOf([&]() { ParseOptions<PerformOptions>(args, var); });
+        return ErrorOfArguments(args, var);
     };
-    XSFLIB_CHECK(error({"--bad"}) == "unknown option --bad");
-    XSFLIB_CHECK(error({"--loops"}) == "--loops requires a value");
-    XSFLIB_CHECK(error({"--loops", "two"}) == "--loops requires a number, not two");
-    XSFLIB_CHECK(error({"--seed", "0x100000000"}) == "--seed 0x100000000 is out of range");
-    XSFLIB_CHECK(error({"--seed", "-5"}) == "--seed requires a number, not -5");
-    XSFLIB_CHECK(error({"--seed", "99999999999x"}) == "--seed requires a number, not 99999999999x");
-    XSFLIB_CHECK(error({"--loops", "4294967296"}) == "--loops 4294967296 is out of range");
-    XSFLIB_CHECK(error({"--var", "3"}) == "--var requires N=V, not 3");
-    XSFLIB_CHECK(error({"--var", "32=1"}) == "--var 32=1 is out of range");
-    XSFLIB_CHECK(error({"--var", "1=32768"}) == "--var 1=32768 is out of range");
-    XSFLIB_CHECK(ErrorOf([]() { ParseOptions<PerformOptions>({"fake", "--var", "1=2"}, {}); }) ==
-                 "unknown option --var");
+    XSFLIB_CHECK(error({"--bad", "a.bin"}) == "2 error: unknown option --bad (see --help)\n");
+    XSFLIB_CHECK(error({"--loops"}) == "2 error: --loops requires a value\n");
+    XSFLIB_CHECK(error({"--var"}) == "2 error: --var requires a value\n");
+    XSFLIB_CHECK(error({"--loops", "two", "a.bin"}) == "2 error: --loops requires a number, not two\n");
+    XSFLIB_CHECK(error({"--seed", "0x100000000", "a.bin"}) == "2 error: --seed 0x100000000 is out of range\n");
+    XSFLIB_CHECK(error({"--seed", "-5", "a.bin"}) == "2 error: --seed requires a number, not -5\n");
+    XSFLIB_CHECK(error({"--seed", "99999999999x"}) == "2 error: --seed requires a number, not 99999999999x\n");
+    XSFLIB_CHECK(error({"--loops", "4294967296"}) == "2 error: --loops 4294967296 is out of range\n");
+    XSFLIB_CHECK(error({"--var", "3"}) == "2 error: --var requires N=V, not 3\n");
+    XSFLIB_CHECK(error({"--var", "32=1"}) == "2 error: --var 32=1 is out of range\n");
+    XSFLIB_CHECK(error({"--var", "1=32768"}) == "2 error: --var 1=32768 is out of range\n");
+    XSFLIB_CHECK(error({"-o", "out", "a.bin", "b.bin"}) == "2 error: -o requires a single input\n");
+
+    // A pattern that isn't a regular expression is a bad value. The reason comes from the C++ library: its text
+    // differs between libraries, but it starts in lower case and has no final period.
+    const std::string bad_pattern = error({"--only", "(", "a.bin"});
+    const std::string kPatternError = "2 error: --only: not a valid regular expression (";
+    const char first = bad_pattern.size() > kPatternError.size() ? bad_pattern[kPatternError.size()] : '\0';
+    Check(bad_pattern.starts_with(kPatternError) && bad_pattern.ends_with(")\n") && first == AsciiLower(first) &&
+              !bad_pattern.ends_with(".)\n"),
+          "a bad --only pattern: " + bad_pattern);
+    XSFLIB_CHECK(ErrorOfArguments({"--var", "1=2", "a.bin"}, {}) == "2 error: unknown option --var (see --help)\n");
+}
+
+// check_options gets the options once the command line is read. An error that it throws gives exit code 2.
+void TestCheckOptions()
+{
+    std::vector<std::string> checked;
+    const auto keep = [&checked](const Options<PerformOptions>& options)
+    {
+        checked = options.archives;
+    };
+    const auto refuse = [](const Options<PerformOptions>&)
+    {
+        throw std::runtime_error("--list and --loops don't go together");
+    };
+
+    const Read kept = ReadArguments({"a.bin"}, {}, keep);
+    const Read refused = ReadArguments({"a.bin"}, {}, refuse);
+
+    XSFLIB_CHECK(kept.printed.result == 0 && checked == std::vector<std::string>{"a.bin"});
+    XSFLIB_CHECK(refused.printed.result == 2 && refused.printed.err == "error: --list and --loops don't go together\n");
 }
 
 void TestVoicesOption()
@@ -372,24 +450,24 @@ void TestVoicesOption()
     const OptionHandler<PerformOptions> voices = VoicesOption<PerformOptions>;
     auto parse = [&](const std::string& value)
     {
-        return ParseOptions<PerformOptions>({"fake", "--voices", value}, voices).perform.voice_limit;
+        return ReadArguments({"--voices", value, "a.bin"}, voices).options.perform.voice_limit;
     };
     auto error = [&](const std::string& value)
     {
-        return ErrorOf([&]() { parse(value); });
+        return ErrorOfArguments({"--voices", value, "a.bin"}, voices);
     };
 
     XSFLIB_CHECK(parse("78") == 78 && parse("0x60") == 96 && parse("1024") == 1024);
     XSFLIB_CHECK(parse("off") == 0);
-    XSFLIB_CHECK(ParseOptions<PerformOptions>({"fake"}, voices).perform.voice_limit == 0);
-    XSFLIB_CHECK(error("0") == "--voices 0 is out of range");
-    XSFLIB_CHECK(error("1025") == "--voices 1025 is out of range");
-    XSFLIB_CHECK(error("all") == "--voices requires a number or off, not all");
+    XSFLIB_CHECK(ReadArguments({"a.bin"}, voices).options.perform.voice_limit == 0);
+    XSFLIB_CHECK(error("0") == "2 error: --voices 0 is out of range\n");
+    XSFLIB_CHECK(error("1025") == "2 error: --voices 1025 is out of range\n");
+    XSFLIB_CHECK(error("all") == "2 error: --voices requires a number or off, not all\n");
 }
 
 // --fix-driver-bugs sets the known bugs to their fixes, for options with a member known_bugs. By default the bugs
 // follow the mode, which a conversion resolves as the console's: every bug plays. Options without the member take the
-// option and change nothing, so that every program that parses its command line a second time accepts it.
+// option and change nothing.
 void TestFixDriverBugs()
 {
     struct NoKnownBugs
@@ -398,18 +476,49 @@ void TestFixDriverBugs()
         uint32_t seed = 0;
     };
 
-    const Options<PerformOptions> fixed = ParseOptions<PerformOptions>({"fake", "--fix-driver-bugs", "a.bin"}, {});
-    const Options<PerformOptions> plain = ParseOptions<PerformOptions>({"fake", "a.bin"}, {});
-    const Options<NoKnownBugs> other = ParseOptions<NoKnownBugs>({"fake", "--fix-driver-bugs", "a.bin"}, {});
+    const Read fixed = ReadArguments({"--fix-driver-bugs", "a.bin"}, {});
+    const Read plain = ReadArguments({"a.bin"}, {});
+    xsflib::testing::CommandLine line("fake", {"--fix-driver-bugs"});
+    int i = 1;
+    xsflib::cli::OptionValue value(line.Argc(), line.Argv(), i);
+    OptionReader reader("--fix-driver-bugs", value);
+    Options<NoKnownBugs> other;
+    const bool taken = TakeOption<NoKnownBugs>("--fix-driver-bugs", reader, other, {});
 
-    XSFLIB_CHECK(fixed.perform.known_bugs == xsflib::KnownBugSetting::kFix);
-    XSFLIB_CHECK(fixed.archives == std::vector<std::string>{"a.bin"});
-    XSFLIB_CHECK(plain.perform.known_bugs == xsflib::KnownBugSetting::kFollowMode);
-    XSFLIB_CHECK(xsflib::KnownBugs(plain.perform.known_bugs, false) == xsflib::KnownBugs());
-    XSFLIB_CHECK(other.archives == std::vector<std::string>{"a.bin"} && other.perform.loops == 1);
+    XSFLIB_CHECK(fixed.options.perform.known_bugs == xsflib::KnownBugSetting::kFix);
+    XSFLIB_CHECK(fixed.options.archives == std::vector<std::string>{"a.bin"});
+    XSFLIB_CHECK(plain.options.perform.known_bugs == xsflib::KnownBugSetting::kFollowMode);
+    XSFLIB_CHECK(xsflib::KnownBugs(plain.options.perform.known_bugs, false) == xsflib::KnownBugs());
+    XSFLIB_CHECK(taken && other.perform.loops == 1);
 }
 
-// A performance lists each fixed bug once, in the order first played.
+// OptionsWithPerform gives another converter's options the frame's options, and the options to play a sequence that
+// both have. --seed carries over only when the command line gives it.
+void TestOptionsWithPerform()
+{
+    struct OtherPerform
+    {
+        int loops = 1;
+        uint32_t seed = 0;
+        int voice_limit = 0;
+        int ports = 7;
+    };
+
+    const OptionHandler<PerformOptions> voices = VoicesOption<PerformOptions>;
+    const Read given =
+        ReadArguments({"--loops", "3", "--seed", "5", "--voices", "8", "--list", "-o", "out", "a.bin"}, voices);
+    const Read plain = ReadArguments({"a.bin"}, voices);
+
+    const Options<OtherPerform> converted = OptionsWithPerform<OtherPerform>(given.options);
+    const Options<OtherPerform> defaults = OptionsWithPerform<OtherPerform>(plain.options);
+
+    XSFLIB_CHECK(converted.archives == std::vector<std::string>{"a.bin"} && converted.output == "out" &&
+                 converted.list);
+    XSFLIB_CHECK(converted.perform.loops == 3 && converted.perform.seed == 5 && converted.perform.voice_limit == 8);
+    XSFLIB_CHECK(converted.perform.ports == 7);
+    XSFLIB_CHECK(plain.options.perform.seed == 0x12345678 && defaults.perform.seed == 0 && !defaults.seed);
+}
+
 void TestFixedBugs()
 {
     constexpr xsflib::KnownBug kWrap{.id = "xyz-wrap", .console = "XYZ", .driver = "XYZ", .description = "A wrap."};
@@ -429,14 +538,14 @@ void TestArchiveOptions()
     // --voices is an option only where the console has a voice count. The program's options still follow.
     ArchiveConverter<ntdlib::sar::SoundArchive> c;
     const OptionHandler<PerformOptions> options = ArchiveOptions(c);
-    const std::vector<std::string> kArgs = {"fake", "--voices", "78", "--var", "1=2"};
+    const std::vector<std::string> kArgs = {"--voices", "78", "--var", "1=2", "a.bin"};
 
-    const std::string unknown = ErrorOf([&]() { ParseOptions<PerformOptions>(kArgs, options); });
+    const std::string unknown = ErrorOfArguments(kArgs, options);
     c.settings.voice_limit = 96;
-    const Options<PerformOptions> o = ParseOptions<PerformOptions>(kArgs, options);
+    const Read o = ReadArguments(kArgs, options);
 
-    XSFLIB_CHECK(unknown == "unknown option --voices");
-    XSFLIB_CHECK(o.perform.voice_limit == 78 && o.perform.variables.at(1) == 2);
+    XSFLIB_CHECK(unknown == "2 error: unknown option --voices (see --help)\n");
+    XSFLIB_CHECK(o.options.perform.voice_limit == 78 && o.options.perform.variables.at(1) == 2);
 }
 
 void TestSwitchHasNoVoices()
@@ -487,6 +596,37 @@ void TestNotConverted()
     Check(!fs::exists(out / "alone.mid"), "a sequence that isn't converted writes nothing");
 }
 
+void TestSequenceMessages()
+{
+    // The lines of a sequence with a warning, one that fails and one that isn't converted, with and without --quiet.
+    const TempFolder folder("sequence_export_frame_test");
+    const fs::path input = folder.Path() / "game.txt";
+    WriteFile(input, std::string("warned\nbad\nalone\n"));
+    FakeConverter fake;
+    const auto run = [&folder, &fake](const std::vector<std::string>& args)
+    {
+        const auto call = [&args, &fake]
+        {
+            return Run(args, fake.converter);
+        };
+
+        return xsflib::testing::Capture(folder.Path(), call);
+    };
+
+    const xsflib::testing::Printed quiet = run({"fake", "--quiet", "-o", Utf8(folder.Path() / "quiet"), Utf8(input)});
+    const xsflib::testing::Printed loud = run({"fake", "-o", Utf8(folder.Path() / "loud"), Utf8(input)});
+
+    const std::string failed = "error: bad: can't convert it\n";
+    const std::string alone = "warning: alone: not converted: needs another input\n";
+    Check(quiet.result == 1 && loud.result == 1, "the sequence that fails makes the exit status 1");
+    Check(quiet.out.empty(), "--quiet prints nothing on stdout");
+    Check(quiet.err == "warning: warned: a warning\n" + failed + alone,
+          "--quiet prints a sequence's warning, the failure and the sequence that isn't converted on stderr");
+    Check(loud.out.find("      warning: a warning\n") != std::string::npos,
+          "without --quiet, a sequence's warning goes under its line on stdout");
+    Check(loud.err == failed + alone, "without --quiet, stderr has the failure and the sequence that isn't converted");
+}
+
 void TestBatchInputs()
 {
     const TempFolder folder("sequence_export_frame_test");
@@ -496,19 +636,37 @@ void TestBatchInputs()
     WriteFile(b, std::string("Two\n"));
     FakeConverter fake;
 
+    const auto run = [&folder, &fake](const std::vector<std::string>& args)
+    {
+        const auto call = [&args, &fake]
+        {
+            return Run(args, fake.converter);
+        };
+
+        return xsflib::testing::Capture(folder.Path() / "x.a.messages", call);
+    };
+    fs::create_directories(folder.Path() / "x.a.messages");
+    const std::string none_path = Utf8(folder.Path() / "none");
+
     const int collision = Run({"fake", "--quiet", Utf8(a), Utf8(b)}, fake.converter);
-    const int missing = Run({"fake", "--quiet", Utf8(folder.Path() / "none")}, fake.converter);
-    const int is_folder = Run({"fake", "--quiet", Utf8(folder.Path())}, fake.converter);
-    const int listed = Run({"fake", "--list", "--only", "^T", Utf8(b)}, fake.converter);
-    const int none = Run({"fake", "--quiet", "--only", "^Z", Utf8(b)}, fake.converter);
-    const std::string several = ErrorOf([&]() { Run({"fake", "-o", "out", Utf8(a), Utf8(b)}, fake.converter); });
+    const xsflib::testing::Printed missing = run({"fake", "--quiet", none_path});
+    const xsflib::testing::Printed is_folder = run({"fake", "--quiet", Utf8(folder.Path() / "x.a.messages")});
+    const xsflib::testing::Printed listed = run({"fake", "--list", "--only", "^T", Utf8(b)});
+    const xsflib::testing::Printed none = run({"fake", "--quiet", "--only", "^Z", Utf8(b)});
+    const xsflib::testing::Printed several = run({"fake", "-o", "out", Utf8(a), Utf8(b)});
 
     Check(collision == 1, "an input whose output folder another input took fails");
     Check(Text(ReadFile(folder.Path() / "x_fake" / "One.mid")) == "MIDI One", "the first input still converts");
     Check(!fs::exists(folder.Path() / "x_fake" / "Two.mid"), "the second input writes nothing");
-    Check(missing == 1 && is_folder == 1 && listed == 0 && none == 1, "missing, folder, --list and --only inputs");
-    Check(several == "--output requires a single input. Otherwise, output goes in a folder beside each input.",
-          "--output with several inputs: " + several);
+    Check(missing.result == 1 && missing.err == "error: " + none_path + ": can't read it\n",
+          "an input that can't be read: " + missing.err);
+    Check(is_folder.result == 1 &&
+              is_folder.err == "error: " + Utf8(folder.Path() / "x.a.messages") + ": a folder, not a list of names\n",
+          "a folder that the converter doesn't read: " + is_folder.err);
+    Check(listed.result == 0 && listed.out == "Two\n" && listed.err.empty(), "--list prints to stdout: " + listed.out);
+    Check(none.result == 1 && none.err == "error: x.b: no sequences match\n", "--only matches nothing: " + none.err);
+    Check(several.result == 2 && several.err == "error: -o requires a single input\n",
+          "-o with several inputs: " + several.err);
     Check(Run({"fake", "--version"}, fake.converter) == 0 && Run({"fake"}, fake.converter) == 2, "--version and usage");
     Check(fake.before_inputs == 5, "the hook runs for each run with inputs, after the options are checked");
 }
@@ -712,6 +870,7 @@ void TestArchiveConverters()
               sar.sequences(*sar_archive)[0].name == "SEQ",
           "a converter of CSAR, FSAR and BFSAR archives lists their sequences");
     Check(!sar.open(folder.Path() / "missing.bcsar", "missing.bcsar"), "a missing CSAR archive opens nothing");
+    Check(sar.folder_message == "a folder, not a sound archive", "the error for a folder: " + sar.folder_message);
 
     ArchiveConverter<ntdlib::rsar::SoundArchive> rsar_converter;
     const Converter<PerformOptions, ntdlib::rsar::SoundArchive, Conversion> rsar = MakeArchiveConverter(rsar_converter);
@@ -842,64 +1001,80 @@ void TestConvertingLines()
           "an empty selection gives no line");
 }
 
-// The help that UsageText puts together, with a program's lines and wording.
+// The help that UsageText puts together, with a program's paragraphs and options, in the layout of xsflib's
+// docs/command-line.md: the usage line, the paragraphs, the paragraph of the frame, then the options in their order.
 void TestUsage()
 {
     ArchiveConverter<ntdlib::sar::SoundArchive> c;
     c.program = "xyz2midi";
-    c.description = "xyz2midi: convert sound archive sequences (.bxsar) to MIDI.\n";
+    c.description = {"xyz2midi converts the sequences of sound archives (.bxsar) to MIDI."};
     c.extension = ".bxsar";
+
     const std::string text = UsageText(c);
 
-    Check(text.starts_with("xyz2midi: convert sound archive sequences (.bxsar) to MIDI.\n"
-                           "\n"
-                           "usage: xyz2midi [options] <archive.bxsar> [<archive.bxsar> ...]\n"),
-          "the description, then the usage line: " + text);
-    Check(text.find("<archive name>_xyz2midi\nbeside the archive. You can also drop archives onto xyz2midi.exe on "
-                    "Windows\nor Xyz2midi.app on macOS.\n") != std::string::npos,
-          "the output folder, the program and the app take the name");
-    Check(text.find("options:\n"
-                    "  --output DIR   write to DIR (one archive only)\n"
-                    "  --only REGEX   convert matching sequence names (for example --only BGM)\n"
-                    "  --loops N") != std::string::npos,
-          "the --output and --only lines for archives, before --loops");
-    Check(text.find(std::string(kLoopsHelp) + std::string(kFixDriverBugsHelp) + "  --seed N") != std::string::npos,
-          "the --fix-driver-bugs lines after --loops");
-    Check(text.find("  --seed N       initial game PRNG state (default 0x12345678)\n") != std::string::npos,
-          "the --seed line's default wording");
-    Check(text.find("repeat for more variables\n  --list") != std::string::npos, "no extra options");
-    Check(text.ends_with("  --version      show the version\n"), "the last line");
+    Check(text ==
+              "usage: xyz2midi [options] <archive.bxsar> [<archive.bxsar> ...]\n"
+              "\n"
+              "xyz2midi converts the sequences of sound archives (.bxsar) to MIDI.\n"
+              "\n"
+              "Each sequence gets <name>.mid, <name>.sf2 and an SFZ file for each track in\n"
+              "sfz/<name>. Shared samples go in sfz/samples. The files go in a folder next to\n"
+              "the input, named after it with \"_xyz2midi\" added. You can also drop files on\n"
+              "xyz2midi.exe on Windows or Xyz2midi.app on macOS.\n"
+              "\n"
+              "options:\n"
+              "  -o, --output DIR   put the files in DIR (one archive only)\n"
+              "  --only REGEX       convert only the sequences whose name matches (for example\n"
+              "                     --only BGM)\n"
+              "  --loops N          repeat the main loop N times (default 1); MIDI loop markers\n"
+              "                     are included for players that support them\n"
+              "  --fix-driver-bugs  fix the known bugs of the game's sound driver (default:\n"
+              "                     convert them as the game plays them)\n"
+              "  --seed N           initial game PRNG state (default 0x12345678)\n"
+              "  --var N=V          set variable N (0-15 player, 16-31 global) to V before each\n"
+              "                     sequence starts; repeat for more variables\n"
+              "  --list             list the sequences, then stop\n"
+              "  -q, --quiet        print errors and warnings only\n"
+              "  --version          show the version\n"
+              "  -h, --help         show this help\n",
+          "the help of a converter of sound archives:\n" + text);
 
-    c.seed_option = "initial game random state (default 0x12345678)";
-    c.extra_options = "  --xyz FILE     read FILE\n";
-    const std::string worded = UsageText(c);
-
-    Check(worded.find("  --seed N       initial game random state (default 0x12345678)\n") != std::string::npos,
-          "the program's wording of --seed");
-    Check(worded.find("repeat for more variables\n  --xyz FILE     read FILE\n  --list") != std::string::npos,
-          "the extra options after --var");
-
+    c.seed_help = "initial game random state (default 0x12345678)";
+    c.options = {{"--xyz FILE", "read FILE"}};
     c.settings.voice_limit = 24;
     const std::string voices = UsageText(c);
 
-    Check(voices.find("repeat for more variables\n"
-                      "  --voices N     drop the notes that the game drops for lack of a voice,\n"
-                      "                 with N voices (the game has 24 unless it sets another\n"
-                      "                 count). The result only approximates the game.\n"
-                      "  --voices off   keep every note (default)\n"
-                      "  --xyz FILE     read FILE\n") != std::string::npos,
-          "the --voices lines with the console's count, before the extra options");
+    Check(voices.find("  --seed N           initial game random state (default 0x12345678)\n"
+                      "  --var N=V          set variable N (0-15 player, 16-31 global) to V before each\n"
+                      "                     sequence starts; repeat for more variables\n"
+                      "  --voices N         drop the notes that the game drops for lack of a voice,\n"
+                      "                     with N voices (the game has 24 unless it sets another\n"
+                      "                     count). The result only approximates the game.\n"
+                      "  --voices off       keep every note (default)\n"
+                      "  --xyz FILE         read FILE\n"
+                      "  --list") != std::string::npos,
+          "the program's --seed, then --var, the --voices lines with the console's count and the program's options: " +
+              voices);
 }
 
-// The help lines of --output and --only take the program's word for an input and its example of a pattern.
-void TestOutputOnlyHelp()
+// The help of a converter that isn't of sound archives takes the program's words for its inputs and its example of a
+// pattern.
+void TestHelpOf()
 {
-    const std::string text = OutputOnlyHelp("image or set", "0x19");
+    FakeConverter fake;
+    fake.converter.usage_inputs = "<image or set> [...]";
+    fake.converter.input_help = "image or set";
+    fake.converter.only_example = "0x19";
 
-    Check(text ==
-              "  --output DIR   write to DIR (one image or set only)\n"
-              "  --only REGEX   convert matching sequence names (for example --only 0x19)\n",
-          "the two lines: " + text);
+    const std::string text = HelpOf(fake.converter);
+
+    Check(text.starts_with("usage: fake [options] <image or set> [...]\n\nfake converts the lines of a text file.\n"),
+          "the usage line and the description: " + text);
+    Check(text.find("put the files in DIR (one image or set only)\n") != std::string::npos &&
+              text.find("(for example\n                     --only 0x19)") != std::string::npos,
+          "the inputs of -o and the example of --only: " + text);
+    Check(text.find("--var") == std::string::npos && text.find("Fake.app on macOS.") != std::string::npos,
+          "no --var without the program's help of it, and the app's name: " + text);
 }
 
 } // namespace
@@ -912,13 +1087,16 @@ int main()
     TestGroupFilesInSarcs();
     TestGroupFilesOfThe3ds();
     TestOptions();
+    TestCheckOptions();
     TestVoicesOption();
     TestFixDriverBugs();
+    TestOptionsWithPerform();
     TestFixedBugs();
     TestArchiveOptions();
     TestSwitchHasNoVoices();
     TestBatch();
     TestNotConverted();
+    TestSequenceMessages();
     TestBatchInputs();
     TestFolderInputs();
     TestFolderInputThroughALink();
@@ -930,7 +1108,7 @@ int main()
     TestRunMain();
     TestConvertingLines();
     TestUsage();
-    TestOutputOnlyHelp();
+    TestHelpOf();
 
     return xsflib::testing::Summary("frame");
 }

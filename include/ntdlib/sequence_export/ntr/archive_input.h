@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/cli/help.h"
+
 #include "ntdlib/ntr/archive_player.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/sdat/formats.h"
@@ -71,12 +73,12 @@ struct ArchiveConverter
     std::string program;      // the program's name, such as "xyz2midi"
     std::string version_line; // what --version prints, such as "xyz2midi 1.0.0"
 
-    // What the program does, in lines that end with a newline, at the start of the help.
-    std::string description;
+    // The paragraphs that describe what the program does, after the usage line of the help. The help adds a paragraph
+    // on the output folders of an image.
+    std::vector<std::string> description;
 
-    // The lines of the help for the program's options (`option`), each ending with a newline. They come after the
-    // --var lines.
-    std::string extra_options;
+    // The help of the program's options (`option`). They come after --var and --dse-model.
+    std::vector<xsflib::cli::HelpOption> options;
 
     // Reads the program's options. Every program on the frame takes --var.
     OptionHandler<PerformOptions> option = VarOption<PerformOptions>;
@@ -110,7 +112,8 @@ struct ArchiveInput
     std::size_t index_in_file = 0;
 };
 
-// The help of `archive_converter`: its description, the usage line, where the files go, and the options.
+// The help of `archive_converter`, in the frame's layout (HelpOf): the usage line, its description, where the files
+// go, and the options.
 std::string UsageText(const ArchiveConverter& archive_converter);
 
 // The conversions of `input`: each of its sequences, followed by the arrangements that `archive_converter` gives it.

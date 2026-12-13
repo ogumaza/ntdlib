@@ -4,10 +4,10 @@
 // conversion, envelopes, filters, mixes to the TV and the GamePad, several priorities, changes made between frames and
 // inside the frame callback, protection, the final-mix callback, the upsample stage and a remix matrix, at both
 // renderer rates) must give the samples recorded for them at every stage. A hash of each stage's samples is compared
-// with the hash in cafe_ax_test_hashes.h. The scenarios and their runner are in cafe_ax_scenarios.h. The rest of the
-// test checks particular behaviours: the ADPCM history at a voice's start and at its loop, a one-shot voice's last
-// sample, the interpolation, the 4-tap filters, the low-pass filter, both GamePads, each device's upsample stage, the
-// aux buses' timing, a host's peaks of their returns, the FIR upsampler and AXGetVoiceLoopCount.
+// with the hash in cafe_ax_test_hashes.h. The scenarios and their runner are in ntdlib/testing/cafe_ax_scenarios.h. The
+// rest of the test checks particular behaviours: the ADPCM history at a voice's start and at its loop, a one-shot
+// voice's last sample, the interpolation, the 4-tap filters, the low-pass filter, both GamePads, each device's upsample
+// stage, the aux buses' timing, a host's peaks of their returns, the FIR upsampler and AXGetVoiceLoopCount.
 //
 // usage: ntdlib_cafe_ax_test [--dump <folder>]
 //   --dump writes each scenario's stage lines.
@@ -27,7 +27,6 @@
 
 #include "xsflib/testing/check.h"
 
-#include "cafe_ax_scenarios.h"
 #include "cafe_ax_test_hashes.h"
 #include "ntdlib/ax/ax.h"
 #include "ntdlib/cafe/ax/memory.h"
@@ -36,6 +35,7 @@
 #include "ntdlib/cafe/ax/resample.h"
 #include "ntdlib/cafe/ax/system.h"
 #include "ntdlib/cafe/ax/voice.h"
+#include "ntdlib/testing/cafe_ax_scenarios.h"
 
 using xsflib::testing::Check;
 
@@ -48,10 +48,10 @@ using ntdlib::cafe::ax::Voice;
 
 namespace fs = std::filesystem;
 
-using ax_scenarios::Hash;
-using ax_scenarios::Runner;
-using ax_scenarios::Scenario;
-using ax_scenarios::Scenarios;
+using ntdlib::testing::ax_scenarios::Hash;
+using ntdlib::testing::ax_scenarios::Runner;
+using ntdlib::testing::ax_scenarios::Scenario;
+using ntdlib::testing::ax_scenarios::Scenarios;
 
 // One voice on the model, playing `bytes_` from 0x10000000 into the TV's left channel at unity, without rate
 // conversion.

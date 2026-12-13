@@ -14,9 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/jaudio/conductor.h"
 #include "ntdlib/jaudio1/calc.h"
 #include "ntdlib/jaudio1/channel.h"
-#include "ntdlib/jaudio1/conductor.h"
 #include "ntdlib/jaudio1/engine.h"
 #include "ntdlib/jaudio1/track.h"
 #include "ntdlib/jaudio2/dsp.h"
@@ -279,8 +279,10 @@ struct Engine::Model
     uint16_t standard_tempo = 120;
     bool odd_beat = false;
 
-    // An AutoBgm piece's conductor.
-    Owned<Conductor> conductor;
+    // An AutoBgm piece's conductor, and the generator that it draws from (PSSystem::oRandom). The generator starts from
+    // its value at the game's start.
+    Owned<ntdlib::jaudio::Conductor> conductor;
+    RandomFast conductor_random;
 
     // The effect on the effect sequence, or null for a piece of music.
     Owned<Effect> effect;

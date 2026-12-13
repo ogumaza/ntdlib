@@ -167,20 +167,6 @@ std::vector<Job> SelectSounds(const sar::SoundArchive& archive, const std::regex
 // Reports that no sound matched --only or --bgm, and returns the exit code (xsflib/rip/tool.h).
 using xsflib::rip::NoSoundMatches;
 
-// The sounds that a rip leaves out: those whose data isn't all there, and those that make no sound.
-struct Skipped
-{
-    std::size_t missing_data = 0;
-    std::size_t silent = 0;
-};
-
-// The jobs whose sounds have all their data (MissingData, with `options`) and a volume above 0 in the archive. A
-// sequence whose data isn't all there would play with missing instruments. A sound whose volume is 0 makes no sound:
-// the game's sound library multiplies everything the sound plays by that volume. Reports each sound that it leaves
-// out, and counts it in `skipped`.
-std::vector<Job> SkipIncomplete(const sar::SoundArchive& archive, std::vector<Job> jobs, const sar::Options& options,
-                                Skipped& skipped);
-
 // Loads the sound archive `bytes` of a rip, read from `path`, with the archive reader's `options`. Prints an error and
 // returns nothing when the archive can't be read. Warns that a truncated archive's sounds whose data is past its end
 // are skipped.
@@ -278,7 +264,7 @@ std::optional<FileChunk> FindGroupFile(const Paths& paths, const Read& read, con
 {
     for (const std::string& path : paths)
     {
-        if (!IsGroupFileName(ntdlib::FileNameOf(path), name, flavor))
+        if (!IsGroupFileName(xsflib::FileNameOf(path), name, flavor))
         {
             continue;
         }
@@ -346,6 +332,65 @@ std::vector<std::string> SarcsBeside(const Paths& paths, const std::string& arch
     std::ranges::sort(sarcs);
 
     return sarcs;
+}
+
+// The group files of the sound archive `archive_bytes` at `archive_path` in a game whose files are at `paths`, read
+// with `read`, a call (const std::string& path, std::vector<uint8_t>& data) -> bool. Each group file is found by its
+// file name anywhere among the paths (FindGroupFile). The group files in the SARC archives in the folder of the archive
+// (SarcsBeside) are searched too, while a group is missing (FindGroups). The archive is read with `options`, whose
+// flavor names the group files.
+template <typename FileChunk, typename Paths, typename Read>
+std::vector<FileChunk> GroupsOfGame(const std::vector<uint8_t>& archive_bytes, const std::string& archive_path,
+                                    const Paths& paths, const Read& read, const sar::Options& options)
+{
+    const auto find = [&paths, &read, &options](const std::string& name)
+    {
+        return FindGroupFile<FileChunk>(paths, read, name, options.flavor);
+    };
+    const auto list_sarcs = [&paths, &archive_path]
+    {
+        return SarcsBeside(paths, archive_path);
+    };
+
+    return FindGroups<FileChunk>(archive_bytes, find, options, list_sarcs, read);
+}
+
+// The group files of the sound archive `archive_bytes` in `folder`, the folder of a loose archive. Each group file is
+// found by its file name in `folder` or a folder below it, and kept at its path from `folder` (FindGroupFileIn). The
+// group files in the SARC archives in `folder` itself are searched too, by the order of their names' UTF-8 bytes, while
+// a group is missing (FindGroups). A group file in a SARC is kept at the SARC's name, a slash and its name in the SARC.
+// The archive is read with `options`, whose flavor names the group files.
+template <typename FileChunk>
+std::vector<FileChunk> GroupsInFolder(const std::vector<uint8_t>& archive_bytes, const std::filesystem::path& folder,
+                                      const sar::Options& options)
+{
+    namespace fs = std::filesystem;
+    const auto find = [&folder, &options](const std::string& name)
+    {
+        return FindGroupFileIn<FileChunk>(folder, name, options.flavor);
+    };
+    const auto list_sarcs = [&folder]
+    {
+        std::vector<std::string> sarcs;
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        {
+            if (it->path().extension() == ".sarc")
+            {
+                sarcs.push_back(xsflib::Utf8(it->path().filename()));
+            }
+        }
+
+        std::ranges::sort(sarcs);
+
+        return sarcs;
+    };
+    const auto read_sarc = [&folder](const std::string& name, std::vector<uint8_t>& bytes)
+    {
+        return xsflib::ReadFile(folder / xsflib::PathFromUtf8(name), bytes);
+    };
+
+    return FindGroups<FileChunk>(archive_bytes, find, options, list_sarcs, read_sarc);
 }
 
 // The part of a sound archive that a library holds: the archive's bytes, and the group files beside the archive that
@@ -460,7 +505,21 @@ struct SoundCounts
     std::size_t streams = 0;
 };
 
-SoundCounts CountSounds(const sar::SoundArchive& archive);
+// The numbers of the sounds of `archive`, a sar::SoundArchive or an rsar::SoundArchive, of each type.
+template <typename Archive>
+SoundCounts CountSounds(const Archive& archive)
+{
+    SoundCounts counts;
+    for (const auto& sound : archive.Sounds())
+    {
+        using Type = decltype(sound.type);
+        counts.sequences += sound.type == Type::kSequence;
+        counts.wave_sounds += sound.type == Type::kWaveSound;
+        counts.streams += sound.type == Type::kStream;
+    }
+
+    return counts;
+}
 
 // The archive that a game mode's library holds for the sequence sounds `sounds`. The game's sound library reads the
 // archive's header and its INFO block. For each sound that it loads, it then reads the files that the sound plays: the
@@ -525,14 +584,30 @@ std::vector<uint8_t> BuildArchiveLibrary(const typename Format::FileChunk& archi
     return program.WritePsf(Format::kPsfVersion, descriptor.Serialize(), tags);
 }
 
+// The ID that a mini of `Format` gives sound `index` in its SND chunk: Format::SoundId(index) where the format has one,
+// such as the plain index of an RSAR sound, and the item ID of the sound in a CSAR or an FSAR otherwise.
+template <typename Format>
+uint32_t SoundItemId(uint32_t index)
+{
+    if constexpr (requires { Format::SoundId(index); })
+    {
+        return Format::SoundId(index);
+    }
+    else
+    {
+        return kSoundItem << 24 | index;
+    }
+}
+
 // A mini that plays sound `index` from the library `lib_name`, with `reserved` as its reserved area. A descriptor
-// there takes the place of the library's. Rips of the 3DS's sound archives build their minis with it too.
+// there takes the place of the library's. Rips of the 3DS's sound archives build their minis with it too. The SND
+// chunk names the sound by SoundItemId.
 template <typename Format>
 std::vector<uint8_t> BuildMini(uint32_t index, const std::string& lib_name, xsflib::psf::Tags tags,
                                const std::vector<uint8_t>& reserved = {})
 {
     typename Format::ProgramBuilder program;
-    program.AddSound(kSoundItem << 24 | index);
+    program.AddSound(SoundItemId<Format>(index));
     tags["_lib"] = lib_name;
 
     return program.WritePsf(Format::kPsfVersion, reserved, tags);
@@ -548,7 +623,7 @@ std::vector<uint8_t> BuildMiniOfSounds(std::span<const uint32_t> indices, const 
     std::vector<uint32_t> ids;
     for (const uint32_t index : indices)
     {
-        ids.push_back(kSoundItem << 24 | index);
+        ids.push_back(SoundItemId<Format>(index));
     }
 
     typename Format::ProgramBuilder program;

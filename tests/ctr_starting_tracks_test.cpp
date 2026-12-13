@@ -19,6 +19,7 @@ namespace
 {
 
 using ntdlib::ctr::snd::BankArrangements;
+using ntdlib::ctr::snd::HasSequenceStarts;
 using ntdlib::ctr::snd::kNoBank;
 using ntdlib::ctr::snd::SequenceArrangement;
 using ntdlib::ctr::snd::SequenceArrangements;
@@ -627,6 +628,15 @@ void TestUnlisted()
     CheckStart("C3FDB98E65E6143D76E6D971CFAAAC058455300D", "NA_BGM_RONRON", {});
 }
 
+// Three archives with starts and two without. The archive of Luigi's Mansion (03cdddad) is in the table of the games'
+// effects but has no start.
+void TestHasSequenceStarts()
+{
+    XSFLIB_CHECK(HasSequenceStarts(kOcarinaOfTime3D) && HasSequenceStarts(kHappyHomeDesignerOld) &&
+                 HasSequenceStarts(kMarioKart7));
+    XSFLIB_CHECK(!HasSequenceStarts("03cdddad0cb59b6f90dd7cc6727873701f4300b9") && !HasSequenceStarts(""));
+}
+
 } // namespace
 
 int main()
@@ -635,6 +645,7 @@ int main()
                                     []
                                     {
                                         TestSilencedTracks();
+                                        TestHasSequenceStarts();
                                         TestMutedTracks();
                                         TestSystemTitles();
                                         TestNamePrefix();

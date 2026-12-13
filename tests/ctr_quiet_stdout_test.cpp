@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-// Checks SilenceStdout with stdout closed. No game data needed.
+// Checks SilenceStdout with stdout closed, and the stream on the old stdout that it returns. No game data needed.
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 
+#include "xsflib/testing/capture.h"
 #include "xsflib/testing/check.h"
 #include "xsflib/testing/temp_folder.h"
 
@@ -51,11 +52,41 @@ void TestStdoutClosed()
 #endif
 }
 
+// SilenceStdout returns a stream on what stdout was before. Text written there reaches it, and text written to stdout
+// doesn't. The test sends stdout to a file first.
+void TestOldStdout()
+{
+#if !defined(_WIN32)
+    const TempFolder folder("ntdlib_ctr_quiet_stdout_test");
+    const std::filesystem::path path = folder.Path() / "stdout.txt";
+    std::fflush(stdout);
+    const int saved = dup(1);
+    const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    dup2(file, 1);
+    close(file);
+
+    std::FILE* old = ntdlib::ctr::SilenceStdout();
+    std::printf("text on stdout\n");
+    std::fflush(stdout);
+    if (old != nullptr)
+    {
+        std::fprintf(old, "asked-for output\n");
+        std::fclose(old);
+    }
+    dup2(saved, 1);
+    close(saved);
+
+    XSFLIB_CHECK(old != nullptr);
+    XSFLIB_CHECK(ReadText(path) == "asked-for output\n");
+#endif
+}
+
 } // namespace
 
 int main()
 {
     TestStdoutClosed();
+    TestOldStdout();
 
     return Summary("ctr quiet stdout");
 }

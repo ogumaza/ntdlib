@@ -74,11 +74,8 @@ Performer::Performer(const SequenceSound& sound, BankSet& banks, const PerformOp
     fade_ = sound.fade_in > 0 ? 0.0f : 1.0f;
     if (sound.conductor)
     {
-        for (const ConductorTrack& track : sound.conductor->tracks)
-        {
-            conductor_tracks_.push_back(
-                {.module = 0xff, .modules = std::vector<ConductorModuleState>(track.modules.size())});
-        }
+        // A fault of the conductor or of the piece's calls to it fails the conversion.
+        conductor_.emplace(*sound.conductor, ntdlib::jaudio::ConductorRules{.strict = true});
     }
 }
 
@@ -640,6 +637,16 @@ void Performer::SetFinishedLength()
 
 bool Performer::Advance()
 {
+    // The children that the game turns on (SequenceSound::turned_on_children).
+    for (Track& tr : tracks_)
+    {
+        if (tr.open && tr.turn_on_subframe && subframe_ >= *tr.turn_on_subframe)
+        {
+            tr.muted = false;
+            tr.turn_on_subframe.reset();
+        }
+    }
+
     // The game's writes by section (SequenceSound::status_by_section). The root track is track 0.
     if (!sound_.status_by_section.empty())
     {

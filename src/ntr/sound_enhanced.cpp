@@ -242,8 +242,8 @@ std::array<float, 2> SoundUnit::Gains(int index) const
     // The volume, the divider and the pan of Sides, on the scale of the mixer's 16.8 bits.
     const ChannelControl settings = ControlOf(index);
     const float scale =
-        static_cast<float>(Factor(settings.volume)) / static_cast<float>(64 << kDivisorShifts[settings.divider]);
-    const int32_t pan = Factor(settings.pan);
+        static_cast<float>(VolumeFactor(settings.volume)) / static_cast<float>(64 << kDivisorShifts[settings.divider]);
+    const int32_t pan = VolumeFactor(settings.pan);
     return {scale * static_cast<float>(128 - pan), scale * static_cast<float>(pan)};
 }
 
@@ -400,7 +400,7 @@ void SoundUnit::MixEnhanced()
     }
 
     const float master_target =
-        (sound_control & kMasterEnable) ? static_cast<float>(Factor(sound_control & 0x7F)) : 0.0f;
+        (sound_control & kMasterEnable) ? static_cast<float>(VolumeFactor(sound_control & 0x7F)) : 0.0f;
     std::array<float, 2> master = {enhanced.master, enhanced.master};
     std::array<float, 2> master_targets = {enhanced.master_target, enhanced.master_target};
     std::array<float, 2> master_slopes = {enhanced.master_slope, enhanced.master_slope};

@@ -457,11 +457,29 @@ bool HasReverbOnBusA(const AuxEffectLists& buses)
     return std::ranges::any_of(buses[0], &AuxEffect::IsReverb);
 }
 
+std::span<const GameEffects> GameEffectsTable()
+{
+    return GameEntries();
+}
+
 const GameEffects* FindGameEffects(uint64_t program_id)
 {
     for (const GameEffects& entry : GameEntries())
     {
         if (std::ranges::find(entry.program_ids, program_id) != entry.program_ids.end())
+        {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
+
+const GameEffects* FindGameEffectsOfArchive(std::string_view archive_sha1)
+{
+    for (const GameEffects& entry : GameEntries())
+    {
+        if (std::ranges::find(entry.archive_sha1s, archive_sha1) != entry.archive_sha1s.end())
         {
             return &entry;
         }
@@ -522,6 +540,19 @@ const ArchiveEffects* FindOtherBuild(const sar::SoundArchive& archive, std::stri
     return nullptr;
 }
 
+std::string_view ArchiveSha1Of(const ArchiveEffects& effects)
+{
+    for (const ArchiveEntry& entry : ArchiveEntries())
+    {
+        if (&entry.effects == &effects)
+        {
+            return entry.sha1;
+        }
+    }
+
+    return {};
+}
+
 const AuxEffectLists* EffectsWhilePlaying(std::string_view archive_sha1, std::string_view label, uint8_t game_effect)
 {
     if (const ArchiveEffects* effects = FindArchiveEffects(archive_sha1))
@@ -538,15 +569,9 @@ const AuxEffectLists* EffectsWhilePlaying(std::string_view archive_sha1, std::st
         return &effects->buses;
     }
 
-    for (const GameEffects& entry : GameEntries())
-    {
-        if (std::ranges::find(entry.archive_sha1s, archive_sha1) != entry.archive_sha1s.end())
-        {
-            return &entry.buses;
-        }
-    }
+    const GameEffects* game = FindGameEffectsOfArchive(archive_sha1);
 
-    return nullptr;
+    return game ? &game->buses : nullptr;
 }
 
 } // namespace ntdlib::ctr::snd

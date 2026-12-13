@@ -19,10 +19,10 @@
 
 #include "xsflib/binary.h"
 #include "xsflib/bytes.h"
+#include "xsflib/files.h"
 
 #include "ntdlib/disc/cx.h"
 #include "ntdlib/disc/error.h"
-#include "ntdlib/file_paths.h"
 #include "ntdlib/inis/game.h"
 #include "ntdlib/lzo1x.h"
 #include "ntdlib/ntr/rom.h"
@@ -141,7 +141,7 @@ std::string SeriesOf(const std::string& stage)
 ChartName NameOf(const std::string& path)
 {
     ChartName chart{.path = path};
-    const std::string file = FileNameOf(path);
+    const std::string file = xsflib::FileNameOf(path);
     chart.name = file.substr(0, file.find(kChartExtension));
     const std::size_t split = chart.name.rfind('_');
     if (chart.name.starts_with(kDemoStage) || split == std::string::npos)
@@ -439,7 +439,7 @@ ListSongs ListsOf(const ntr::Rom& rom, const Game& game, const sdat::Archive& ar
     {
         const BgmList list = ReadBgmList(FileOf(rom, path));
         Song song = SongOf(game, streams, list.streams);
-        song.label = FileNameOf(path);
+        song.label = xsflib::FileNameOf(path);
         song.file = path;
         song.kind = IndexOf(game.stages, SeriesOf(song.label)) ? SongKind::kPreview : SongKind::kList;
         if (song.kind == SongKind::kList)

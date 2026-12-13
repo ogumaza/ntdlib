@@ -391,6 +391,10 @@ public:
     void SetDelayLowPassAmount(int delay, float amount);
     void SetDelayEnabled(int delay, bool enabled);
 
+    // The delay's parameters as the client has set them: the times and the rate, and the gains in Q14. A run of the
+    // delay's model outside the renderer takes them (InitializeDelay).
+    const DelayParameter& DelayParameters(int delay) const;
+
     // A reverb on a mix of `channel_count` channels (AddReverb, 0x1d2c10). Its sample rate is the mix's rate in kHz,
     // towards zero. It starts enabled, with no early reflections (early mode 4), late mode 0, a decay time and a
     // high-frequency decay ratio of 0x666 in Q14 (about 0.1), a full dry gain, and the other gains, the pre-delay and
@@ -421,6 +425,11 @@ public:
     void SetReverbOutGain(int reverb, float gain);
     void SetReverbDryGain(int reverb, float gain);
     void SetReverbEnabled(int reverb, bool enabled);
+
+    // The reverb's parameters as the client has set them: the rate, the times, the gains and the ratios in Q14. A run
+    // of the reverb's model outside the renderer takes them (InitializeReverb). nn::audio keeps them in the client's
+    // ReverbType.
+    const ReverbParameter& ReverbParameters(int reverb) const;
 
     // A light limiter on a mix with a look-ahead of up to `max_look_ahead` on `channel_count` channels
     // (AddLightLimiter, 0x1d1890). It starts enabled, with a look-ahead of a sample, instant attack and release, and a

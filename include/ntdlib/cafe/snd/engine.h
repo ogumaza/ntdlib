@@ -29,6 +29,7 @@
 #include "ntdlib/cafe/snd/sound_players.h"
 #include "ntdlib/cafe/snd/util.h"
 #include "ntdlib/cafe/snd/voice.h"
+#include "ntdlib/effects_ringing.h"
 #include "ntdlib/nwsnd/archive_files.h"
 #include "ntdlib/nwsnd/channel.h"
 #include "ntdlib/nwsnd/engine_host.h"
@@ -155,7 +156,7 @@ public:
     // last second. An effect rings on after the notes have ended. A delay's echo can come back after a quiet gap.
     bool EffectsRinging() const
     {
-        return effects_.Any() && ringing_frames_ > 0;
+        return effects_.Any() && ringing_.Ringing();
     }
 
     Random& Rng()
@@ -218,7 +219,7 @@ private:
     using Players = ntdlib::nwsnd::SoundPlayers<SequenceSoundPlayer, WaveSoundPlayer, StreamSoundPlayer>;
 
     // A second of frames, for EffectsRinging.
-    static constexpr int kRingingFrames = 334;
+    static constexpr uint64_t kRingingFrames = 334;
 
     void FrameProcess();
 
@@ -260,7 +261,7 @@ private:
 
     // The effects come last. They take their callbacks off AX's buses before the rest goes.
     Effects effects_;
-    int ringing_frames_ = 0;
+    RingCounter ringing_{kRingingFrames}; // the frames since the output last had sound, while an effect is on a bus
 
     std::set<std::pair<int, uint32_t>> endless_loops_;
     ntdlib::nwsnd::TrackMutes muted_tracks_; // the host's mutes (MuteTrack)
@@ -284,7 +285,7 @@ struct Engine::Snapshot
     std::array<int16_t, 16> global_vars{};
     Players::Snapshot players;
     Effects::Snapshot effects;
-    int ringing_frames = 0;
+    uint64_t quiet_frames = RingCounter::kNeverSounded; // RingCounter::QuietFrames
 };
 
 // Archive mode's whole stack for one sound archive: AX's memory, AX (started as the options specify) and the engine.

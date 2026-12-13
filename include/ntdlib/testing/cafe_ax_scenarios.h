@@ -29,7 +29,7 @@
 #include "ntdlib/cafe/ax/voice.h"
 #include "ntdlib/testing/fnv1a.h"
 
-namespace ax_scenarios
+namespace ntdlib::testing::ax_scenarios
 {
 
 using ntdlib::cafe::ax::Memory;
@@ -908,4 +908,4 @@ inline uint64_t Hash(const std::vector<std::string>& lines)
     return hash.Value();
 }
 
-} // namespace ax_scenarios
+} // namespace ntdlib::testing::ax_scenarios

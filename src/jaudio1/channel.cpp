@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ntdlib/jaudio/mixer_steps.h"
 #include "ntdlib/jaudio1/calc.h"
 
 namespace ntdlib::jaudio1
@@ -312,34 +313,12 @@ void Voices::UpdateEffectorParam(const Channel& channel, DspBlock& block, std::a
 void Voices::UpdateMixer(const Channel& channel, float volume, float pan, float fxmix, float dolby, float scale,
                          std::array<uint16_t, 6>& volumes) const
 {
-    const float far_dolby = 1.0f - dolby;
-    const float far_fxmix = 1.0f - fxmix;
-    const float far_pan = 1.0f - pan;
+    // A step's value (ntdlib/jaudio/mixer_steps.h). A step that takes no level keeps the last value, from `scale` at
+    // the start.
+    const ntdlib::jaudio::StepLevels levels{pan, fxmix, dolby};
     const auto pick = [&](uint32_t nibble)
     {
-        switch (nibble)
-        {
-        case 1:
-            scale = pan;
-            break;
-        case 2:
-            scale = fxmix;
-            break;
-        case 3:
-            scale = dolby;
-            break;
-        case 5:
-            scale = far_pan;
-            break;
-        case 6:
-            scale = far_fxmix;
-            break;
-        case 7:
-            scale = far_dolby;
-            break;
-        default:
-            break;
-        }
+        scale = ntdlib::jaudio::StepValue(nibble, levels, scale);
     };
 
     for (std::size_t i = 0; i < volumes.size(); i++)
@@ -356,18 +335,21 @@ void Voices::UpdateMixer(const Channel& channel, float volume, float pan, float 
         if (first != 0)
         {
             pick(first);
-            level = first == 2 || first == 6 ? scale * volume : SinRadian(scale * kHalfPi) * volume;
+            level = ntdlib::jaudio::SourceOf(first) == ntdlib::jaudio::StepSource::kFxmix
+                        ? scale * volume
+                        : SinRadian(scale * kHalfPi) * volume;
         }
 
         const uint32_t second = config & 0xf;
         if (second != 0)
         {
             pick(second);
-            if (second == 3 || second == 7)
+            const ntdlib::jaudio::StepSource source = ntdlib::jaudio::SourceOf(second);
+            if (source == ntdlib::jaudio::StepSource::kDolby)
             {
                 level = level * SinRadian((scale * jaudio2::kSurroundScale + jaudio2::kSurroundBase) * kHalfPi);
             }
-            else if (second == 2 || second == 6)
+            else if (source == ntdlib::jaudio::StepSource::kFxmix)
             {
                 level = level * scale;
             }

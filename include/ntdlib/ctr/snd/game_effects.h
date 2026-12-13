@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -88,8 +89,15 @@ struct GameEffects
     AuxEffectLists buses;
 };
 
+// The entries of the table by program ID, for a tool or a test that lists them.
+std::span<const GameEffects> GameEffectsTable();
+
 // The entry of the game whose code has the program ID `program_id`, or nullptr.
 const GameEffects* FindGameEffects(uint64_t program_id);
+
+// The entry of the game whose archive_sha1s lists `archive_sha1`, in 40 lowercase hex digits, or nullptr. A loose
+// archive comes with no program ID. This finds the game of such an archive.
+const GameEffects* FindGameEffectsOfArchive(std::string_view archive_sha1);
 
 // An effect that a known game runs on the aux buses for some of its sequences alone, by the game's number for it
 // (SequenceStart::game_effect).
@@ -135,6 +143,10 @@ uint8_t GameEffectOf(const ArchiveEffects* effects, std::string_view label, uint
 // The entry whose label `archive` holds, when no entry has the archive's SHA-1 `archive_sha1`: another build of a known
 // archive. The tables of the effects and of the games' starts don't cover such a build. Otherwise nullptr.
 const ArchiveEffects* FindOtherBuild(const sar::SoundArchive& archive, std::string_view archive_sha1);
+
+// The SHA-1 of the archive of `effects`, an entry of the table by SHA-1 (FindArchiveEffects, FindOtherBuild), in 40
+// lowercase hex digits. Empty for any other ArchiveEffects.
+std::string_view ArchiveSha1Of(const ArchiveEffects& effects);
 
 // The effects that the game of the archive whose SHA-1 is `archive_sha1` runs on the aux buses while it plays the sound
 // `label`, where the sound's start gives `game_effect` (SequenceStart::game_effect). For an entry of the table by

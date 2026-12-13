@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -21,6 +22,7 @@
 
 #include "seqlib/midi/performance.h"
 #include "seqlib/midi/recorder.h"
+#include "seqlib/midi/reverb.h"
 #include "seqlib/sf2/units.h"
 #include "xsflib/testing/check.h"
 
@@ -28,8 +30,10 @@
 #include "ntdlib/sequence_export/frame.h"
 #include "ntdlib/sequence_export/linear_pan.h"
 #include "ntdlib/sequence_export/ntr/convert.h"
+#include "ntdlib/sequence_export/ntr/echo_time.h"
 #include "ntdlib/sequence_export/ntr/instruments.h"
 #include "ntdlib/sequence_export/ntr/performance.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 #include "ntdlib/testing/sdat_files.h"
 #include "ntdlib/testing/sequence_export_check.h"
 #include "sequence_export/ntr/region_zone.h"
@@ -865,11 +869,39 @@ void TestPerform()
     // CC91 from the start: 0 without a game's reverb, and the reverb's volume with one. A synth that follows General
     // MIDI 2 gives a channel without CC91 a send of 40.
     const std::vector<seqlib::midi::TrackEvent> dry = EventsOf(p, 0, EventKind::kReverb);
-    const std::vector<seqlib::midi::TrackEvent> wet =
-        EventsOf(Perform(one_note.archive, {0}, {.reverb = ntdlib::ntr::Reverb{.volume = 80}}), 0, EventKind::kReverb);
+    const ntdlib::ntr::Reverb reverb{.volume = 80};
+    const Performance echoed = Perform(one_note.archive, {0}, {.reverb = reverb});
+    const std::vector<seqlib::midi::TrackEvent> wet = EventsOf(echoed, 0, EventKind::kReverb);
     Check(dry.size() == 1 && dry[0].tick == 0 && dry[0].value == 0, "no reverb: CC91 0 at tick 0");
     Check(wet.size() == 1 && wet[0].tick == 0 && wet[0].value == 80, "a reverb at volume 80: CC91 80 at tick 0");
     Check(ntdlib::testing::ReverbBeforeNotes(p.tracks[0]), "CC91 before the first note-on of its tick");
+
+    // The reverb time: none without the reverb, and the time of the echo's repeats from tick 0 with it, listed as an
+    // echo.
+    const std::optional<double> echo_time = ntdlib::sequence_export::ntr::EchoTime(reverb);
+    Check(p.reverb_times.empty(), "no reverb: no reverb time");
+    Check(echo_time && echoed.reverb_times.size() == 1 && echoed.reverb_times[0].tick == 0 &&
+              echoed.reverb_times[0].seconds == *echo_time,
+          "a reverb: the time of its echo at tick 0");
+    Check(
+        echoed.approximations.contains("the capture reverb as CC91, the synth's reverb, with the decay of the repeats"),
+        "the echo is listed");
+
+    // The value written: the default buffer of 0x1000 bytes at 16,000 Hz repeats every 64.0 ms, and volume 80 falls
+    // 4.08 dB a repeat. 60 dB take 0.940 s, General MIDI 2's Reverb Time 38. A buffer of PCM8 holds twice the samples:
+    // its repeats come every 128.0 ms, and 60 dB take 1.881 s, the value 65. Its approximation lists that the console's
+    // 8-bit rounding ends the tail.
+    const std::string eight_bit_tail =
+        ntdlib::sequence_export::steps::EightBitTail(ntdlib::sequence_export::ntr::kCaptureReverb);
+    const Performance eight_bit =
+        Perform(one_note.archive, {0}, {.reverb = ntdlib::ntr::Reverb{.pcm8 = true, .volume = 80}});
+    Check(echoed.reverb_times.size() == 1 && seqlib::midi::ReverbTimeValue(echoed.reverb_times[0].seconds) == 38,
+          "volume 80: Reverb Time 38");
+    const int eight_bit_value =
+        eight_bit.reverb_times.size() == 1 ? seqlib::midi::ReverbTimeValue(eight_bit.reverb_times[0].seconds) : -1;
+    Check(!echoed.approximations.contains(eight_bit_tail) && eight_bit_value == 65 &&
+              eight_bit.approximations.contains(eight_bit_tail),
+          "PCM8: Reverb Time 65, without the 8-bit rounding; got " + std::to_string(eight_bit_value));
 
     // A track that ends more than 10 s after its last sound has died away: the note, a wait of 2000 ticks (20.9 s) and
     // the end. The performance ends where the sound dies away. After a wait of 900 ticks (9.4 s), it ends with the

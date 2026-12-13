@@ -5,6 +5,7 @@
 // hand. The sound of a program that the ARM9 drives through the IPC is checked against Arm7System on its own, with the
 // ARM9's words given by the host at the same clocks.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -17,6 +18,9 @@
 #include "xsflib/bytes.h"
 #include "xsflib/testing/check.h"
 
+#include "arm_test_util.h"
+#include "ntdlib/arm/assembler.h"
+#include "ntdlib/arm/cpu.h"
 #include "ntdlib/ntr/arm7.h"
 #include "ntdlib/ntr/machine.h"
 #include "ntdlib/ntr/rom.h"
@@ -28,6 +32,8 @@ namespace
 {
 
 namespace nds_files = ntdlib::testing::nds_files;
+using ntdlib::arm::ArmAssembler;
+using ntdlib::arm::Condition;
 using ntdlib::ntr::Arm7System;
 using ntdlib::ntr::BackupMemory;
 using ntdlib::ntr::Machine;
@@ -38,6 +44,7 @@ using seqlib::testing::Throws;
 constexpr uint32_t kData = 0x02200000;
 constexpr uint32_t kReplies = 0x02200200;
 constexpr uint32_t kArm7Answers = 0x02300000;
+constexpr uint32_t kIdleFlag = 0x02200400;
 
 // The ARM9's program, at 0x02000000. It puts the data TCM at 0x027C0000 and its stacks in it, and sets its IRQ handler
 // at the TCM's end. It reads 0x200 bytes of the card at the ARM7 binary's offset into 0x02200000, with the plain read
@@ -601,6 +608,142 @@ void TestArm7Devices()
                  std::vector<uint8_t>(settings.begin(), settings.begin() + 0x70));
 }
 
+// The ARM9's program of the idle loop test, at 0x02000000. For each note, it sets the word at kIdleFlag to 1, sends the
+// note's timer to the ARM7 and spins on the flag until the ARM7 clears it. Then it halts.
+std::vector<uint8_t> IdleArm9Program()
+{
+    ArmAssembler a(0x02000000);
+    const int note = a.NewLabel();
+    const int spin = a.NewLabel();
+    const int done = a.NewLabel();
+    const int notes = a.NewLabel();
+    a.Mov(4, 0x04000000);
+    a.Add(10, 4, 0x184);
+    a.LoadConstant(0, 0x8008);
+    a.Strh(0, 10); // IPCFIFOCNT: on, the send FIFO cleared
+    a.LoadConstant(1, kIdleFlag);
+    a.LoadAddress(7, notes);
+    a.Bind(note);
+    a.LdrPost(9, 7, 4);
+    a.Cmp(9, 0);
+    a.B(done, Condition::kEq);
+    a.Mov(0, 1);
+    a.Str(0, 1);
+    a.Str(9, 4, 0x188); // IPCFIFOSEND: the note's timer
+    a.Bind(spin);
+    a.Ldrh(2, 1); // the wait: 3 instructions without an effect
+    a.Tst(2, 1);
+    a.B(spin, Condition::kNe);
+    a.B(note);
+    a.Bind(done);
+    a.Swi(0x06); // Halt
+    a.B(done);
+    a.Bind(notes);
+    for (const uint32_t timer : {0xF000u, 0xF400u, 0xF800u, 0u})
+    {
+        a.Word(timer);
+    }
+
+    return a.Finish();
+}
+
+// The ARM7's program of the idle loop test, at 0x02380000. It waits for words from the ARM9 in IntrWait, starts each
+// word's note on channel 8 and clears the ARM9's flag at kIdleFlag. The ARM9 sends its first word before the ARM7 runs.
+std::vector<uint8_t> IdleArm7Program()
+{
+    ArmAssembler a(0x02380000);
+    const int wait = a.NewLabel();
+    const int irq_handler = a.NewLabel();
+    a.LoadAddress(0, irq_handler);
+    a.LoadConstant(1, 0x0380FFFC);
+    a.Str(0, 1);
+    a.Mov(4, 0x04000000);
+    a.Add(1, 4, 0x184);
+    a.LoadConstant(0, 0x8408);
+    a.Strh(0, 1); // IPCFIFOCNT: on, the receive FIFO's IRQ, the send FIFO cleared
+    a.LoadConstant(0, 0x40000);
+    a.Str(0, 4, 0x210); // IE: the receive FIFO
+    a.Mov(0, 1);
+    a.Str(0, 4, 0x208); // IME
+    a.LoadConstant(0, 0x807F);
+    a.Add(1, 4, 0x500);
+    a.Strh(0, 1); // SOUNDCNT: on, at full volume
+    a.SetControl(ntdlib::arm::kModeSystem);
+    a.Bind(wait);
+    a.Mov(0, 0);
+    a.LoadConstant(1, 0x40000);
+    a.Swi(0x04); // IntrWait for the receive FIFO, which returns at once for a word that came before
+    a.LoadConstant(1, 0x04100000);
+    a.Ldr(0, 1); // IPCFIFORECV: the note's timer
+    a.LoadConstant(1, 0x04000488);
+    a.Strh(0, 1); // SOUND8TMR
+    a.LoadConstant(2, 0xE340007F);
+    a.Str(2, 1, -8); // SOUND8CNT: a square wave of duty 4/8, at the centre, at full volume
+    a.LoadConstant(1, kIdleFlag);
+    a.Mov(0, 0);
+    a.Str(0, 1); // the ARM9's flag cleared
+    a.B(wait);
+    a.Bind(irq_handler);
+    a.Mov(0, 0x04000000);
+    a.Ldr(1, 0, 0x214);
+    a.Str(1, 0, 0x214); // IF: acknowledged
+    a.LoadConstant(2, 0x0380FFF8);
+    a.Ldr(3, 2);
+    a.OrrRegister(3, 3, 1);
+    a.Str(3, 2); // the BIOS's flags
+    a.Bx(ntdlib::arm::kLr);
+
+    return a.Finish();
+}
+
+// The ARM9 waits for the ARM7 in a loop on main memory, as a game's boot waits for an answer through the IPC. The
+// machine's ARM9 skips the loop's passes. A twin machine whose ARM9 runs every pass gives the same clock, counts,
+// sound, main memory and ARM9 state.
+void TestIdleLoop()
+{
+    const std::vector<uint8_t> image = Image(IdleArm9Program(), IdleArm7Program());
+    const Rom rom = Rom::Parse(image);
+    Machine skipping(rom);
+    Machine running(rom);
+    running.Arm9().SetIdleLoopSkip(false);
+    std::vector<std::vector<std::pair<uint64_t, uint32_t>>> sent(2);
+    for (std::size_t i = 0; i < 2; i++)
+    {
+        Machine& machine = i == 0 ? skipping : running;
+        machine.on_fifo_word = [&machine, &words = sent[i]](bool to_arm7, uint32_t word)
+        {
+            if (to_arm7)
+            {
+                words.emplace_back(machine.Clock(), word);
+            }
+        };
+    }
+
+    // Each wait runs an ARM9 slice before the ARM7 answers. The run ends after the third.
+    constexpr uint64_t kRunEnd = 4 * Machine::kSlice;
+    std::vector<SoundOutput> skipping_out;
+    std::vector<SoundOutput> running_out;
+    XSFLIB_CHECK(!skipping.Run(kRunEnd, skipping_out));
+    XSFLIB_CHECK(!running.Run(kRunEnd, running_out));
+
+    XSFLIB_CHECK(skipping.Arm9().IdleLoopCycles() > 2 * Machine::kSlice);
+    XSFLIB_CHECK(running.Arm9().IdleLoopCycles() == 0);
+    XSFLIB_CHECK(sent[0].size() == 3 && sent[0] == sent[1]);
+    XSFLIB_CHECK(skipping.Arm9().Halted() && Word(skipping, kIdleFlag) == 0);
+    XSFLIB_CHECK(skipping.Clock() == running.Clock());
+    const ntdlib::ntr::MachineCounts& a = skipping.Counts();
+    const ntdlib::ntr::MachineCounts& b = running.Counts();
+    XSFLIB_CHECK(a.slices >= 3 && a.slices == b.slices && a.polls == b.polls && a.vblank_acks == b.vblank_acks &&
+                 a.card_reads == b.card_reads && a.card_bytes == b.card_bytes);
+    XSFLIB_CHECK(!skipping_out.empty() && skipping_out == running_out);
+    XSFLIB_CHECK(!(skipping_out.back() == skipping_out.front()));
+    const auto skipping_memory = skipping.MainMemory();
+    const auto running_memory = running.MainMemory();
+    XSFLIB_CHECK(
+        std::equal(skipping_memory.begin(), skipping_memory.end(), running_memory.begin(), running_memory.end()));
+    XSFLIB_CHECK(arm_tests::SameState(skipping.Arm9(), running.Arm9()));
+}
+
 } // namespace
 
 int main()
@@ -609,6 +752,7 @@ int main()
     TestPartialImage();
     TestBackupMemories();
     TestArm7Devices();
+    TestIdleLoop();
 
     return xsflib::testing::Summary("DS machine");
 }

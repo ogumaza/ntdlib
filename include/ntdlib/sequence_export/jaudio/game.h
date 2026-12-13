@@ -70,7 +70,8 @@ struct GameRules
     uint16_t default_release = 0;
 
     // The FX lines that the game's code sets up, or nothing where they aren't known. They give the MIDI files their
-    // reverb time. A JAudio1 game reads them from its start-up archive (Game::OpenArchive).
+    // reverb time. A JAudio1 game reads them from its start-up archive (Game::OpenArchive). A port to the Wii U
+    // (GameOptions::wii_u) takes them from its rules.
     std::optional<GameFxLines> fx_lines;
 
     // The game's output of a voice at a volume of 1, as a share of the voice's samples, where it's known
@@ -262,14 +263,15 @@ struct GameRules
     // A file of the sequence archive that plays several pieces. The game's code picks one through the root track's
     // ports, or through its answers to the tracks' calls. The file is listed once for each part, with the part's ports
     // (SequenceSound::ports). Its name then ends in the part's suffix. A part's answers replace the file's answers to
-    // the same calls (sync_answers). A part with children to mute mutes those in place of the file's
-    // (muted_children).
+    // the same calls (sync_answers). A part can turn on some of the file's muted children a number of the game's
+    // frames after they start (SequenceSound::turned_on_children).
     struct Part
     {
         std::string suffix;
         std::map<uint8_t, uint16_t> ports;
         std::map<uint16_t, uint16_t> sync_answers = {};
-        std::optional<uint16_t> muted_children = std::nullopt;
+        uint16_t turned_on_children = 0;
+        uint16_t turn_on_frames = 0;
     };
     std::map<std::string, std::vector<Part>> parts; // by the file's name in the archive
 

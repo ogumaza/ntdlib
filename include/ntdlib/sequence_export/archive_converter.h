@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +20,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include "xsflib/cli/help.h"
 
 #include "ntdlib/sar/formats.h"
 #include "ntdlib/sequence_export/convert.h"
@@ -40,14 +41,14 @@ struct ArchiveConverter
     std::string program;      // the program's name, such as "xyz2midi"
     std::string version_line; // what --version prints, such as "xyz2midi 1.0.2"
 
-    // The parts of the help that differ (UsageText). `description` describes what the program does, in lines that end
-    // with a newline. `extension` is that of the archives, such as ".bxsar". The --seed line takes `seed_option`.
-    // `extra_options` are the lines for the program's options (`option`), each ending with a newline. They come after
-    // the --var lines, and after the --voices lines where the console has a voice count (Settings::voice_limit).
-    std::string description;
+    // The parts of the help that differ (UsageText). `description` gives the paragraphs that describe what the program
+    // does. `extension` is that of the archives, such as ".bxsar". `seed_help` is the text of --seed N. `options` are
+    // the help of the program's options (`option`). They come after --var, and after --voices where the console has a
+    // voice count (Settings::voice_limit).
+    std::vector<std::string> description;
     std::string extension;
-    std::string seed_option = "initial game PRNG state (default 0x12345678)";
-    std::string extra_options;
+    std::string seed_help = "initial game PRNG state (default 0x12345678)";
+    std::vector<xsflib::cli::HelpOption> options;
 
     // The console's settings for the archive reader, the performer and the conversion.
     Settings settings;
@@ -138,48 +139,6 @@ std::optional<Archive> OpenArchive(const std::filesystem::path& input, const std
     return archive;
 }
 
-// The help of `archive_converter`: its description, the usage line, where the files go, and the options. The macOS
-// app's name is the program's name with a capital letter.
-template <typename Archive>
-std::string UsageText(const ArchiveConverter<Archive>& archive_converter)
-{
-    const ArchiveConverter<Archive>& c = archive_converter;
-    std::string app = c.program;
-    if (!app.empty())
-    {
-        app[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(app[0])));
-    }
-
-    std::string text = c.description;
-    text += "\n";
-    text += "usage: " + c.program + " [options] <archive" + c.extension + "> [<archive" + c.extension + "> ...]\n";
-    text += "\n";
-    text += "Each sequence gets <name>.mid, <name>.sf2, and per-track SFZ files in sfz/<name>.\n";
-    text += "Shared samples go in sfz/samples. Output is written to <archive name>_" + c.program + "\n";
-    text += "beside the archive. You can also drop archives onto " + c.program + ".exe on Windows\n";
-    text += "or " + app + ".app on macOS.\n";
-    text += "\n";
-    text += "options:\n";
-    text += OutputOnlyHelp("archive", "BGM");
-    text += kLoopsHelp;
-    text += kFixDriverBugsHelp;
-    text += "  --seed N       " + c.seed_option + "\n";
-    text += "  --var N=V      set variable N (0-15 player, 16-31 global) to V before each\n";
-    text += "                 sequence starts; repeat for more variables\n";
-    if (c.settings.voice_limit > 0)
-    {
-        text += "  --voices N     drop the notes that the game drops for lack of a voice,\n";
-        text += "                 with N voices (the game has " + std::to_string(c.settings.voice_limit) +
-                " unless it sets another\n";
-        text += "                 count). The result only approximates the game.\n";
-        text += "  --voices off   keep every note (default)\n";
-    }
-    text += c.extra_options;
-    text += kListQuietVersionHelp;
-
-    return text;
-}
-
 // The options of `archive_converter` beyond those of the frame: --voices where the console has a voice count
 // (Settings::voice_limit), then the program's options. `archive_converter` has to outlive the handler.
 template <typename Archive>
@@ -263,12 +222,20 @@ Converter<PerformOptions, Archive, Conversion> MakeArchiveConverter(const Archiv
     converter.program = c->program;
     converter.version_line = c->version_line;
     converter.input_word = "archive";
-    converter.folder_message = " is a folder, not a sound archive";
+    converter.folder_message = "a folder, not a sound archive";
     converter.samples_folder = kSfzSamplesFolder;
-    converter.usage = [c]
+    converter.description = c->description;
+    converter.usage_inputs = "<archive" + c->extension + "> [<archive" + c->extension + "> ...]";
+    converter.input_help = "archive";
+    converter.seed_help = c->seed_help;
+    converter.options = {kVarHelp};
+    if (c->settings.voice_limit > 0)
     {
-        std::puts(UsageText(*c).c_str());
-    };
+        const std::vector<xsflib::cli::HelpOption> voices = VoicesHelp(c->settings.voice_limit);
+        converter.options.insert(converter.options.end(), voices.begin(), voices.end());
+    }
+
+    converter.options.insert(converter.options.end(), c->options.begin(), c->options.end());
     converter.option = ArchiveOptions(*c);
     converter.open = [c](const std::filesystem::path& input, const std::string& name)
     {
@@ -284,6 +251,14 @@ Converter<PerformOptions, Archive, Conversion> MakeArchiveConverter(const Archiv
     };
 
     return converter;
+}
+
+// The help of `archive_converter`, in the frame's layout (HelpOf): its description, the usage line, where the files
+// go, and the options.
+template <typename Archive>
+std::string UsageText(const ArchiveConverter<Archive>& archive_converter)
+{
+    return HelpOf(MakeArchiveConverter(archive_converter));
 }
 
 // Runs the command line of `archive_converter` with `argc` and `argv`. Returns the exit status for main() to return.

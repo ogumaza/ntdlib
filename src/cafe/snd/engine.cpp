@@ -233,7 +233,7 @@ void Engine::RunFrame()
 
     if (effects_.Any())
     {
-        ringing_frames_ = xsflib::rip::Audible(system_->Output()) ? kRingingFrames : std::max(ringing_frames_ - 1, 0);
+        ringing_.Update(xsflib::rip::Audible(system_->Output()));
     }
 }
 
@@ -309,7 +309,7 @@ void Engine::SetHostMixes()
 Engine::Snapshot Engine::Save() const
 {
     return {this,    ax_voices_.Save(), renderer_.Save(), voices_,         channels_,
-            random_, global_vars_,      players_.Save(),  effects_.Save(), ringing_frames_};
+            random_, global_vars_,      players_.Save(),  effects_.Save(), ringing_.QuietFrames()};
 }
 
 void Engine::Restore(const Snapshot& snapshot)
@@ -331,7 +331,7 @@ void Engine::Restore(const Snapshot& snapshot)
     random_ = snapshot.random;
     global_vars_ = snapshot.global_vars;
     effects_.Restore(snapshot.effects);
-    ringing_frames_ = snapshot.ringing_frames;
+    ringing_.Restore(snapshot.quiet_frames);
 
     // The copy of the MultiVoices can put them at other addresses. Each AX voice's dispose callback then takes its
     // voice at the new address.

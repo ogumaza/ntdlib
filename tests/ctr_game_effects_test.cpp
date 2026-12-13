@@ -3,14 +3,18 @@
 // Tests of the effects that known 3DS games put on the aux buses (ntdlib/ctr/snd/game_effects.h): the lookups by
 // program ID and by the sound archive's SHA-1, the effects of some sequences alone, another build of a known archive,
 // and the effects while an archive's sound plays. Each game's code gives the values, at the addresses that
-// src/ctr/snd/game_effects.cpp cites.
+// src/ctr/snd/game_effects.cpp cites. The models of the effects that the ARM11 runs (ntdlib/ctr/snd/arm_effects.h)
+// leave the firmware's effects out.
 
+#include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/ctr/snd/arm_effects.h"
 #include "ntdlib/ctr/snd/game_effects.h"
 #include "ntdlib/ctr/snd/starting_tracks.h"
 #include "ntdlib/sar/formats.h"
@@ -22,14 +26,18 @@ namespace
 namespace sar_files = ntdlib::testing::sar_files;
 
 using ntdlib::ctr::snd::ArchiveEffects;
+using ntdlib::ctr::snd::ArchiveSha1Of;
+using ntdlib::ctr::snd::ArmEffects;
 using ntdlib::ctr::snd::AuxEffect;
 using ntdlib::ctr::snd::AuxEffectLists;
 using ntdlib::ctr::snd::EffectsWhilePlaying;
 using ntdlib::ctr::snd::FindArchiveEffects;
 using ntdlib::ctr::snd::FindGameEffects;
+using ntdlib::ctr::snd::FindGameEffectsOfArchive;
 using ntdlib::ctr::snd::FindOtherBuild;
 using ntdlib::ctr::snd::GameEffectOf;
 using ntdlib::ctr::snd::GameEffects;
+using ntdlib::ctr::snd::GameEffectsTable;
 using ntdlib::ctr::snd::HasReverbOnBusA;
 using ntdlib::ctr::snd::kPokemonXFieldReverb;
 using ntdlib::ctr::snd::SequenceStart;
@@ -102,6 +110,29 @@ void TestProgramIds()
     XSFLIB_CHECK(FindGameEffects(0) == nullptr && FindGameEffects(UINT64_MAX) == nullptr);
 }
 
+// A loose archive of a game in the table by program ID finds the game by its SHA-1. The table by SHA-1 doesn't count.
+void TestGamesOfArchives()
+{
+    const GameEffects* pokemon_x = FindGameEffectsOfArchive(kPokemonX);
+    const GameEffects* majoras_mask = FindGameEffectsOfArchive(kMajorasMask3D);
+
+    XSFLIB_CHECK(pokemon_x && pokemon_x == FindGameEffects(0x0004000000055d00));
+    XSFLIB_CHECK(majoras_mask && majoras_mask == FindGameEffects(0x00040000000d6e00));
+    XSFLIB_CHECK(FindGameEffectsOfArchive(kMiiPlaza) == nullptr && FindGameEffectsOfArchive("") == nullptr);
+}
+
+// No archive is in both tables. An archive in both would get the effects of both tables.
+void TestTablesShareNoArchive()
+{
+    for (const GameEffects& game : GameEffectsTable())
+    {
+        for (const std::string_view sha1 : game.archive_sha1s)
+        {
+            XSFLIB_CHECK(FindArchiveEffects(sha1) == nullptr);
+        }
+    }
+}
+
 // The table by SHA-1 finds its archives only. The archives of the table by program ID aren't in it.
 void TestArchives()
 {
@@ -143,7 +174,8 @@ void TestOtherBuild()
 
     const ArchiveEffects* other = FindOtherBuild(known, kUnknown);
 
-    XSFLIB_CHECK(other && other == FindArchiveEffects(kMiiPlaza));
+    XSFLIB_CHECK(other && other == FindArchiveEffects(kMiiPlaza) && ArchiveSha1Of(*other) == kMiiPlaza);
+    XSFLIB_CHECK(ArchiveSha1Of(ArchiveEffects{}).empty());
     XSFLIB_CHECK(FindOtherBuild(known, kMiiPlaza) == nullptr);
     XSFLIB_CHECK(FindOtherBuild(unknown, kUnknown) == nullptr);
 }
@@ -198,6 +230,54 @@ void TestEffectsWhilePlaying()
     XSFLIB_CHECK(EffectsWhilePlaying(kUnknown, "", kArchiveEffects) == nullptr);
 }
 
+// The models run the effects that the ARM11 runs, in the list's order, and leave the firmware's out. A reverb followed
+// by a delay gives what the two models give one after the other. A kind that isn't known is refused.
+void TestArmEffects()
+{
+    AuxEffect reverb;
+    reverb.kind = AuxEffect::Kind::kNwSndReverb;
+    AuxEffect delay;
+    delay.kind = AuxEffect::Kind::kDelay;
+    AuxEffect firmware_reverb;
+    firmware_reverb.kind = AuxEffect::Kind::kFirmwareReverb;
+    AuxEffect unknown;
+    unknown.kind = static_cast<AuxEffect::Kind>(8);
+
+    const std::vector<AuxEffect> chain = {reverb, firmware_reverb, delay};
+    ArmEffects effects(chain);
+    ntdlib::ctr_fx::Reverb reverb_model(ntdlib::ctr_fx::Library::kNwSnd, reverb.reverb);
+    ntdlib::ctr_fx::Delay delay_model(delay.delay);
+    std::array<std::array<int32_t, 160>, 4> bus{};
+    std::array<std::array<int32_t, 160>, 4> expected{};
+    for (int frame = 0; frame < 200; frame++)
+    {
+        bus[0][0] = frame == 0 ? 1 << 20 : 0;
+        bus[1][0] = bus[0][0];
+        expected = bus;
+        effects.Process({bus[0].data(), bus[1].data(), bus[2].data(), bus[3].data()}, 160);
+        const ntdlib::ctr_fx::Channels channels = {expected[0].data(), expected[1].data(), expected[2].data(),
+                                                   expected[3].data()};
+        reverb_model.Process(channels, 160);
+        delay_model.Process(channels, 160);
+        XSFLIB_CHECK(bus == expected);
+    }
+
+    const std::vector<AuxEffect> firmware_only = {firmware_reverb};
+    XSFLIB_CHECK(effects.Any() && !ArmEffects(firmware_only).Any() && !ArmEffects().Any());
+
+    bool refused = false;
+    try
+    {
+        const std::vector<AuxEffect> unknown_kind = {unknown};
+        ArmEffects refuses(unknown_kind);
+    }
+    catch (const std::invalid_argument&)
+    {
+        refused = true;
+    }
+    XSFLIB_CHECK(refused);
+}
+
 } // namespace
 
 int main()
@@ -208,9 +288,12 @@ int main()
                                         TestKinds();
                                         TestReverbOnBusA();
                                         TestProgramIds();
+                                        TestGamesOfArchives();
+                                        TestTablesShareNoArchive();
                                         TestArchives();
                                         TestLabelEffects();
                                         TestOtherBuild();
                                         TestEffectsWhilePlaying();
+                                        TestArmEffects();
                                     });
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// The helpers that the disc tests share: a pseudorandom fill, a big-endian store into a buffer, text as bytes, an empty
-// AppleDouble file, and checks of what LoadGame loads and rejects. The tests write files with WriteFile of
-// ntdlib/testing/write_file.h. The header includes no compression library. The tests that link only ntdlib::disc use it
-// too.
+// The helpers that the disc tests share: a pseudorandom fill, a big-endian store into a buffer, an entry of a file
+// system table, text as bytes, an empty AppleDouble file, and checks of what LoadGame loads and rejects. The tests
+// write files with WriteFile of ntdlib/testing/write_file.h. The header includes no compression library. The tests that
+// link only ntdlib::disc use it too.
 
 #pragma once
 
@@ -43,6 +43,15 @@ inline void Fill(Bytes& data, size_t offset, size_t size, uint32_t seed)
 inline void StoreBe32(Bytes& data, size_t at, uint32_t value)
 {
     xsflib::StoreBe32(data.data() + at, value);
+}
+
+// Stores entry `index` of a file system table in `fst`: a folder's flag and the name's offset, then the entry's two
+// words. A file's words are its offset and its size, and a folder's its parent and the index after its last entry.
+inline void StoreFstEntry(Bytes& fst, size_t index, bool folder, uint32_t name, uint32_t a, uint32_t b)
+{
+    StoreBe32(fst, index * 12, (folder ? 1u << 24 : 0u) | name);
+    StoreBe32(fst, index * 12 + 4, a);
+    StoreBe32(fst, index * 12 + 8, b);
 }
 
 inline Bytes Text(const std::string& text)

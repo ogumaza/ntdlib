@@ -147,4 +147,7 @@ std::span<const SequenceArrangement> SequenceArrangements(std::string_view archi
 // has none.
 std::span<const SequenceArrangement> BankArrangements(std::string_view archive_sha1, uint32_t first_bank);
 
+// Whether the tables above give a start or a later state to any sequence of the archive whose SHA-1 is `archive_sha1`.
+bool HasSequenceStarts(std::string_view archive_sha1);
+
 } // namespace ntdlib::ctr::snd

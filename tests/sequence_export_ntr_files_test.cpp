@@ -555,6 +555,8 @@ void TestFrame()
           "and its SFZ files");
 
     Check(run(loose) == 0 && passes(folder.Path() / "loose_xyz2midi" / "BGM_TEST"), "a loose archive converts");
+    Check(MakeArchiveConverter(converter).folder_message == "a folder, not a sound archive or a cartridge image",
+          "the error for a folder");
 
     // DSE's songs and sound effects: each folder of them goes to a folder of its name. A sound effect takes the name
     // of its bank of sound effects and its slot. The image's ARM9 binary holds no build of DSE's driver that a model
@@ -821,8 +823,8 @@ void TestDseKnownBugs()
                                          std::to_string(played) + " and " + std::to_string(fixed) + " notes");
 }
 
-// The help names the inputs "input", because an input is a sound archive or a cartridge image. --fix-driver-bugs
-// follows --loops.
+// The help names the inputs "input", because an input is a sound archive or a cartridge image: the usage line takes the
+// standard's form. It gives the output folders of an image, then the frame's paragraph. --dse-model follows --var.
 void TestUsage()
 {
     ArchiveConverter converter;
@@ -830,14 +832,14 @@ void TestUsage()
 
     const std::string text = UsageText(converter);
 
-    Check(text.find("options:\n"
-                    "  --output DIR   write to DIR (one input only)\n"
-                    "  --only REGEX   convert matching sequence names (for example --only BGM)\n"
-                    "  --loops N") != std::string::npos,
-          "the --output and --only lines for inputs, before --loops: " + text);
-    Check(text.find(std::string(ntdlib::sequence_export::kLoopsHelp) +
-                    std::string(ntdlib::sequence_export::kFixDriverBugsHelp) + "  --seed N") != std::string::npos,
-          "the --fix-driver-bugs lines after --loops: " + text);
+    Check(text.starts_with("usage: " + std::string(kProgram) +
+                           " [options] <input> [<input> ...]\n\nA "
+                           "cartridge image gives each sound archive"),
+          "the usage line, then the folders of an image: " + text);
+    Check(text.find("put the files in DIR (one input only)\n") != std::string::npos, "-o names an input: " + text);
+    Check(text.find("  --var N=V          set variable N") != std::string::npos &&
+              text.find("repeat for more variables\n  --dse-model earlier|later\n") != std::string::npos,
+          "--dse-model after --var, with its text on the next line: " + text);
 }
 
 } // namespace

@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "ntdlib/jaudio/calc.h"
+#include "ntdlib/jaudio/mixer_steps.h"
 #include "ntdlib/jaudio2/calc.h"
 
 namespace ntdlib::jaudio2
@@ -508,33 +509,12 @@ void Voices::UpdateMixers(const Channel& channel, const MixerLevels& levels, std
     // level for all the mixers, and no mixer sets it first. A nibble that names no level (4 or above 7) takes the
     // value that the variable last held. For the first mixer, that value is the surround level before its clamp. For
     // a later mixer, it is the last level of an earlier mixer.
-    const float far_pan = 1.0f - levels.pan;
+    // A step's value (ntdlib/jaudio/mixer_steps.h).
+    const ntdlib::jaudio::StepLevels steps{levels.pan, levels.fxmix, levels.dolby};
     float scale = levels.unclamped_dolby;
     const auto pick = [&](uint32_t nibble)
     {
-        switch (nibble)
-        {
-        case 1:
-            scale = levels.pan;
-            break;
-        case 2:
-            scale = levels.fxmix;
-            break;
-        case 3:
-            scale = levels.dolby;
-            break;
-        case 5:
-            scale = far_pan;
-            break;
-        case 6:
-            scale = 1.0f - levels.fxmix;
-            break;
-        case 7:
-            scale = 1.0f - levels.dolby;
-            break;
-        default:
-            break;
-        }
+        scale = ntdlib::jaudio::StepValue(nibble, steps, scale);
     };
     const auto curve = [&]
     {
@@ -555,7 +535,8 @@ void Voices::UpdateMixers(const Channel& channel, const MixerLevels& levels, std
         if (first != 0)
         {
             pick(first);
-            level = first == 2 || first == 6 ? levels.volume * scale : levels.volume * curve();
+            level = ntdlib::jaudio::SourceOf(first) == ntdlib::jaudio::StepSource::kFxmix ? levels.volume * scale
+                                                                                          : levels.volume * curve();
         }
 
         // The second nibble's surround levels follow another curve, in every output mode.
@@ -563,11 +544,12 @@ void Voices::UpdateMixers(const Channel& channel, const MixerLevels& levels, std
         if (second != 0)
         {
             pick(second);
-            if (second == 3 || second == 7)
+            const ntdlib::jaudio::StepSource source = ntdlib::jaudio::SourceOf(second);
+            if (source == ntdlib::jaudio::StepSource::kDolby)
             {
                 level = level * SinRadian((std::fma(scale, kSurroundScale, kSurroundBase) * kPi) * 0.5f);
             }
-            else if (second == 2 || second == 6)
+            else if (source == ntdlib::jaudio::StepSource::kFxmix)
             {
                 level = level * scale;
             }

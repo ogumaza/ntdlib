@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 // The effects that some Wii games put on AX's aux buses for the sounds of their sound archives, with what they set on
-// some of those sounds as they start (ArchiveEffects). A program finds a game's effects by the SHA-1 of its main.dol
-// (GameEffectsOf, with the constants of game_setups.h). The addresses are in the main.dol of each game's USA release,
-// or in the channel's main program.
+// some of those sounds as they start (ArchiveEffects). A program finds a game's release by the SHA-1 of its main.dol
+// (KnownReleaseOf, with the constants of game_setups.h), and the release's effects with GameEffectsOf. The addresses
+// are in the main.dol of each game's USA release, or in the channel's main program.
 
 #pragma once
 
@@ -37,10 +37,41 @@ ArchiveEffects ForecastChannelEffects(const std::string& name, const rsar::Sound
 ArchiveEffects NewsChannelEffects(const std::string& name, const rsar::SoundArchive& archive);
 ArchiveEffects PokemonRumbleEffects(const std::string& name, const rsar::SoundArchive& archive);
 
-// The effects of the game whose main.dol has the SHA-1 `dol_sha1`, in lowercase hex, or nullptr for a game without
-// them. The European releases of Wii Sports, Wii Play, Smooth Moves, City Folk, Mario Kart Wii and Wii Music, and the
-// Japanese release of Smooth Moves, have the effects of their USA releases. Another release of a game has no effects
-// here.
+// The releases whose effects are known, one for each main.dol SHA-1 of game_setups.h. A program that keeps more about a
+// release switches on this ID, and the SHA-1s stay here. A release without a region in its name is the USA release, or
+// the channel's only one.
+enum class KnownRelease
+{
+    kWiiSports,
+    kWiiSportsEurope,
+    kWiiPlay,
+    kWiiPlayEurope,
+    kSmoothMoves,
+    kSmoothMovesEurope,
+    kSmoothMovesJapan,
+    kCityFolk,
+    kCityFolkEurope,
+    kMarioKart,
+    kMarioKartEurope,
+    kWiiMusic,
+    kWiiMusicEurope,
+    kWiiShopChannel,
+    kMiiChannel,
+    kPhotoChannel,
+    kForecastChannel,
+    kNewsChannel,
+    kPokemonRumble,
+};
+
+// The release whose main.dol has the SHA-1 `dol_sha1`, in lowercase hex. Nothing for any other main.dol.
+std::optional<KnownRelease> KnownReleaseOf(std::string_view dol_sha1);
+
+// The effects of `release`. The European releases of Wii Sports, Wii Play, Smooth Moves, City Folk, Mario Kart Wii and
+// Wii Music, and the Japanese release of Smooth Moves, have the effects of their USA releases.
+GameEffects GameEffectsOf(KnownRelease release);
+
+// The effects of the release whose main.dol has the SHA-1 `dol_sha1` (KnownReleaseOf), or nullptr for any other
+// main.dol.
 GameEffects GameEffectsOf(std::string_view dol_sha1);
 
 // The effects that `effects` gives the archive at `archive_path`: its file name, in lower case, picks them. Empty

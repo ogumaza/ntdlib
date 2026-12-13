@@ -1357,8 +1357,9 @@ void Performer::UpdateTrack1(int t)
     // parameter. The tracks that it opens for its phrases take its send as their parent's (cmdPanSwSet with 0x21).
     if (sound_.conductor && tr.conductor_track >= 0 && tr.handle_send_on)
     {
-        const ConductorTrack& conducted = sound_.conductor->tracks[static_cast<std::size_t>(tr.conductor_track)];
-        const float send = static_cast<float>(std::min<uint8_t>(conducted.send, 127)) / 127.0f;
+        const ntdlib::jaudio::ConductorTrack& conducted =
+            sound_.conductor->tracks[static_cast<std::size_t>(tr.conductor_track)];
+        const float send = ntdlib::jaudio::ConductorLevel(conducted.send);
         p.fx_mix = PanCalc(p.fx_mix, send, static_cast<float>(tr.regs[11]) / 32767.0f, tr.handle_send_calc);
     }
     if (tr.parent < 0)

@@ -87,6 +87,13 @@ constexpr uint32_t kEnhancedFrameTicks = 87296;
 constexpr uint32_t kEnhancedFrameSamples = 250;
 constexpr double kEnhancedRate = kSystemClockHz / 2.0 * kEnhancedFrameSamples / kEnhancedFrameTicks;
 
+// The mixer's factor of a channel's volume or pan, or of the master volume, over 128: the value itself, but 128 for
+// 127.
+constexpr int32_t VolumeFactor(uint32_t value)
+{
+    return value == 127 ? 128 : static_cast<int32_t>(value);
+}
+
 // The registers' addresses.
 constexpr uint32_t kSoundRegisters = 0x04000400;
 constexpr uint32_t kSoundRegistersEnd = 0x04000520;

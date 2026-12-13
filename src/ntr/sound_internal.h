@@ -132,12 +132,6 @@ constexpr Masks MakeMasks()
 
 constexpr Masks kMasks = MakeMasks();
 
-// A volume or pan of 127 scales by 128/128.
-int32_t Factor(uint32_t value)
-{
-    return value == 127 ? 128 : static_cast<int32_t>(value);
-}
-
 // The divider's shifts by SOUNDxCNT's bits 8 and 9: 1, 2, 4 and 16.
 constexpr std::array<int, 4> kDivisorShifts = {0, 1, 2, 4};
 

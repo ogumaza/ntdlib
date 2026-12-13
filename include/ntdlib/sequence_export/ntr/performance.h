@@ -150,7 +150,7 @@ struct PerformOptions
     // The channels that the archive's players give their sequences' tracks, by the player's number, the channels of
     // some tracks, and the capture units' reverb, where a game's code sets them as the sequence starts
     // (ntdlib::ntr::GameSettings). With a reverb, each part's CC91 holds the reverb's volume. Without one, CC91 is 0.
-    // A synth's reverb stands in for the DS's echo.
+    // A synth's reverb stands in for the DS's echo, with the reverb time of the echo's repeats (EchoTime).
     std::map<uint32_t, uint16_t> player_channels = {};
     std::vector<ntdlib::ntr::TrackChannels> track_channels = {};
     std::optional<ntdlib::ntr::Reverb> reverb = {};

@@ -19,16 +19,15 @@ namespace ntdlib::sequence_export::jaudio
 {
 
 // The converter of the JAudio games among the inputs of the archive converter `archives`. It takes the name, the
-// version line and the usage of `archives`. A game takes the program's options. Of those beyond the frame's, only
-// --voices applies to its sequences (ArchiveProgramOptions). `game_options` says which sounds of each game to list, and
-// whether the games run on the Wii U.
+// version line and the help of `archives`. The command line is read once, with the options of `archives`: a game gets
+// the options that apply to it (ArchiveProgramGames, OptionsWithPerform). `game_options` says which sounds of each game
+// to list, and whether the games run on the Wii U.
 template <typename Archive>
 GameConverter MakeGameConverterFor(
     const Converter<sequence_export::PerformOptions, Archive, sequence_export::Conversion>& archives,
     const GameOptions& game_options = {})
 {
-    return MakeGameConverter(archives.program, archives.version_line, ArchiveProgramOptions(archives.option),
-                             archives.usage, game_options);
+    return MakeGameConverter(archives.program, archives.version_line, {}, archives, game_options);
 }
 
 // Runs the command line `argc` and `argv` through the archive converter `archives`, as RunMain and Run do, with the
@@ -43,7 +42,7 @@ int RunConverterWithGames(
     const GameConverter games = MakeGameConverterFor(archives, game_options);
     const auto run = [&archives, &games](const std::vector<std::string>& args)
     {
-        return Run(args, archives, ArchiveProgramGames(args, games));
+        return Run(args, archives, ArchiveProgramGames(games));
     };
 
     return RunMain(argc, argv, run);

@@ -139,8 +139,8 @@ std::vector<uint8_t> ReadGameFile(const GameFiles& game, const std::string& path
 std::optional<Console> DiscConsole(std::span<const uint8_t> header);
 
 // Returns the format of a GameCube or Wii disc image whose first bytes are `header`, by Image::Format's names: "ISO"
-// for a disc header, or "GCZ", "CISO", "WBFS", "WDF", "WIA" or "RVZ". Returns nothing for other data. A disc header
-// shows in 0x20 bytes.
+// for a disc header, or "GCZ", "CISO", "WBFS", "WDF", "WIA", "RVZ" or "TGC". Returns nothing for other data. A disc
+// header shows in 0x20 bytes.
 std::optional<std::string> ImageFormat(std::span<const uint8_t> header);
 
 // Loads a disc image or an extracted disc of the console that `options` names, or with GameOptions::titles a title's

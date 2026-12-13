@@ -24,6 +24,7 @@
 #include "disc/image_parts.h"
 #include "ntdlib/disc/error.h"
 #include "ntdlib/disc/source.h"
+#include "ntdlib/disc/tgc.h"
 #include "ntdlib/rounding.h"
 #include "ntdlib/zero_padded.h"
 
@@ -302,6 +303,11 @@ std::unique_ptr<Image> OpenImage(const std::filesystem::path& path, Console cons
         {
             throw Error(options.refuse_container(format));
         }
+    }
+
+    if (console == Console::kGameCube && IsTgc({magic, stored}))
+    {
+        return OpenTgc(std::move(source));
     }
 
     const std::string text(reinterpret_cast<const char*>(magic), sizeof(magic));

@@ -374,13 +374,8 @@ struct PerformOptions
     // The reverbs that a game's code puts on aux buses A, B and C while the sound plays: each one's dry gain, the share
     // of its input that it passes on unchanged, from 0 to 1. None for a bus without a reverb. On the Switch
     // (Sends::kReverbDry), a send to bus B or C without a reverb adds to the dry level in full. With a reverb, it adds
-    // at the reverb's dry gain, and CC91 takes it with the send on bus A. Bus A's entry isn't used: CC91 always stands
-    // in for bus A's effect, unless bus_a_delay says that the effect is a delay.
+    // at the reverb's dry gain. Bus A's entry isn't used. Which sends CC91 takes is set by cc91_effects.
     std::array<std::optional<float>, 3> bus_reverbs = {};
-
-    // Whether the game keeps a delay on aux bus A (sar::ArchiveRules::bus_a_delay). CC91 stands in for one kind of
-    // effect. Where a reverb on bus B or C takes CC91, the send on bus A then leaves it.
-    bool bus_a_delay = false;
 
     // How the conversion plays the known bugs of the driver (xsflib/known_bugs.h), from --fix-driver-bugs. By default
     // it plays them as the game does. kFix plays their fixes. The conversion resolves the setting as a run in the

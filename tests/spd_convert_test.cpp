@@ -9,14 +9,21 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "seqlib/midi/reader.h"
+#include "seqlib/midi/reverb.h"
 #include "seqlib/sf2/reader.h"
 #include "seqlib/sf2/soundfont.h"
 #include "xsflib/binary.h"
 #include "xsflib/testing/check.h"
 
+#include "ntdlib/ntr/archive_player.h"
+#include "ntdlib/sequence_export/ntr/echo_time.h"
 #include "ntdlib/sequence_export/spd/convert.h"
 #include "ntdlib/spd/player.h"
 #include "ntdlib/spd/song.h"
@@ -135,7 +142,8 @@ void TestLoop()
     Check(seqlib::midi::Notes(midi).size() == 1, "one pass");
 }
 
-// The capture reverb's level goes to each track as CC91, and 0 while the reverb is off.
+// The capture reverb's level goes to each track as CC91, and 0 while the reverb is off. The file gets the reverb time
+// of its echo: the SDK's reverb of two buffers of 1,536 words at a timer of 1,024 (16,364 Hz) and the level.
 void TestReverb()
 {
     const std::vector<uint16_t> track = {
@@ -143,11 +151,16 @@ void TestReverb()
         SpdEvent(0x80, 8),   SpdEvent(0xFF, 0)};
     const std::vector<uint8_t> block_bytes = SpdBlockBytes(MakeBlock(track));
     const spd::Block block(block_bytes);
+    std::vector<seqlib::midi::Performance::ReverbTime> times;
+    std::vector<uint8_t> midi_bytes;
     const auto sends = [&](uint8_t level)
     {
         std::vector<uint8_t> file = SpdSoundData({block_bytes});
         file[6] = level; // the reverb in the header. The driver sets it at start-up.
-        const seqlib::midi::File midi = seqlib::midi::Read(Convert(file, block).midi);
+        const convert::Conversion conversion = Convert(file, block);
+        times = conversion.performance.reverb_times;
+        midi_bytes = conversion.midi;
+        const seqlib::midi::File midi = seqlib::midi::Read(conversion.midi);
         std::vector<int> values;
         for (const seqlib::midi::Track& t : midi.tracks)
         {
@@ -163,9 +176,31 @@ void TestReverb()
     };
 
     const std::vector<int> wet = sends(40);
+    const std::vector<seqlib::midi::Performance::ReverbTime> wet_times = times;
     const std::vector<int> dry = sends(0);
     Check(!wet.empty() && std::ranges::all_of(wet, [](int v) { return v == 40; }), "CC91 is the reverb's level");
     Check(!dry.empty() && std::ranges::all_of(dry, [](int v) { return v == 0; }), "CC91 is 0 without the reverb");
+
+    const std::optional<double> echo_time =
+        ntdlib::sequence_export::ntr::EchoTime({.size = 0x3000, .sample_rate = 16364, .volume = 40});
+    Check(echo_time && wet_times.size() == 1 && wet_times[0].tick == 0 && wet_times[0].seconds == *echo_time,
+          "the reverb's echo gives the time at tick 0");
+    Check(times.empty(), "no time without the reverb");
+
+    // The file writes General MIDI 2's Reverb Time of the echo's fall of 60 dB. At level 10, the repeats 187.7 ms apart
+    // fall 22.1 dB each: 0.509 s, the value 13. At level 8, they fall 24.1 dB: 0.468 s, the value 10. A file holds the
+    // message after F0 and its length.
+    for (const auto [level, value] : {std::pair{10, 13}, std::pair{8, 10}})
+    {
+        sends(static_cast<uint8_t>(level));
+        const int written = times.size() == 1 ? seqlib::midi::ReverbTimeValue(times[0].seconds) : -1;
+        const std::vector<uint8_t> message =
+            times.size() == 1 ? seqlib::midi::ReverbTimeMessage(times[0].seconds) : std::vector<uint8_t>{0xF0};
+        const bool in_file = !std::ranges::search(midi_bytes, std::span(message).subspan(1)).empty();
+        Check(written == value && in_file, "level " + std::to_string(level) + ": Reverb Time " + std::to_string(value) +
+                                               ", got " + std::to_string(written) +
+                                               (in_file ? "" : ", not in the file"));
+    }
 }
 
 } // namespace

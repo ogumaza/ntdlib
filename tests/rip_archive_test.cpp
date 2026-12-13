@@ -275,6 +275,50 @@ void TestGroupsInSarcs()
                   std::vector<std::string>{"GROUP_A.bfgrp"}));
 }
 
+// The group files of an archive in a game: group A by its file name anywhere among the game's files, and group B from a
+// SARC in the archive's folder. A SARC in another folder isn't searched.
+void TestGroupsOfGame()
+{
+    const std::vector<uint8_t> group_a = sar_files::Group(false, {{1, Bytes("FBNK A")}});
+    const std::vector<uint8_t> group_b = sar_files::Group(false, {{2, Bytes("FBNK B")}});
+    const std::map<std::string, std::vector<uint8_t>> files = {
+        {"Sound/Game.bfsar", GroupedArchive()},
+        {"Other/group_a.BFGRP", group_a},
+        {"Elsewhere/Res.sarc", sar_files::Sarc(false, {{"GROUP_B.bfgrp", group_b}})},
+        {"Sound/Res.sarc", sar_files::Sarc(false, {{"GROUP_B.bfgrp", group_b}})}};
+    std::vector<std::string> paths;
+    for (const auto& [path, bytes] : files)
+    {
+        paths.push_back(path);
+    }
+
+    const auto read = ReaderOf(files);
+
+    const std::vector<Chunk> groups =
+        rip::GroupsOfGame<Chunk>(files.at("Sound/Game.bfsar"), "Sound/Game.bfsar", paths, read, kStrictRules);
+
+    XSFLIB_CHECK((Paths(groups) == std::vector<std::string>{"Other/group_a.BFGRP", "Sound/Res.sarc/GROUP_B.bfgrp"}));
+    XSFLIB_CHECK(groups.size() == 2 && groups[0].data == group_a && groups[1].data == group_b);
+}
+
+// The group files of a loose archive: group A by its file name in a folder below the archive's, and group B from a SARC
+// in the archive's folder, kept at the SARC's name and its name there.
+void TestGroupsInFolder()
+{
+    const xsflib::testing::TempFolder temp("ntdlib_rip_archive_test");
+    const std::vector<uint8_t> group_a = sar_files::Group(false, {{1, Bytes("FBNK A")}});
+    const std::vector<uint8_t> group_b = sar_files::Group(false, {{2, Bytes("FBNK B")}});
+    std::filesystem::create_directories(temp.Path() / "Groups");
+    XSFLIB_CHECK(!xsflib::WriteFile(temp.Path() / "Groups" / "GROUP_A.bfgrp", group_a));
+    XSFLIB_CHECK(
+        !xsflib::WriteFile(temp.Path() / "Res.sarc", sar_files::Sarc(false, {{"Sound/GROUP_B.bfgrp", group_b}})));
+
+    const std::vector<Chunk> groups = rip::GroupsInFolder<Chunk>(GroupedArchive(), temp.Path(), kStrictRules);
+
+    XSFLIB_CHECK((Paths(groups) == std::vector<std::string>{"Groups/GROUP_A.bfgrp", "Res.sarc/Sound/GROUP_B.bfgrp"}));
+    XSFLIB_CHECK(groups.size() == 2 && groups[0].data == group_a && groups[1].data == group_b);
+}
+
 } // namespace
 
 // A group file among a game's paths: by its file name in any case, the first that can be read. A folder's name doesn't
@@ -435,6 +479,8 @@ int main()
     TestWithStates();
     TestArchive();
     TestGroupsInSarcs();
+    TestGroupsOfGame();
+    TestGroupsInFolder();
 
     return xsflib::testing::Summary("rip_archive");
 }

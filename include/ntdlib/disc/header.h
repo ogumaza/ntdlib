@@ -18,7 +18,10 @@ constexpr uint32_t kWiiMagic = 0x5D1C9EA3;
 constexpr uint32_t kGameCubeMagicOffset = 0x1C;
 constexpr uint32_t kGameCubeMagic = 0xC2339F3D;
 
-// The file system table's offset and size: in bytes on a GameCube disc, and in units of 4 bytes in a Wii partition.
+// The offset of main.dol: in bytes on a GameCube disc, and in units of 4 bytes in a Wii partition.
+constexpr uint32_t kHeaderDolOffset = 0x420;
+
+// The file system table's offset and size, in the same units.
 constexpr uint32_t kHeaderFstOffset = 0x424;
 constexpr uint32_t kHeaderFstSize = 0x428;
 

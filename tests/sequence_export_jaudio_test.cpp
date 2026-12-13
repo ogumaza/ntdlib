@@ -1862,9 +1862,9 @@ void TestGameRules()
     // Pikmin 2's bosses. The game makes l_boss only with the final boss in place, and its directors then mute tracks 14
     // and 15. m_boss converts once for each part that a boss's actions jump to, from its start point: the middle
     // bosses' 9 first, then 0 to 8 and 10 to 12. l_boss converts from the final boss's 1, then from 2 to 13. Parts 4
-    // and 11 of l_boss hold notes on track 15, and play once more with that track on. Each part's call 0x4000 answers
-    // its start point. -1 stands for the file's mute.
-    using BossPart = std::tuple<std::string, uint16_t, int>;
+    // and 11 of l_boss hold notes on track 15, and play once more with that track on: the game turns the track on two
+    // frames after the part starts. Each part's call 0x4000 answers its start point.
+    using BossPart = std::tuple<std::string, uint16_t, uint16_t, uint16_t>;
     const auto boss_parts = [](const GameRules& rules, const std::string& file)
     {
         std::vector<BossPart> parts;
@@ -1873,26 +1873,26 @@ void TestGameRules()
         {
             const auto answer = part.sync_answers.find(0x4000);
             parts.emplace_back(part.suffix, answer != part.sync_answers.end() ? answer->second : 0xffff,
-                               part.muted_children ? *part.muted_children : -1);
+                               part.turned_on_children, part.turn_on_frames);
         }
 
         return parts;
     };
-    std::vector<BossPart> middle{{"", 9, -1}};
-    std::vector<BossPart> big{{"", 1, -1}};
+    std::vector<BossPart> middle{{"", 9, 0, 0}};
+    std::vector<BossPart> big{{"", 1, 0, 0}};
     for (uint16_t part = 0; part <= 13; part++)
     {
         if (part != 9 && part <= 12)
         {
-            middle.emplace_back("-" + std::to_string(part), part, -1);
+            middle.emplace_back("-" + std::to_string(part), part, 0, 0);
         }
         if (part >= 2)
         {
-            big.emplace_back("-" + std::to_string(part), part, -1);
+            big.emplace_back("-" + std::to_string(part), part, 0, 0);
         }
     }
-    big.emplace_back("-4-near", 4, 0x4000);
-    big.emplace_back("-11-near", 11, 0x4000);
+    big.emplace_back("-4-near", 4, 0x8000, 2);
+    big.emplace_back("-11-near", 11, 0x8000, 2);
     for (const char* sha1 : {"a8b63d2f333c34aaf9cb859f37f23011149af917", "6747c3c7bce964bc62f817e1c8c32711c905c4c3"})
     {
         const GameRules pikmin2 = RulesOf(sha1);
@@ -3428,6 +3428,57 @@ void TestSyncAnswers()
           "without it, the first track runs without waiting and stops");
 }
 
+// A game's code can turn on a muted child a number of frames after it starts (SequenceSound::turned_on_children), as
+// Pikmin 2's tension director turns on l_boss's track 15. The first track opens children 0 and 1 and waits for the
+// answer of call 0x2e00. Child 1 plays notes at ticks 0, 2 and 5: 0, 21 and 52 ms at 120 beats a minute and 48 ticks a
+// beat. The game turns child 1 on two frames after it starts, at about 33 ms. The notes before then are dropped, and
+// the note at 52 ms plays.
+void TestTurnedOnChildren()
+{
+    constexpr uint32_t kOne = kChild + 0x20;
+    constexpr uint32_t kLoop = kFirstSequence + 0x10;
+    enum class Rules
+    {
+        kNone,
+        kMuted,
+        kTurnedOn
+    };
+    const auto play = [](Rules rules)
+    {
+        Sequence1 s;
+        s.OpenTrack(0, kChild).OpenTrack(1, kOne).Timebase(48).Tempo(120).PadTo(kLoop);
+        s.Byte(0xe7).Byte(0x2e).Byte(0x00).Byte(0xcf).Byte(3).Jump(0, kLoop).PadTo(kChild);
+        s.Bank(0).Program(0).NoteOn(60, 1, 100).Wait(24).NoteOff(1).Finish().PadTo(kOne);
+        s.Bank(0).Program(0).NoteOn(64, 1, 100).Wait(1).NoteOff(1).Wait(1).NoteOn(65, 1, 100).Wait(1).NoteOff(1);
+        s.Wait(2).NoteOn(67, 1, 50).Wait(24).NoteOff(1).Finish();
+        TestGame game(files::BankV0File(0, 60), {s.Data()});
+        SequenceSound sound = game.Sound(0);
+        sound.jaudio1 = true;
+        sound.sync_answers = {{0x2e00, 60}};
+        if (rules != Rules::kNone)
+        {
+            sound.muted_children = 1u << 1;
+        }
+        if (rules == Rules::kTurnedOn)
+        {
+            sound.turned_on_children = 1u << 1;
+            sound.turn_on_frames = 2;
+        }
+
+        return Perform(sound, game.banks, {}, kProgram);
+    };
+
+    const std::vector<uint32_t> all = NoteTicks(play(Rules::kNone), "Track 1");
+    const Performance muted = play(Rules::kMuted);
+    const Performance turned_on = play(Rules::kTurnedOn);
+    Check(all.size() == 3, "without a mute, child 1 plays its three notes");
+    Check(NoteTicks(muted, "Track 1").empty() && NoteTicks(muted, "Track 0").size() == 1,
+          "muted, child 1 plays nothing, and child 0 plays");
+    Check(all.size() == 3 && NoteTicks(turned_on, "Track 1") == std::vector<uint32_t>{all[2]},
+          "turned on after two frames, child 1 plays only its note at 52 ms");
+    Check(turned_on.warnings.empty(), "without a warning");
+}
+
 // Pikmin 2's cave music: a conductor (SequenceSound::conductor) picks the phrases that the first track's children play.
 // The first track writes the offsets of the sequence's two tables of lists to its ports 2 to 5, and call 0x300 gives
 // it the conductor's tempo. It then calls 0x2e00 and waits for the conductor's 60 ticks, without end. Child 0 calls
@@ -3510,10 +3561,10 @@ Performance PerformConductor(const std::optional<ConductorSendCase>& send_case =
     SequenceSound sound = game.Sound(0);
     sound.jaudio1 = true;
     sound.later_jaudio1 = true;
-    Conductor conductor;
+    ntdlib::jaudio::ConductorFile conductor;
     conductor.poll = 60;
     conductor.tempo = 120;
-    ConductorTrack track;
+    ntdlib::jaudio::ConductorTrack track;
     track.send = send_case ? send_case->send : 0;
     track.modules.push_back({.beats = 64, .phrases = 4, .transpose = 12, .volume = 127, .pan = 64});
     conductor.tracks.push_back(track);
@@ -4888,7 +4939,7 @@ int RunWithGames(const std::vector<std::string>& args,
     const auto archives = frame::MakeArchiveConverter(archive_converter);
     const GameConverter games = MakeGameConverterFor(archives, game_options);
 
-    return frame::Run(args, archives, ArchiveProgramGames(args, games));
+    return frame::Run(args, archives, ArchiveProgramGames(games));
 }
 
 // The frame's converter of JAudio games opens a start-up archive with its game's files, lists the sequences and
@@ -4905,7 +4956,7 @@ void TestGameConverter()
     s.Bank(0).Program(0).NoteOn(60, 1, 100).Wait(48).NoteOff(1).Finish();
     const std::optional<std::vector<uint8_t>> baa = ntdlib::sequence_export::ReadFile(folder / "test.baa");
 
-    const GameConverter converter = MakeGameConverter("xyz2midi", "xyz2midi 1.0", {}, [] {});
+    const GameConverter converter = MakeGameConverter("xyz2midi", "xyz2midi 1.0", {}, {});
     std::optional<std::unique_ptr<GameInput>> input = converter.open(folder / "test.baa", "test.baa");
     const std::vector<ntdlib::sequence_export::Sequence> list =
         input ? converter.sequences(*input) : std::vector<ntdlib::sequence_export::Sequence>{};
@@ -4913,6 +4964,7 @@ void TestGameConverter()
 
     Check(s.Data() == files::OneNoteSequence(), "the game's sequence");
     Check(list.size() == 1 && list[0].index == 0 && list[0].name == "BGM_FIELD", "the converter lists the music");
+    Check(converter.folder_message == "a folder; give its .baa or .aaf file", "the error for a folder");
     Check(c.midi.size() > 14 && c.samples == 1 && c.warnings.empty(), "and converts it with its wave");
     Check(baa && IsStartUpArchive(*baa) && IsStartUpArchive(files::AafFile({{16, 127, 7}}, {})) &&
               !IsStartUpArchive(std::vector<uint8_t>{'R', 'S', 'A', 'R'}) &&
@@ -4923,14 +4975,16 @@ void TestGameConverter()
     frame::ArchiveConverter<ntdlib::sar::SoundArchive> archives;
     archives.program = "xyz2midi";
     archives.settings.voice_limit = 96;
-    const frame::OptionHandler<PerformOptions> options = ArchiveProgramOptions(frame::ArchiveOptions(archives));
-    const frame::Options<PerformOptions> parsed =
-        frame::ParseOptions<PerformOptions>({"xyz2midi", "--voices", "8", "--var", "1=2", "--seed", "5"}, options);
-    const std::string unknown =
-        ErrorOf([&] { frame::ParseOptions<PerformOptions>({"xyz2midi", "--port", "1=2"}, options); });
+    const auto archive_converter = frame::MakeArchiveConverter(archives);
+    frame::Options<frame::PerformOptions> archive_options;
+    const int read = frame::ReadOptions({"xyz2midi", "--voices", "8", "--var", "1=2", "--seed", "5", "a.baa"},
+                                        archive_converter, archive_options);
+    const frame::Options<PerformOptions> parsed = frame::OptionsWithPerform<PerformOptions>(archive_options);
+    frame::Options<frame::PerformOptions> port_options;
+    const int unknown = frame::ReadOptions({"xyz2midi", "--port", "1=2", "a.baa"}, archive_converter, port_options);
 
-    Check(parsed.perform.voice_limit == 8 && parsed.perform.seed == 5, "a game takes --voices and --seed");
-    Check(unknown == "unknown option --port", "and only the options of the program's archives: " + unknown);
+    Check(read == 0 && parsed.perform.voice_limit == 8 && parsed.perform.seed == 5, "a game takes --voices and --seed");
+    Check(unknown == 2, "and only the options of the program's archives");
 
     // The converters of the two entry points run on made-up arguments. RunArchiveConverter runs the converter of
     // archives. RunConverterWithGames adds the converter of games. An entry point runs its converters on
@@ -5050,6 +5104,7 @@ int main()
     TestMuteChild15();
     TestJacChildVolumes();
     TestSyncAnswers();
+    TestTurnedOnChildren();
     TestConductor();
     TestLaterJAudio1Interrupt();
     TestLaterJAudio1TickRate();

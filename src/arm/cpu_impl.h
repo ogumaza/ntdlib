@@ -44,6 +44,10 @@ constexpr uint32_t kPageCacheSize = 1024;
 // Never a page number: those have 20 bits.
 constexpr uint32_t kNoPage = 0xFFFFFFFF;
 
+// The passes of a loop without an effect after which the skip of idle loops takes its snapshot of the registers. The
+// next pass compares them. The value bounds only the cost: the skip is exact at any value.
+constexpr int kIdleLoopRepeats = 64;
+
 // The register banks, by mode. User and system mode share bank 0. Bank 0 has no SPSR.
 constexpr int kUserBank = 0;
 constexpr int kFiqBank = 1;
@@ -191,6 +195,10 @@ public:
     void Halt();
     void UpdateAttention();
 
+    // Called by a taken direct branch with a negative offset: B in ARM state, B and Bcc in Thumb state. Such a branch
+    // may close an idle loop (Cpu::SetIdleLoopSkip).
+    void BackwardBranch();
+
     // Memory. The addresses are aligned to the size, and the reads return the value zero-extended. Each access counts
     // a cycle.
     uint32_t Fetch32(uint32_t address);
@@ -243,6 +251,20 @@ public:
     uint32_t stop_address_ = kNoStopAddress;
     bool vectors_handled_ = true;
     std::function<bool(Cpu&, uint32_t)> swi_handler_;
+    uint64_t run_end_ = 0; // the cycle count at which the current Run ends
+
+    // The skip of idle loops. Each effect sets `idle_effect_`: a store, an access of the bus's Read or Write, an
+    // exception or an SWI, a write of a PSR, of a user-bank register or of CP15, and a halt. `idle_branch_` is the r15
+    // of the last backward branch, and `idle_passes_` counts its arrivals in a row without an effect, up to
+    // kIdleLoopRepeats. At that count, the registers, the CPSR and the cycles of the arrival are in the snapshot.
+    bool idle_loop_skip_ = false;
+    bool idle_effect_ = false;
+    uint32_t idle_branch_ = 0;
+    int idle_passes_ = 0;
+    std::array<uint32_t, 15> idle_registers_{};
+    uint32_t idle_cpsr_ = 0;
+    uint64_t idle_cycles_ = 0;
+    uint64_t idle_loop_cycles_ = 0; // the cycles that the skip passed, for Cpu::IdleLoopCycles
 
     // The page caches, and the page of the last instruction fetch.
     uint32_t fetch_page_ = kNoPage;
@@ -269,6 +291,11 @@ private:
     void EnterException(Mode mode, uint32_t vector, uint32_t return_address);
     void TakeIrq();
     void Step();
+    StopReason RunToEnd();
+
+    // The arrival at a backward branch with the skip of idle loops on: counts the passes, takes the snapshot, and
+    // passes the cycles of the whole passes that fit before the run's end once a pass ends as it started.
+    void ArriveInIdleLoop();
 
     // The paths of cp15.cpp for an access that misses the page caches, or whose page has no host memory.
     uint32_t SlowFetch(uint32_t address, int size);
@@ -303,6 +330,14 @@ inline void Core::SetNzc(uint32_t result, uint32_t carry)
 inline void Core::SetNzcv(uint32_t result, uint32_t carry, uint32_t overflow)
 {
     cpsr_ = (cpsr_ & 0x0FFFFFFF) | (result & psr::kN) | (result == 0 ? psr::kZ : 0) | (carry << 29) | (overflow << 28);
+}
+
+inline void Core::BackwardBranch()
+{
+    if (idle_loop_skip_)
+    {
+        ArriveInIdleLoop();
+    }
 }
 
 inline void Core::BranchInState(uint32_t target)
@@ -372,6 +407,7 @@ inline uint32_t Core::Read8(uint32_t address)
 inline void Core::Write32(uint32_t address, uint32_t value)
 {
     ++cycles_;
+    idle_effect_ = true;
     const uint32_t page = address >> kPageBits;
     const PageEntry& entry = write_pages_[page % kPageCacheSize];
     if (entry.page == page && entry.host != nullptr)
@@ -386,6 +422,7 @@ inline void Core::Write32(uint32_t address, uint32_t value)
 inline void Core::Write16(uint32_t address, uint32_t value)
 {
     ++cycles_;
+    idle_effect_ = true;
     const uint32_t page = address >> kPageBits;
     const PageEntry& entry = write_pages_[page % kPageCacheSize];
     if (entry.page == page && entry.host != nullptr)
@@ -400,6 +437,7 @@ inline void Core::Write16(uint32_t address, uint32_t value)
 inline void Core::Write8(uint32_t address, uint32_t value)
 {
     ++cycles_;
+    idle_effect_ = true;
     const uint32_t page = address >> kPageBits;
     const PageEntry& entry = write_pages_[page % kPageCacheSize];
     if (entry.page == page && entry.host != nullptr)

@@ -516,34 +516,35 @@ bool InSet(const SmoothMovesStart& start, std::string_view sound)
            (!start.prefix.empty() && sound.starts_with(start.prefix));
 }
 
-// The games with effects, by the SHA-1 of their main.dol. Each European release, and the Japanese release of Smooth
+// The releases with effects, by the SHA-1 of their main.dol. Each European release, and the Japanese release of Smooth
 // Moves, runs the code and data that the USA release's table cites at moved addresses.
 struct KnownGame
 {
     std::string_view dol_sha1;
+    KnownRelease release;
     GameEffects effects;
 };
 
 constexpr std::array<KnownGame, 19> kKnownGames = {{
-    {kWiiSportsSha1, WiiSportsEffects},
-    {kWiiSportsEuropeSha1, WiiSportsEffects},
-    {kWiiPlaySha1, WiiPlayEffects},
-    {kWiiPlayEuropeSha1, WiiPlayEffects},
-    {kSmoothMovesSha1, SmoothMovesEffects},
-    {kSmoothMovesEuropeSha1, SmoothMovesEffects},
-    {kSmoothMovesJapanSha1, SmoothMovesEffects},
-    {kCityFolkSha1, CityFolkEffects},
-    {kCityFolkEuropeSha1, CityFolkEffects},
-    {kMarioKartSha1, MarioKartEffects},
-    {kMarioKartEuropeSha1, MarioKartEffects},
-    {kWiiMusicSha1, WiiMusicEffects},
-    {kWiiMusicEuropeSha1, WiiMusicEffects},
-    {kWiiShopChannelSha1, WiiShopChannelEffects},
-    {kMiiChannelSha1, MiiChannelEffects},
-    {kPhotoChannelSha1, PhotoChannelEffects},
-    {kForecastChannelSha1, ForecastChannelEffects},
-    {kNewsChannelSha1, NewsChannelEffects},
-    {kPokemonRumbleSha1, PokemonRumbleEffects},
+    {kWiiSportsSha1, KnownRelease::kWiiSports, WiiSportsEffects},
+    {kWiiSportsEuropeSha1, KnownRelease::kWiiSportsEurope, WiiSportsEffects},
+    {kWiiPlaySha1, KnownRelease::kWiiPlay, WiiPlayEffects},
+    {kWiiPlayEuropeSha1, KnownRelease::kWiiPlayEurope, WiiPlayEffects},
+    {kSmoothMovesSha1, KnownRelease::kSmoothMoves, SmoothMovesEffects},
+    {kSmoothMovesEuropeSha1, KnownRelease::kSmoothMovesEurope, SmoothMovesEffects},
+    {kSmoothMovesJapanSha1, KnownRelease::kSmoothMovesJapan, SmoothMovesEffects},
+    {kCityFolkSha1, KnownRelease::kCityFolk, CityFolkEffects},
+    {kCityFolkEuropeSha1, KnownRelease::kCityFolkEurope, CityFolkEffects},
+    {kMarioKartSha1, KnownRelease::kMarioKart, MarioKartEffects},
+    {kMarioKartEuropeSha1, KnownRelease::kMarioKartEurope, MarioKartEffects},
+    {kWiiMusicSha1, KnownRelease::kWiiMusic, WiiMusicEffects},
+    {kWiiMusicEuropeSha1, KnownRelease::kWiiMusicEurope, WiiMusicEffects},
+    {kWiiShopChannelSha1, KnownRelease::kWiiShopChannel, WiiShopChannelEffects},
+    {kMiiChannelSha1, KnownRelease::kMiiChannel, MiiChannelEffects},
+    {kPhotoChannelSha1, KnownRelease::kPhotoChannel, PhotoChannelEffects},
+    {kForecastChannelSha1, KnownRelease::kForecastChannel, ForecastChannelEffects},
+    {kNewsChannelSha1, KnownRelease::kNewsChannel, NewsChannelEffects},
+    {kPokemonRumbleSha1, KnownRelease::kPokemonRumble, PokemonRumbleEffects},
 }};
 
 } // namespace
@@ -933,17 +934,25 @@ std::optional<int16_t> SmoothMovesStartValue(std::string_view sound)
     return std::nullopt;
 }
 
+std::optional<KnownRelease> KnownReleaseOf(std::string_view dol_sha1)
+{
+    const auto game = std::ranges::find(kKnownGames, dol_sha1, &KnownGame::dol_sha1);
+
+    return game != kKnownGames.end() ? std::optional<KnownRelease>(game->release) : std::nullopt;
+}
+
+GameEffects GameEffectsOf(KnownRelease release)
+{
+    const auto game = std::ranges::find(kKnownGames, release, &KnownGame::release);
+
+    return game != kKnownGames.end() ? game->effects : nullptr;
+}
+
 GameEffects GameEffectsOf(std::string_view dol_sha1)
 {
-    for (const KnownGame& game : kKnownGames)
-    {
-        if (game.dol_sha1 == dol_sha1)
-        {
-            return game.effects;
-        }
-    }
+    const std::optional<KnownRelease> release = KnownReleaseOf(dol_sha1);
 
-    return nullptr;
+    return release ? GameEffectsOf(*release) : nullptr;
 }
 
 ArchiveEffects EffectsOfArchive(GameEffects effects, const std::string& archive_path, const rsar::SoundArchive& archive)

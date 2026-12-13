@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "seqlib/midi/performance.h"
@@ -79,6 +80,19 @@ void SetReverbTimes(Performance& perf, std::span<const ReverbEffect> effects)
     }
 }
 
+// Returns the reverb time of an echo whose repeats come `delay` seconds apart, each `gain` times the one before: the
+// time in which the repeats fall by 60 dB. None where the repeats don't fall: a gain of 0 or less, or of 1 or more.
+std::optional<double> EchoReverbTime(double delay, double gain);
+
+// Returns the approximation of the time of the echo `name` where the console rounds each repeat to its 8-bit points.
+// The time leaves the rounding out, and the console's tail ends sooner.
+std::string EightBitTail(std::string_view name);
+
+// Adds EightBitTail(name) to `approximations`, counted by the notes of `sends`, where the file has a time from the echo
+// (`timed`) and a note sends to it.
+void AddEightBitTail(std::map<std::string, uint32_t>& approximations, std::string_view name, bool timed,
+                     const ReverbSends& sends);
+
 // The seconds of the first run and of the longest run of MeasureEffect. Ten seconds contain every time that MIDI
 // stores, and ten repeats of a delay of up to a second.
 inline constexpr double kFirstReverbRun = 10.0;
@@ -136,6 +150,9 @@ std::vector<std::vector<double>> ImpulseResponse(double seconds, double sample_r
 
     return output;
 }
+
+// The name of an effect on bus A whose kind isn't known, for the approximations.
+inline constexpr char kEffectOnBusA[] = "the effect on bus A";
 
 // The name of an effect of the kind `kind` on bus A, for the approximations: "the reverb on bus A", "the delay on bus
 // A" or "the chorus on bus A".

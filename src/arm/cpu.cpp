@@ -92,6 +92,7 @@ void Core::SwitchBank(int from, int to)
 
 void Core::WriteCpsr(uint32_t value)
 {
+    idle_effect_ = true;
     const int from = BankOf(cpsr_ & psr::kModeMask);
     const int to = BankOf(value & psr::kModeMask);
     if (from != to)
@@ -126,6 +127,7 @@ uint32_t Core::Spsr() const
 
 void Core::WriteSpsr(uint32_t value, uint32_t mask)
 {
+    idle_effect_ = true;
     const int bank = BankOf(cpsr_ & psr::kModeMask);
     if (bank != kUserBank)
     {
@@ -151,6 +153,7 @@ uint32_t Core::UserRegister(int index) const
 
 void Core::SetUserRegister(int index, uint32_t value)
 {
+    idle_effect_ = true;
     const int bank = BankOf(cpsr_ & psr::kModeMask);
     if (index >= 8 && index <= 12 && bank == kFiqBank)
     {
@@ -201,6 +204,7 @@ void Core::EnterException(Mode mode, uint32_t vector, uint32_t return_address)
 
 void Core::Undefined()
 {
+    idle_effect_ = true;
     const uint32_t address = regs_[15] - (thumb_ ? 4 : 8);
     if (!vectors_handled_)
     {
@@ -215,6 +219,7 @@ void Core::Undefined()
 
 void Core::SoftwareInterrupt(uint32_t comment)
 {
+    idle_effect_ = true;
     if (swi_handler_ && swi_handler_(cpu_, comment))
     {
         return;
@@ -234,6 +239,7 @@ void Core::SoftwareInterrupt(uint32_t comment)
 
 void Core::Breakpoint()
 {
+    idle_effect_ = true;
     const uint32_t address = regs_[15] - (thumb_ ? 4 : 8);
     if (!vectors_handled_)
     {
@@ -255,6 +261,7 @@ void Core::TakeIrq()
 
 void Core::Halt()
 {
+    idle_effect_ = true;
     halted_ = true;
     UpdateAttention();
 }
@@ -291,13 +298,66 @@ inline void Core::Step()
     }
 }
 
+void Core::ArriveInIdleLoop()
+{
+    // Another branch, or an effect since the last arrival, starts the count again.
+    const uint32_t branch = regs_[15];
+    if (branch != idle_branch_ || idle_effect_)
+    {
+        idle_branch_ = branch;
+        idle_effect_ = false;
+        idle_passes_ = 0;
+        return;
+    }
+
+    if (idle_passes_ < kIdleLoopRepeats)
+    {
+        if (++idle_passes_ == kIdleLoopRepeats)
+        {
+            std::copy(regs_.begin(), regs_.begin() + 15, idle_registers_.begin());
+            idle_cpsr_ = cpsr_;
+            idle_cycles_ = cycles_;
+        }
+        return;
+    }
+
+    // A pass that ends as it started, with no effect, reads the same memory. Each later pass then runs the same
+    // instructions in the same cycles, and the run can pass the whole passes that fit before its end.
+    if (cpsr_ != idle_cpsr_ || !std::equal(regs_.begin(), regs_.begin() + 15, idle_registers_.begin()))
+    {
+        idle_passes_ = 0;
+        return;
+    }
+
+    const uint64_t pass = cycles_ - idle_cycles_;
+    const uint64_t skipped = cycles_ < run_end_ ? (run_end_ - cycles_) / pass * pass : 0;
+    cycles_ += skipped;
+    idle_loop_cycles_ += skipped;
+    idle_cycles_ = cycles_;
+}
+
 StopReason Core::Run(uint64_t cycles)
+{
+    // A handler may run the CPU inside this run (Cpu::Call). This run then keeps its end. Memory may have changed
+    // since the last run, so the skip of idle loops starts afresh. A run inside a handler counts as an effect for the
+    // loop of the outer run.
+    const uint64_t outer_end = run_end_;
+    run_end_ = cycles_ + cycles;
+    idle_effect_ = true;
+    const StopReason reason = RunToEnd();
+    run_end_ = outer_end;
+    idle_effect_ = true;
+
+    return reason;
+}
+
+StopReason Core::RunToEnd()
 {
     stop_requested_ = false;
     undefined_stop_ = false;
     UpdateAttention();
 
-    const uint64_t end = cycles_ + cycles;
+    const uint64_t end = run_end_;
     for (;;)
     {
         if (attention_)
@@ -492,6 +552,16 @@ void Cpu::Store(uint32_t address, int size, uint32_t value)
 uint64_t Cpu::Cycles() const
 {
     return impl_->cycles_;
+}
+
+void Cpu::SetIdleLoopSkip(bool skip)
+{
+    impl_->idle_loop_skip_ = skip;
+}
+
+uint64_t Cpu::IdleLoopCycles() const
+{
+    return impl_->idle_loop_cycles_;
 }
 
 void Cpu::Stop()

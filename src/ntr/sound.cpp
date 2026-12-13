@@ -749,8 +749,8 @@ bool SoundUnit::Sides(int index, std::array<int32_t, 2>& sides) const
 
     // GBATEK's steps: the divider (16.4), the volume (16.11), the pan (16.18), and the cut to 16.8.
     const int32_t divided = (static_cast<int32_t>(channel.sample) * 16) >> kDivisorShifts[settings.divider];
-    const int32_t scaled = divided * Factor(settings.volume);
-    const int32_t pan = Factor(settings.pan);
+    const int32_t scaled = divided * VolumeFactor(settings.volume);
+    const int32_t pan = VolumeFactor(settings.pan);
     sides = {static_cast<int32_t>((int64_t{scaled} * (128 - pan)) >> 10),
              static_cast<int32_t>((int64_t{scaled} * pan) >> 10)};
 
@@ -800,7 +800,7 @@ std::array<int32_t, 2> SoundUnit::Mix()
     // The meters take the master volume with 6 more bits than the output.
     if (metered_ && (sound_control & kMasterEnable))
     {
-        const int32_t factor = Factor(sound_control & 0x7F);
+        const int32_t factor = VolumeFactor(sound_control & 0x7F);
         for (std::size_t meter = 0; meter < sums.size(); meter++)
         {
             for (std::size_t side = 0; side < 2; side++)
@@ -832,8 +832,9 @@ std::array<int32_t, 2> SoundUnit::Mix()
         }
 
         // The master volume (14.21), and the cut to the integer.
-        const int64_t master =
-            (sound_control & kMasterEnable) ? (static_cast<int64_t>(value) * Factor(sound_control & 0x7F)) >> 21 : 0;
+        const int64_t master = (sound_control & kMasterEnable)
+                                   ? (static_cast<int64_t>(value) * VolumeFactor(sound_control & 0x7F)) >> 21
+                                   : 0;
         out[static_cast<std::size_t>(side)] = std::clamp(static_cast<int32_t>(master) + bias, 0, 0x3FF);
     }
 

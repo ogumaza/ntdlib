@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ntdlib/sequence_export/performance.h"
+#include "ntdlib/sequence_export/steps/reverb_times.h"
 
 namespace ntdlib::sequence_export::steps
 {
@@ -19,7 +20,7 @@ template <typename Setup>
 struct BusAEffects
 {
     std::vector<Setup> chain; // in the order that the game appends them
-    Cc91Effect effect;        // final where `chain` is empty, else only named "the effect on bus A"
+    Cc91Effect effect;        // final where `chain` is empty, else only named kEffectOnBusA
 };
 
 // Finds the effects on bus A for the sound with index `sound`. `setups` contains the effects that a game puts on the
@@ -33,7 +34,7 @@ struct BusAEffects
 template <typename Setup, typename OnBusA>
 BusAEffects<Setup> EffectsOnBusA(const std::vector<Setup>& setups, uint32_t sound, const OnBusA& on_a)
 {
-    BusAEffects<Setup> found{.effect = {.name = "the effect on bus A"}};
+    BusAEffects<Setup> found{.effect = {.name = kEffectOnBusA}};
     if (setups.empty())
     {
         return found;

@@ -969,6 +969,20 @@ bool FallsThrough(const commands::Command& command, const Grammar& grammar)
     }
 }
 
+commands::SequenceShape WalkSequence(std::span<const uint8_t> data, uint32_t start, const Grammar& grammar)
+{
+    const auto decode = [&grammar](std::span<const uint8_t> bytes, uint32_t at)
+    {
+        return DecodeCommand(bytes, at, grammar);
+    };
+    const auto falls_through = [&grammar](const commands::Command& command)
+    {
+        return FallsThrough(command, grammar);
+    };
+
+    return commands::WalkSequence(data, start, decode, falls_through);
+}
+
 Encoded EncodeSequence(const commands::Sequence& sequence, const Grammar& grammar)
 {
     // The console's values nearest the units.

@@ -20,6 +20,8 @@ Machine::Machine(const Rom& rom, const BackupMemory& backup)
       palette_(kSmallMemory),
       oam_(kSmallMemory)
 {
+    arm9_->SetIdleLoopSkip(true);
+
     if (backup.address_bytes != 0)
     {
         const std::size_t largest = backup.address_bytes == 1 ? 512 : backup.address_bytes == 2 ? 0x10000 : 0x1000000;

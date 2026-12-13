@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "ntdlib/jaudio/mixer_steps.h"
 #include "ntdlib/jaudio2/dsp.h"
 #include "ntdlib/sequence_export/steps/reverb_times.h"
 
@@ -76,20 +77,17 @@ int32_t LevelInto(const GameFxLines& fx, uint16_t bus)
     return sum;
 }
 
-// Returns the level that a step of a mixer gives a voice at the centre, with a full effect send and no surround.
+// Returns the level that a step of a mixer gives a voice at the centre, with a full effect send and no surround. A pan
+// of a half follows the quarter sine to the square root of a half. A step that takes no level gives 1.
 float StepLevel(uint32_t step)
 {
-    switch (step)
+    constexpr ntdlib::jaudio::StepLevels kCentre{0.5f, 1.0f, 0.0f};
+    if (ntdlib::jaudio::SourceOf(step) == ntdlib::jaudio::StepSource::kPan)
     {
-    case 1:
-    case 5:
         return std::numbers::sqrt2_v<float> / 2.0f;
-    case 3:
-    case 6:
-        return 0.0f;
-    default:
-        return 1.0f;
     }
+
+    return ntdlib::jaudio::StepValue(step, kCentre, 1.0f);
 }
 
 // The output of the FX lines of `fx`, the left and the right side, for `seconds`, with an impulse at `sends`.

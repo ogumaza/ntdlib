@@ -21,7 +21,6 @@
 
 #include "ntdlib/jaudio/fx_lines.h"
 #include "ntdlib/jaudio1/channel.h"
-#include "ntdlib/jaudio1/conductor.h"
 #include "ntdlib/jaudio1/instruments.h"
 #include "ntdlib/jaudio1/track.h"
 #include "ntdlib/jaudio2/dsp.h"
@@ -54,7 +53,7 @@ struct PieceSettings
         kBgm = 0,      // BgmSeq: a sequence alone
         kDirected = 1, // DirectedBgm: the tracks' requests reach the piece's objects for its tracks and its directors
         kJump = 2,     // JumpBgmSeq: a directed piece that also asks the game where to start and where to jump
-        kAuto = 3,     // AutoBgm: a directed piece whose child tracks ask the conductor what to play (conductor.h)
+        kAuto = 3, // AutoBgm: a directed piece whose child tracks ask the conductor what to play (jaudio/conductor.h)
     };
 
     uint8_t kind = kBgm;

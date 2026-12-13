@@ -194,6 +194,14 @@ int Performer::OpenChild(int t, uint32_t number, uint32_t start)
     if (p.parent < 0 && (sound_.muted_children >> number & 1) != 0)
     {
         c.muted = true;
+        if ((sound_.turned_on_children >> number & 1) != 0)
+        {
+            // The first sub-frame after the game's frame boundary `turn_on_frames` boundaries on.
+            const double now = static_cast<double>(subframe_) * kSubFrameSeconds;
+            const auto frame = static_cast<uint64_t>(now / sound_.frame_seconds);
+            const double on = static_cast<double>(frame + sound_.turn_on_frames) * sound_.frame_seconds;
+            c.turn_on_subframe = static_cast<uint64_t>(std::ceil(on / kSubFrameSeconds));
+        }
     }
     c.bank = p.bank;
     c.program = p.program;

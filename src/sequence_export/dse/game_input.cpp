@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "seqlib/file_name.h"
+#include "xsflib/files.h"
 
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/game_starts.h"
@@ -114,7 +115,7 @@ GameInput::GameInput(const std::string& name, std::span<const ntdlib::dse::Named
         if (folders_.empty() || input.folder != inputs_[folders_.back().inputs[0]].folder)
         {
             const std::string dse_path = input.folder.empty() ? "dse" : input.folder.substr(0, input.folder.size() - 1);
-            const std::string base = seqlib::SafeFileName(ntdlib::FileNameOf(dse_path));
+            const std::string base = seqlib::SafeFileName(xsflib::FileNameOf(dse_path));
             folders_.push_back({.label = name + "/" + dse_path,
                                 .folder = UniqueFolder(base, folders),
                                 .tick_microseconds = tick.tick_microseconds.value_or(default_tick_microseconds)});

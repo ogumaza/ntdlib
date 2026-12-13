@@ -3,6 +3,7 @@
 #include "ntdlib/sequence_export/frame.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "xsflib/cli/help.h"
 #include "xsflib/cli/tool.h"
 #include "xsflib/files.h"
 #include "xsflib/text.h"
@@ -68,39 +70,81 @@ std::string Duration(double seconds)
     return buf;
 }
 
-std::string OutputOnlyHelp(std::string_view input, std::string_view example)
-{
-    std::string text = "  --output DIR   write to DIR (one ";
-    text += input;
-    text += " only)\n";
-    text += "  --only REGEX   convert matching sequence names (for example --only ";
-    text += example;
-    text += ")\n";
-
-    return text;
-}
-
 int RunMain(int argc, char** argv, const std::function<int(const std::vector<std::string>&)>& run)
 {
-    const xsflib::cli::ToolConsole console{.restore_code_page = false,
-                                           .line_buffered = true,
-                                           .prompt_stream = stdout,
-                                           .prompt = "\nPress Enter to close.\n"};
+    const xsflib::cli::ToolConsole console{.restore_code_page = false, .line_buffered = true, .prompt_stream = stdout};
     return xsflib::cli::RunTool([&] { return run(Arguments(argc, argv)); }, console);
 }
 
-OptionReader::OptionReader(const std::vector<std::string>& args, std::size_t& i) : args_(args), i_(i), option_(args[i])
+std::vector<xsflib::cli::HelpOption> VoicesHelp(int voices)
+{
+    return {{"--voices N", "drop the notes that the game drops for lack of a voice, with N voices (the game has " +
+                               std::to_string(voices) +
+                               " unless it sets another count). The result only approximates the game."},
+            {"--voices off", "keep every note (default)"}};
+}
+
+std::string HelpOf(const std::string& program, const std::string& samples_folder, const ConverterHelp& help)
+{
+    std::string app = program;
+    if (!app.empty())
+    {
+        app[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(app[0])));
+    }
+
+    xsflib::cli::Help text;
+    text.usage = program + " [options] " + help.usage_inputs;
+    text.paragraphs = help.description;
+    text.paragraphs.push_back(
+        "Each sequence gets <name>.mid, <name>.sf2 and an SFZ file for each track in sfz/<name>. "
+        "Shared samples go in sfz/" +
+        samples_folder + ". " + xsflib::cli::FolderSentence("files", "_" + program) + " " +
+        xsflib::cli::DropParagraph(program, app));
+
+    std::vector<xsflib::cli::HelpOption>& options = text.options;
+    options.push_back({"-o, --output DIR", "put the files in DIR (one " + help.input_help + " only)"});
+    options.push_back({"--only REGEX",
+                       "convert only the sequences whose name matches (for example --only " + help.only_example + ")"});
+    options.push_back(kLoopsHelp);
+    options.push_back(kFixDriverBugsHelp);
+    options.push_back({"--seed N", help.seed_help});
+    options.insert(options.end(), help.options.begin(), help.options.end());
+    options.push_back({"--list", "list the sequences, then stop"});
+    options.push_back({"-q, --quiet", xsflib::cli::kQuietHelp});
+
+    return xsflib::cli::HelpText(text);
+}
+
+namespace detail
+{
+
+ProgramVersion ProgramVersionOf(const std::string& version_line)
+{
+    const std::size_t space = version_line.find(' ');
+    if (space == std::string::npos)
+    {
+        return {version_line, ""};
+    }
+
+    return {version_line.substr(0, space), version_line.substr(space + 1)};
+}
+
+} // namespace detail
+
+OptionReader::OptionReader(std::string option, xsflib::cli::OptionValue& value)
+    : option_(std::move(option)), value_(value)
 {
 }
 
 std::string OptionReader::Value()
 {
-    if (i_ + 1 >= args_.size())
+    std::string value = value_();
+    if (value_.Missing())
     {
-        throw std::runtime_error(option_ + " requires a value");
+        throw MissingValue(option_ + " requires a value");
     }
 
-    return args_[++i_];
+    return value;
 }
 
 uint32_t OptionReader::Number(uint32_t max)
@@ -139,17 +183,9 @@ uint32_t OptionReader::Parse(const std::string& value, uint32_t min, uint32_t ma
 std::pair<uint8_t, int64_t> ParseAssignment(const std::string& option, const std::string& value, int64_t max_index,
                                             int64_t min, int64_t max)
 {
-    const std::optional<xsflib::Assignment> assignment = xsflib::ParseAssignment(value);
-    if (!assignment)
-    {
-        throw std::runtime_error(option + " requires N=V, not " + value);
-    }
-    if (assignment->index < 0 || assignment->index > max_index || assignment->value < min || assignment->value > max)
-    {
-        throw std::runtime_error(option + " " + value + " is out of range");
-    }
+    const xsflib::Assignment assignment = xsflib::cli::ParseAssignmentOption(option, value, max_index, min, max);
 
-    return {static_cast<uint8_t>(assignment->index), assignment->value};
+    return {static_cast<uint8_t>(assignment.index), assignment.value};
 }
 
 std::vector<Sequence> MatchingSequences(std::vector<Sequence> sequences, const std::regex& only)

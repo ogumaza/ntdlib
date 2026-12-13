@@ -871,6 +871,21 @@ void TestI3dl2Presets()
     }
 }
 
+// A list of 12 values gives the set's fields in order.
+void TestI3dl2ParametersOf()
+{
+    const std::array<float, 12> values = {-1.0f, -2.0f, 3.0f, 0.4f,  -5.0f, 0.06f,
+                                          -7.0f, 0.08f, 9.0f, 10.0f, 11.0f, 0.12f};
+
+    const audio::I3dl2ReverbParameterSet set = audio::I3dl2ParametersOf(values);
+
+    XSFLIB_CHECK(set.room_gain == -1.0f && set.room_hf_gain == -2.0f && set.late_reverb_decay_time == 3.0f &&
+                 set.late_reverb_hf_decay_ratio == 0.4f && set.reflections_gain == -5.0f &&
+                 set.reflections_delay == 0.06f && set.reverb_gain == -7.0f && set.late_reverb_delay == 0.08f &&
+                 set.late_reverb_diffusion == 9.0f && set.late_reverb_density == 10.0f && set.hf_reference == 11.0f &&
+                 set.dry_gain == 0.12f);
+}
+
 // The three downmix functions on the cases of testing/downmix_cases.h: the outputs of the seven examples, and the hash
 // of the outputs of 65,536 cases. The expected values follow the code of the audio DSP in the system module of
 // firmware 22.5.0.
@@ -945,6 +960,7 @@ int main()
     TestUpsampler();
     TestI3dl2NegativeDelay();
     TestI3dl2Presets();
+    TestI3dl2ParametersOf();
     TestDownmix();
 
     return xsflib::testing::Summary("nx_audio");

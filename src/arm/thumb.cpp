@@ -452,9 +452,16 @@ void BlockTransfer(Core& core, uint32_t op)
 // Format 16: a conditional branch. Condition 1110b is undefined, and 1111b is SWI (format 17).
 void ConditionalBranch(Core& core, uint32_t op)
 {
-    if (core.ConditionPassed((op >> 8) & 15))
+    if (!core.ConditionPassed((op >> 8) & 15))
     {
-        core.next_pc_ = core.regs_[15] + static_cast<uint32_t>(static_cast<int8_t>(op & 0xFF) * 2);
+        return;
+    }
+
+    const int offset = static_cast<int8_t>(op & 0xFF) * 2;
+    core.next_pc_ = core.regs_[15] + static_cast<uint32_t>(offset);
+    if (offset < 0)
+    {
+        core.BackwardBranch();
     }
 }
 
@@ -481,6 +488,10 @@ void Branch(Core& core, uint32_t op)
 {
     const int32_t offset = static_cast<int32_t>(op << 21) >> 20;
     core.next_pc_ = core.regs_[15] + static_cast<uint32_t>(offset);
+    if (offset < 0)
+    {
+        core.BackwardBranch();
+    }
 }
 
 // Format 19, first half: LR = PC plus the high part of the offset.

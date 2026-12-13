@@ -33,6 +33,16 @@ void CheckGameEffectsOf()
     Check(GameEffectsOf("0000000000000000000000000000000000000000") == nullptr, "another game has none");
 }
 
+void CheckKnownReleases()
+{
+    Check(KnownReleaseOf(kWiiSportsSha1) == KnownRelease::kWiiSports, "Wii Sports' USA release");
+    Check(KnownReleaseOf(kCityFolkEuropeSha1) == KnownRelease::kCityFolkEurope, "City Folk's European release");
+    Check(KnownReleaseOf(kSmoothMovesJapanSha1) == KnownRelease::kSmoothMovesJapan, "Smooth Moves' Japanese release");
+    Check(KnownReleaseOf(kPokemonRumbleSha1) == KnownRelease::kPokemonRumble, "Pokémon Rumble");
+    Check(!KnownReleaseOf("0000000000000000000000000000000000000000"), "another main.dol is no known release");
+    Check(GameEffectsOf(KnownRelease::kMarioKartEurope) == MarioKartEffects, "a release's effects");
+}
+
 void CheckSmoothMovesStartValues()
 {
     Check(SmoothMovesStartValue("SEQ_M_PETIT_BARBER1") == int16_t{1}, "Wario's stage picks the first row");
@@ -59,6 +69,7 @@ int main()
     const auto tests = []
     {
         CheckGameEffectsOf();
+        CheckKnownReleases();
         CheckSmoothMovesStartValues();
         CheckPickedPreset();
     };
