@@ -157,6 +157,34 @@ void TestMissingWord()
     XSFLIB_CHECK(ntr::MissingWord(code, masked_other) == masked_other[0]);
 }
 
+// A patch matches a word at a multiple of 4 or a halfword at a multiple of 2, in the bits of its size, and nothing
+// else. ApplyPatch writes the word or the halfword in little-endian order and leaves the other bytes.
+void TestGamePatches()
+{
+    const ntr::LoadedCode code{.address = 0x02000000, .bytes = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}};
+    const ntr::GamePatch word{.address = 0x02000004, .expected = 0x88776655, .value = 0xE12FFF1E};
+    const ntr::GamePatch low_half{.address = 0x02000000, .expected = 0x2211, .value = 0x4770, .bytes = 2};
+    const ntr::GamePatch high_half{.address = 0x02000006, .expected = 0x8877, .value = 0xBD10, .bytes = 2};
+
+    std::vector<uint8_t> patched = code.bytes;
+    ntr::ApplyPatch(patched, code.address, word);
+    ntr::ApplyPatch(patched, code.address, high_half);
+    const ntr::LoadedCode after{.address = code.address, .bytes = patched};
+
+    XSFLIB_CHECK(ntr::PatchMatches(code, word) && ntr::PatchMatches(code, low_half) &&
+                 ntr::PatchMatches(code, high_half));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000004, .expected = 0x88776656}));
+    XSFLIB_CHECK(ntr::PatchMatches(code, {.address = 0x02000002, .expected = 0x4433, .bytes = 2}));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000001, .expected = 0x3322, .bytes = 2}));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000002, .expected = 0x77665544}));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000000, .expected = 0x332211, .bytes = 3}));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000008, .expected = 0}));
+    XSFLIB_CHECK(!ntr::PatchMatches(code, {.address = 0x02000008, .expected = 0, .bytes = 2}));
+    XSFLIB_CHECK(patched == std::vector<uint8_t>({0x11, 0x22, 0x33, 0x44, 0x1E, 0xFF, 0x10, 0xBD}));
+    XSFLIB_CHECK(ntr::PatchMatches(after, ntr::PatchedWord(high_half)) && !ntr::PatchMatches(after, high_half));
+    XSFLIB_CHECK(!ntr::PatchMatches(after, ntr::PatchedWord(word)) && ntr::PatchMatches(after, low_half));
+}
+
 void TestTextWords()
 {
     // "ab" and its 0 from 0x02000003: the last byte of one word and the first two of the next.
@@ -476,6 +504,7 @@ int main()
     TestDamagedData();
     TestWordAt();
     TestMissingWord();
+    TestGamePatches();
     TestTextWords();
     TestRoutineWords();
     TestGameRowOf();

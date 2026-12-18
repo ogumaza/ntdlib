@@ -26,9 +26,12 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
+#include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/rom.h"
 
 namespace ntdlib::ntr
@@ -58,9 +61,19 @@ struct DigestSectors
 // The digest's sectors of `rom`. A size of 0 for an image for the DS alone.
 DigestSectors DigestSectorsOf(const Rom& rom);
 
+// The IDs of every file of `rom`.
+std::set<uint32_t> EveryFile(const Rom& rom);
+
+// The files `ids` of `rom`, each whole, by ID.
+std::map<uint32_t, std::vector<uint8_t>> WholeFiles(const Rom& rom, const std::set<uint32_t>& ids);
+
 // The image of `rom` with `parts`. Throws std::invalid_argument for a Rom that Rom::ParsePartial read, for a
 // DSi-enhanced image, for an ARM9 binary inside the header and for an ID past the FAT. For a DSi-only image, it also
 // throws for an ARM9 binary larger than the image's and for a kept file whose size changes.
 std::vector<uint8_t> WriteCompactImage(const Rom& rom, const CompactParts& parts);
+
+// The image that boots as the game with `patches`: `rom`'s image, or with patches the image with the ARM9 binary
+// decompressed (UncompressedArm9) and patched, and every file kept whole. Throws as WriteCompactImage does.
+std::vector<uint8_t> PatchedImage(const Rom& rom, std::span<const GamePatch> patches);
 
 } // namespace ntdlib::ntr

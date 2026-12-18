@@ -28,12 +28,7 @@ struct WalkOptions
 };
 
 // What a walk found.
-struct PieceWalk
-{
-    PiecePlan plan;
-    size_t ticks = 0;     // the ticks that the walk reported, up to and including the plan's end
-    bool cut_off = false; // the piece plays on at the cut-off, with no loop found
-};
+using PieceWalk = ntdlib::sequence_export::steps::ModuleWalk;
 
 // Walks `player` from its current state. A row comes back to an earlier row when it has the same order, row,
 // pattern-loop state, speed and tempo. The loop starts at the earlier row, or one pass later with `second_pass`. The

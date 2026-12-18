@@ -77,6 +77,35 @@ struct GameWord
 // for the ARM9 binary.
 std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const GameWord> words);
 
+// A change of a game's code: the word or halfword (`bytes`, 4 or 2) at `address` of the ARM9 binary, `expected` in
+// the game, becomes `value`. A patch changes a game's code only where the game can't reach its music otherwise, such as
+// a save check that stops the boot without a backup memory.
+struct GamePatch
+{
+    friend bool operator==(const GamePatch&, const GamePatch&) = default;
+
+    uint32_t address = 0;
+    uint32_t expected = 0;
+    uint32_t value = 0;
+    uint32_t bytes = 4;
+};
+
+// Whether `arm9`, the ARM9 binary decompressed, contains `patch.expected` at the patch's address, as a word or a
+// halfword at a multiple of its size.
+bool PatchMatches(const LoadedCode& arm9, const GamePatch& patch);
+
+// `patch` as a patch that expects its value. It checks code that is already patched.
+inline GamePatch PatchedWord(const GamePatch& patch)
+{
+    GamePatch patched = patch;
+    patched.expected = patch.value;
+
+    return patched;
+}
+
+// Writes `patch` into `arm9`, the ARM9 binary decompressed. `arm9` starts at `base`.
+void ApplyPatch(std::span<uint8_t> arm9, uint32_t base, const GamePatch& patch);
+
 // A change of a game's code that plays the fix of a known bug of its driver (xsflib/known_bugs.h): each word of
 // `original` becomes the word of `fixed` at the same index, at the same address.
 struct CodeFix

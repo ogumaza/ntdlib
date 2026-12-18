@@ -61,13 +61,6 @@ HardwareVolume HardwareVolumeOf(int volume, int song_volume)
     return {static_cast<uint8_t>(x >> 5), 0};
 }
 
-double LevelOf(uint8_t volume, uint8_t divider)
-{
-    constexpr std::array<double, 4> kDividers = {1.0, 2.0, 4.0, 16.0};
-
-    return volume / 128.0 / kDividers[divider & 3];
-}
-
 Player::Player(const Song& song, const SampleBank& bank, bool loop, int song_volume, int first_channel)
     : song_(song), bank_(bank), loop_(loop), song_volume_(song_volume), first_channel_(first_channel)
 {

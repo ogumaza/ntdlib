@@ -4,7 +4,9 @@
 // out in main memory as the ARM9 lays them out. The expected values follow the driver's rules, worked out by hand.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -521,6 +523,60 @@ void TestStreamChannelVolume()
     }
 }
 
+// Writes a command of a list at `address` of `memory`, a copy of main memory from kMemory: the link, the id and the
+// four arguments, as the ARM9 writes them.
+void PutCommand(std::vector<uint8_t>& memory, uint32_t address, uint32_t link, const snd::Command& command)
+{
+    uint8_t* at = &memory[address - kMemory];
+    xsflib::StoreLe32(at, link);
+    xsflib::StoreLe32(at + 4, static_cast<uint32_t>(command.id));
+    for (std::size_t i = 0; i < command.args.size(); i++)
+    {
+        xsflib::StoreLe32(at + 8 + 4 * i, command.args[i]);
+    }
+}
+
+// The list that a word of the FIFO sends: the commands in the order of their links, up to the link 0. The word's tag
+// is the sound's, 7, and the list's address is in its bits from 6 on.
+void TestSoundCommands()
+{
+    std::vector<uint8_t> memory(0x100);
+    const snd::Command first{.id = snd::CommandId::kChannelVolume, .args = {1, 2, 3, 4}};
+    const snd::Command second{.id = snd::CommandId::kSetSharedWork, .args = {kMemory + 0x80, 0, 0, 0xFFFFFFFF}};
+    PutCommand(memory, kMemory + 0x40, kMemory + 0x10, first);
+    PutCommand(memory, kMemory + 0x10, 0, second);
+    const uint32_t word = (kMemory + 0x40) << 6 | 7;
+
+    const std::optional<snd::CommandList> list = snd::SoundCommands(memory, word);
+    const std::vector<snd::ListedCommand> listed = snd::ListedCommands(memory, kMemory + 0x40);
+
+    XSFLIB_CHECK(list == snd::CommandList({first, second}));
+    XSFLIB_CHECK(listed == std::vector<snd::ListedCommand>({{kMemory + 0x40, first}, {kMemory + 0x10, second}}));
+    XSFLIB_CHECK(snd::SoundListAddress(word) == kMemory + 0x40);
+    XSFLIB_CHECK(!snd::SoundCommands(memory, word & ~1u) && !snd::SoundListAddress(word & ~1u));
+    XSFLIB_CHECK(snd::SoundCommands(memory, 7) == snd::CommandList{});
+}
+
+// A list ends at a command whose 24 bytes aren't all in the memory, at an aligned or an unaligned address, and a cycle
+// of links ends after kMaxListCommands commands.
+void TestSoundCommandsEnd()
+{
+    std::vector<uint8_t> memory(0x100);
+    const snd::Command command{.id = snd::CommandId::kChannelPan, .args = {5, 6, 7, 8}};
+    PutCommand(memory, kMemory + 0xE8, kMemory + 0xE9, command);
+    PutCommand(memory, kMemory + 0x20, kMemory + 0x20, command);
+
+    const std::vector<snd::ListedCommand> at_end = snd::ListedCommands(memory, kMemory + 0xE8);
+    const std::vector<snd::ListedCommand> cycle = snd::ListedCommands(memory, kMemory + 0x20);
+
+    XSFLIB_CHECK(at_end == std::vector<snd::ListedCommand>({{kMemory + 0xE8, command}}));
+    XSFLIB_CHECK(snd::ListedCommands(memory, kMemory + 0xE9).empty());
+    XSFLIB_CHECK(snd::ListedCommands(memory, kMemory + 0xF0).empty());
+    XSFLIB_CHECK(snd::ListedCommands(memory, kMemory - 4).empty());
+    XSFLIB_CHECK(cycle.size() == snd::kMaxListCommands &&
+                 cycle.back() == (snd::ListedCommand{kMemory + 0x20, command}));
+}
+
 } // namespace
 
 int main()
@@ -539,6 +595,8 @@ int main()
     TestPcmSetup();
     TestPsgAndNoiseSetup();
     TestStreamChannelVolume();
+    TestSoundCommands();
+    TestSoundCommandsEnd();
 
     return xsflib::testing::Summary("DS sound driver");
 }

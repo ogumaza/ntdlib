@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,7 @@
 
 #include "xsflib/bytes.h"
 
+#include "ntdlib/ntr/code.h"
 #include "ntdlib/ntr/rom.h"
 #include "ntdlib/ntr/rom_writer.h"
 #include "ntdlib/rounding.h"
@@ -278,6 +281,45 @@ std::vector<uint8_t> WriteCompactImage(const Rom& rom, const CompactParts& parts
     xsflib::StoreLe16(&out[kCrcBytes], Crc16(std::span(out).first(kCrcBytes)));
 
     return std::move(out);
+}
+
+std::set<uint32_t> EveryFile(const Rom& rom)
+{
+    std::set<uint32_t> ids;
+    for (const RomFile& file : rom.Files())
+    {
+        ids.insert(file.id);
+    }
+
+    return ids;
+}
+
+std::map<uint32_t, std::vector<uint8_t>> WholeFiles(const Rom& rom, const std::set<uint32_t>& ids)
+{
+    std::map<uint32_t, std::vector<uint8_t>> files;
+    for (const uint32_t id : ids)
+    {
+        const std::span<const uint8_t> data = rom.FileData(id);
+        files[id].assign(data.begin(), data.end());
+    }
+
+    return files;
+}
+
+std::vector<uint8_t> PatchedImage(const Rom& rom, std::span<const GamePatch> patches)
+{
+    if (patches.empty())
+    {
+        return {rom.Image().begin(), rom.Image().end()};
+    }
+
+    CompactParts parts{.arm9 = UncompressedArm9(rom), .files = WholeFiles(rom, EveryFile(rom))};
+    for (const GamePatch& patch : patches)
+    {
+        ApplyPatch(parts.arm9, rom.Header().arm9.ram_address, patch);
+    }
+
+    return WriteCompactImage(rom, parts);
 }
 
 } // namespace ntdlib::ntr

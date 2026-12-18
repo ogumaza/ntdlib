@@ -2,7 +2,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 include(externals/xsflib/cmake/XsflibDeploymentTarget.cmake OPTIONAL)
-project(ntdlib VERSION 11.0.0 LANGUAGES C CXX)
+project(ntdlib VERSION 11.1.0 LANGUAGES C CXX)
 
 # CMake 3.20 has no PROJECT_IS_TOP_LEVEL. ntdlib is the top-level project when the build starts in its folder.
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -428,6 +428,10 @@ set_source_files_properties(src/krawall/player.cpp src/krawall/player_rows.cpp s
 # The writers of Krawall's test files (testing/krawall_files.h), against the module readers.
 xsflib_add_project_test(ntdlib krawall_files ntdlib::krawall)
 
+# The search for a module's loop and the walk on it (sequence_export/steps/module_loop.h), which the walks of Krawall
+# and the amaze module use.
+xsflib_add_project_test(ntdlib module_loop ntdlib::krawall)
+
 # Krawall on the DS (krawall/ntr.h): the games' rows, their music files and samples as the games' loaders place them,
 # and the player with the DS's mixer.
 xsflib_add_project_library(ntdlib krawall_ntr src/krawall/ntr.cpp)
@@ -480,9 +484,9 @@ set_source_files_properties(src/ntr/arm7.cpp src/ntr/arm7_io.cpp PROPERTIES UNIT
 xsflib_add_project_test(ntdlib ntr_arm7 ntdlib::ntr_arm7)
 
 # A DS with both CPUs: the ARM9's side beside the ARM7's, with the card's reads from the image. It boots a cartridge
-# image and runs the game's code.
+# image and runs the game's code. Hooks at the entries of the game's ARM9 routines record their calls.
 xsflib_add_project_library(ntdlib ntr_machine src/ntr/machine.cpp src/ntr/machine_units.cpp src/ntr/machine_card.cpp
-                           src/ntr/machine_io.cpp)
+                           src/ntr/machine_io.cpp src/ntr/routine_hooks.cpp)
 target_link_libraries(ntdlib_ntr_machine PUBLIC ntdlib::ntr_arm7)
 # The parts of the machine build as one translation unit (machine_internal.h).
 set_target_properties(ntdlib_ntr_machine PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
@@ -491,6 +495,7 @@ set_source_files_properties(src/ntr/machine.cpp src/ntr/machine_units.cpp src/nt
 xsflib_add_project_test(ntdlib ntr_machine ntdlib::ntr_machine ntdlib::arm_assembler)
 xsflib_add_project_test(ntdlib ntr_dsi ntdlib::ntr_machine ntdlib::arm_assembler)
 xsflib_add_project_test(ntdlib ntr_dsi_burst ntdlib::ntr_machine ntdlib::arm_assembler)
+xsflib_add_project_test(ntdlib ntr_routine_hooks ntdlib::ntr_machine)
 
 # Plays sounds on a cartridge's sound driver on the ARM7's side of a DS. The player takes the ARM9's part.
 xsflib_add_project_library(ntdlib ntr_driver_player src/ntr/driver_player.cpp)
@@ -499,6 +504,15 @@ target_link_libraries(ntdlib_ntr_driver_player PUBLIC ntdlib::ntr_arm7 ntdlib::n
 if(TARGET ntdlib_ntr_dsi_test)
     target_link_libraries(ntdlib_ntr_dsi_test PRIVATE ntdlib::ntr_driver_player)
 endif()
+
+# Amaze Entertainment's module player on the DS: the games' rows, the reader of the sound data, and a run of the game's
+# code on the DS machine that plays a music number and records the commands of each tick, with the walk of a piece and
+# the states in which the game starts each number.
+xsflib_add_project_library(ntdlib amaze src/amaze/game.cpp src/amaze/sound_data.cpp src/amaze/run.cpp
+                           src/amaze/walk.cpp src/amaze/starts.cpp)
+target_link_libraries(ntdlib_amaze PUBLIC ntdlib::ntr ntdlib::ntr_snd ntdlib::ntr_machine ntdlib::ntr_sound_routines
+                                          ntdlib::arm_assembler)
+xsflib_add_project_test(ntdlib amaze ntdlib::amaze)
 
 # Plays a sound archive's sequences on the model of the DS's sound driver, with the ARM9's part on the host: the loading
 # of the files and the commands of the SDK's sound archive player, and snapshots.
@@ -551,11 +565,12 @@ xsflib_add_project_test(ntdlib musyx_msm ntdlib::musyx)
 # JAudio's sound data (sequence_export_jaudio, in src/sequence_export/jaudio), the DS's sound archives
 # (sequence_export_ntr, in src/sequence_export/ntr), DSE's songs and sound effects (sequence_export_dse, in
 # src/sequence_export/dse), Universomo's songs (sequence_export_universomo, in src/sequence_export/universomo), Nintendo
-# SPD's sounds (sequence_export_spd, in src/sequence_export/spd) and the music of Krawall on the DS
-# (sequence_export_krawall_ntr, in src/sequence_export/krawall). A program that converts only NintendoWare's archives
-# links none of JAudio's readers, the disc images and the DS's driver. A program that converts the DS's archives also
-# converts the songs and sound effects of DSE, Universomo's songs, Nintendo SPD's sounds and Krawall's music in
-# cartridge images. sequence_export_ntr_profiles turns the profiles of known DS games (ntr_profiles) into
+# SPD's sounds (sequence_export_spd, in src/sequence_export/spd), the music of Krawall on the DS
+# (sequence_export_krawall_ntr, in src/sequence_export/krawall) and the music of Amaze Entertainment's module player
+# (sequence_export_amaze, in src/sequence_export/amaze). A program that converts only NintendoWare's archives links
+# none of JAudio's readers, the disc images and the DS's driver. A program that converts the DS's archives also converts
+# the songs and sound effects of DSE, Universomo's songs, Nintendo SPD's sounds, Krawall's music and the module player's
+# music in cartridge images. sequence_export_ntr_profiles turns the profiles of known DS games (ntr_profiles) into
 # the options and arrangements of such a program.
 if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_library(ntdlib sequence_export
@@ -673,6 +688,11 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_library(ntdlib sequence_export_krawall_ntr src/sequence_export/krawall/ntr.cpp)
     target_link_libraries(ntdlib_sequence_export_krawall_ntr PUBLIC ntdlib::sequence_export
                                                                     ntdlib::sequence_export_krawall ntdlib::krawall_ntr)
+    # The conversion of Amaze Entertainment's module player: a run of the game's code a tick at a time, on the stages of
+    # a module's conversion.
+    xsflib_add_project_library(ntdlib sequence_export_amaze src/sequence_export/amaze/convert.cpp)
+    target_link_libraries(ntdlib_sequence_export_amaze PUBLIC ntdlib::sequence_export ntdlib::amaze
+                          PRIVATE ntdlib::sdat ntdlib::sequence_export_steps)
     xsflib_add_project_library(ntdlib sequence_export_ntr
         src/sequence_export/ntr/archive_input.cpp
         src/sequence_export/ntr/convert.cpp
@@ -687,7 +707,8 @@ if (NTDLIB_SEQUENCE_EXPORT)
                                                             ntdlib::sequence_export_universomo
                                                             ntdlib::sequence_export_spd
                                                             ntdlib::sequence_export_ntr_echo
-                                                            ntdlib::sequence_export_krawall_ntr)
+                                                            ntdlib::sequence_export_krawall_ntr
+                                                            ntdlib::sequence_export_amaze)
     # The parts of the performer build as one translation unit.
     set_target_properties(ntdlib_sequence_export_ntr PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
     set_source_files_properties(src/sequence_export/ntr/performance.cpp
@@ -732,6 +753,7 @@ if (NTDLIB_SEQUENCE_EXPORT)
     xsflib_add_project_test(ntdlib sequence_export_ntr_echo ntdlib::sequence_export_ntr_echo)
     xsflib_add_project_test(ntdlib spd_convert ntdlib::sequence_export_spd)
     xsflib_add_project_test(ntdlib sequence_export_krawall_ntr ntdlib::sequence_export_krawall_ntr)
+    xsflib_add_project_test(ntdlib sequence_export_amaze ntdlib::sequence_export_amaze)
     xsflib_add_project_test(ntdlib sequence_export_switch ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_ctr ntdlib::sequence_export)
     xsflib_add_project_test(ntdlib sequence_export_resampling ntdlib::sequence_export)
@@ -750,10 +772,10 @@ endif()
 # The steps that the conversions of several drivers share, without the converters' layer (sequence_export_steps): the
 # writer of a channel's track, the bars of a module's MIDI file, the comparison of a loop's first two passes, the parts
 # of a SoundFont, the events of a performance and its reverb times, and the stages of a module's conversion
-# (module_loop.h, module_notes.h, module_midi.h and module_instruments.h). pass_comparison.h and module_loop.h require
-# no library. The conversion of Krawall's modules to MIDI and SoundFont 2, with the performance for an editor
-# (sequence_export_krawall). It reads the player's model that a console's mixer derives from, and includes the
-# performance's headers of sequence_export without linking it.
+# (module_loop.h, module_notes.h, module_midi.h, module_instruments.h, and module_ticks.h for a module whose steps are
+# the player's ticks). pass_comparison.h and module_loop.h require no library. The conversion of Krawall's modules to
+# MIDI and SoundFont 2, with the performance for an editor (sequence_export_krawall). It reads the player's model that
+# a console's mixer derives from, and includes the performance's headers of sequence_export without linking it.
 if (NTDLIB_EXPORT_STEPS)
     xsflib_add_project_library(ntdlib sequence_export_steps
         src/sequence_export/steps/channel_writer.cpp

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Definitions that the parts of the Krawall conversion share (convert.cpp and convert_simulation.h): the names they
-// use, and the simulation of a module, its notes and timing. Only those files include this header. The definitions
+// use, and the ticks of a module, its notes and timing. Only those files include this header. The definitions
 // therefore keep internal linkage.
 
 #pragma once
@@ -24,6 +24,7 @@
 #include "ntdlib/sequence_export/steps/module_bars.h"
 #include "ntdlib/sequence_export/steps/module_loop.h"
 #include "ntdlib/sequence_export/steps/module_notes.h"
+#include "ntdlib/sequence_export/steps/module_ticks.h"
 #include "ntdlib/sequence_export/steps/pass_comparison.h"
 
 namespace ntdlib::sequence_export::krawall
@@ -37,21 +38,10 @@ using ntdlib::krawall::Player;
 using ntdlib::krawall::PlayerInfo;
 using xsflib::MappedBytes;
 using Plan = ntdlib::krawall::PiecePlan;
-using ntdlib::sequence_export::steps::BarStarts;
-using ntdlib::sequence_export::steps::BarTicks;
-using ntdlib::sequence_export::steps::ChooseMeter;
-using ntdlib::sequence_export::steps::kMaxBeatRows;
-using ntdlib::sequence_export::steps::kMelodicChannels;
 using ntdlib::sequence_export::steps::kModuleMaxSeconds;
 using ntdlib::sequence_export::steps::LoopStart;
-using ntdlib::sequence_export::steps::MelodicChannel;
-using ntdlib::sequence_export::steps::Meter;
 using ntdlib::sequence_export::steps::ModuleNote;
 using ntdlib::sequence_export::steps::ModuleSound;
-using ntdlib::sequence_export::steps::ModuleStep;
-using ntdlib::sequence_export::steps::OrderRun;
-using ntdlib::sequence_export::steps::OrderRuns;
-using seqlib::midi::LevelsToControllers;
 
 namespace
 {
@@ -77,16 +67,8 @@ struct TickData
     std::array<std::pair<int8_t, int8_t>, kPlayerChannels> levels; // each channel's volume and pan
 };
 
-// The model's output for the stretch of a module that the plan covers.
-struct Simulation
-{
-    std::vector<TickData> ticks; // up to and including the plan's end
-    Plan plan;
-    int channels = 0;
-    double mix_rate = 0;
-    bool truncated = false; // cut off without a loop or a stop
-    std::vector<std::string> warnings;
-};
+// The model's ticks for the stretch of a module that the plan covers.
+using Simulation = ntdlib::sequence_export::steps::TickRun<TickData>;
 
 // A note: a sample that a channel's mixer channel plays from the tick a note or an effect starts it until it stops,
 // another starts, or the module ends. Its steps are the module's ticks.
@@ -96,17 +78,7 @@ struct Note : ModuleNote
     bool interpolated = false; // the mixer interpolates its sample's points
 };
 
-// MIDI timing based on the most common speed. At that speed, and at power-of-two multiples or fractions of it, each
-// player tick occupies the same number of MIDI ticks. This lets a module halve its speed for finer rows without
-// changing the MIDI tempo. At other speeds, each row gets the usual number of MIDI ticks, and the tempo changes to
-// preserve its playback duration, subject to the resolution limit below.
-struct Timing
-{
-    Meter meter;                                       // in MIDI ticks
-    std::vector<uint32_t> ticks;                       // the MIDI tick of each of the module's ticks, and of the end
-    std::vector<std::pair<uint32_t, uint32_t>> tempos; // MIDI tick and microseconds a quarter note
-    std::vector<uint32_t> bars;                        // the MIDI ticks that start a bar
-};
+using Timing = ntdlib::sequence_export::steps::TickTiming;
 
 } // namespace
 } // namespace ntdlib::sequence_export::krawall

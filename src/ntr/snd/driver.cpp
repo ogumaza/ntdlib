@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -485,6 +486,46 @@ uint16_t Driver::Random()
 {
     random_ = random_ * 1664525u + 1013904223u;
     return static_cast<uint16_t>(random_ >> 16);
+}
+
+std::vector<ListedCommand> ListedCommands(std::span<const uint8_t> memory, uint32_t address)
+{
+    constexpr std::size_t kCommandBytes = 24;
+    constexpr std::size_t kCommandId = 4;
+    constexpr std::size_t kCommandArgs = 8;
+    std::vector<ListedCommand> list;
+    while (list.size() < kMaxListCommands && InMainMemory(memory, address, kCommandBytes))
+    {
+        const uint8_t* bytes = &memory[address - kMainMemory];
+        ListedCommand listed{.address = address,
+                             .command = {.id = static_cast<CommandId>(xsflib::LoadLe32(bytes + kCommandId))}};
+        for (std::size_t i = 0; i < listed.command.args.size(); i++)
+        {
+            listed.command.args[i] = xsflib::LoadLe32(bytes + kCommandArgs + 4 * i);
+        }
+
+        list.push_back(listed);
+        address = xsflib::LoadLe32(bytes);
+    }
+
+    return list;
+}
+
+std::optional<CommandList> SoundCommands(std::span<const uint8_t> memory, uint32_t word)
+{
+    const std::optional<uint32_t> address = SoundListAddress(word);
+    if (!address)
+    {
+        return std::nullopt;
+    }
+
+    CommandList list;
+    for (const ListedCommand& listed : ListedCommands(memory, *address))
+    {
+        list.push_back(listed.command);
+    }
+
+    return list;
 }
 
 } // namespace ntdlib::ntr::snd

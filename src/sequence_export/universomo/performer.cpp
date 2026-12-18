@@ -17,6 +17,7 @@
 #include "seqlib/midi/recorder.h"
 #include "xsflib/binary.h"
 
+#include "ntdlib/ntr/sound.h"
 #include "ntdlib/sequence_export/linear_pan.h"
 #include "ntdlib/sequence_export/passes.h"
 #include "ntdlib/sequence_export/universomo/convert.h"
@@ -32,9 +33,6 @@ namespace
 namespace uv = ntdlib::universomo;
 using seqlib::midi::EventKind;
 using seqlib::midi::TrackOutput;
-
-// The samples that a channel plays in a tick, times its timer's period: half the system clock's cycles in a frame.
-constexpr double kTimerCyclesPerTick = uv::kFrameCycles / 2.0;
 
 // The longest a song may play before its first loop or its end: an hour. The performer then gives up on it. The passes
 // after the first don't count: the comparison and the loops require them.
@@ -55,10 +53,9 @@ struct Voice
 {
     uint32_t id = 0;
     uint8_t key = 60;
-    bool once = false;   // the sample plays once, and ends after `length` samples
-    double played = 0.0; // samples played so far
-    double length = 0.0; // samples to play
-    uint16_t timer = 0;  // the channel's timer
+    bool once = false;              // the sample plays once, and ends after `sample.length` samples
+    ntdlib::ntr::OnceSample sample; // its samples to play, and those played so far
+    uint16_t timer = 0;             // the channel's timer
 };
 
 // The pitch in semitones of a channel at timer period `timer`, against the period of pitch 0 (key 60).
@@ -200,7 +197,7 @@ private:
         voice.id = recorder_.NoteOn(out_, output, tick_, static_cast<uint8_t>(key), 127);
         voice.key = static_cast<uint8_t>(key);
         voice.once = c.loop_mode != 1;
-        voice.length = played_bytes / bytes_per_sample;
+        voice.sample.length = played_bytes / bytes_per_sample;
         voice.timer = c.timer;
         pans_[track] = c.pan;
     }
@@ -253,8 +250,7 @@ private:
                 continue;
             }
 
-            voice.played += kTimerCyclesPerTick / voice.timer;
-            if (voice.played >= voice.length)
+            if (voice.sample.Play(static_cast<double>(uv::kFrameCycles), voice.timer))
             {
                 EndNote(t, tick_ + 1);
             }

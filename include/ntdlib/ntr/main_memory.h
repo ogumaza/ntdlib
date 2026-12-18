@@ -9,8 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 
 #include "xsflib/bytes.h"
+#include "xsflib/text.h"
 
 namespace ntdlib::ntr
 {
@@ -34,6 +36,38 @@ inline bool InMainMemory(std::span<const uint8_t> memory, uint32_t address)
 inline bool InMainMemory(std::span<const uint8_t> memory, uint32_t address, std::size_t bytes)
 {
     return xsflib::Holds(memory.size(), kMainMemory, address, std::max<std::size_t>(bytes, 1));
+}
+
+// Throws std::runtime_error when `memory`, a copy of main memory, doesn't have the `bytes` bytes at `address`.
+inline void CheckInMainMemory(std::span<const uint8_t> memory, uint32_t address, std::size_t bytes)
+{
+    if (!InMainMemory(memory, address, bytes))
+    {
+        throw std::runtime_error(xsflib::Hex(address, 8, true) + " is outside main memory");
+    }
+}
+
+// The byte, the little-endian halfword or the little-endian word at `address` of `memory`, a copy of main memory.
+// Each throws std::runtime_error when `memory` doesn't have every byte of it.
+inline uint8_t MainMemoryByte(std::span<const uint8_t> memory, uint32_t address)
+{
+    CheckInMainMemory(memory, address, 1);
+
+    return memory[address - kMainMemory];
+}
+
+inline uint16_t MainMemoryHalf(std::span<const uint8_t> memory, uint32_t address)
+{
+    CheckInMainMemory(memory, address, 2);
+
+    return xsflib::LoadLe16(&memory[address - kMainMemory]);
+}
+
+inline uint32_t MainMemoryWord(std::span<const uint8_t> memory, uint32_t address)
+{
+    CheckInMainMemory(memory, address, 4);
+
+    return xsflib::LoadLe32(&memory[address - kMainMemory]);
 }
 
 // Whether `memory`, a copy of main memory, contains `data` at `address`.

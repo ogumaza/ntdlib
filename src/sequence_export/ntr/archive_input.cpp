@@ -5,6 +5,7 @@
 #include "ntdlib/sequence_export/ntr/archive_input.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +25,7 @@
 #include "xsflib/ascii.h"
 #include "xsflib/binary.h"
 
+#include "ntdlib/amaze/sound_data.h"
 #include "ntdlib/dse/build.h"
 #include "ntdlib/dse/driver.h"
 #include "ntdlib/dse/files.h"
@@ -35,6 +37,7 @@
 #include "ntdlib/ntr/rom.h"
 #include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/sdat/formats.h"
+#include "ntdlib/sequence_export/amaze/convert.h"
 #include "ntdlib/sequence_export/dse/game_input.h"
 #include "ntdlib/sequence_export/frame.h"
 #include "ntdlib/sequence_export/krawall/ntr.h"
@@ -52,6 +55,7 @@ namespace dse = ntdlib::sequence_export::dse;
 namespace ums = ntdlib::sequence_export::universomo;
 namespace sps = ntdlib::sequence_export::spd;
 namespace krs = ntdlib::sequence_export::krawall;
+namespace azs = ntdlib::sequence_export::amaze;
 namespace fs = std::filesystem;
 
 namespace
@@ -98,6 +102,57 @@ std::vector<Sequence> Selected(const ArchiveInput& input, const std::regex& only
     return selected;
 }
 
+// A folder of the sounds of another driver than the SDK's: its label in the report, its output folder, and the sounds
+// that --only picks.
+struct FoundGroup
+{
+    std::string label;
+    std::string folder;
+    std::vector<Sequence> selected;
+};
+
+// Adds to `group` each of `items` whose member `name` matches `only`.
+template <typename Item>
+void SelectItems(FoundGroup& group, const std::vector<Item>& items, std::string Item::* name, const std::regex& only)
+{
+    for (std::size_t i = 0; i < items.size(); i++)
+    {
+        if (std::regex_search(items[i].*name, only))
+        {
+            group.selected.push_back({i, items[i].*name});
+        }
+    }
+}
+
+// Prints each line of `warnings` as a warning about the input `name`, unless `quiet`.
+void PrintWarnings(const std::string& name, const std::vector<std::string>& warnings, bool quiet)
+{
+    if (quiet)
+    {
+        return;
+    }
+
+    for (const std::string& warning : warnings)
+    {
+        std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
+    }
+}
+
+// Converts the sounds that `group` selects into its folder in `out_dir`, and returns the count of failures.
+template <typename Conversion, typename Convert>
+int ConvertGroup(const FoundGroup& group, const fs::path& out_dir, bool quiet, const std::string& samples_folder,
+                 const Convert& convert)
+{
+    if (group.selected.empty())
+    {
+        return 0;
+    }
+
+    const fs::path folder = MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), quiet);
+
+    return ConvertAll<Conversion>(group.selected, folder, quiet, samples_folder, convert);
+}
+
 // The paragraph of the help on the output folders of an image.
 constexpr char kFoldersOfAnImage[] =
     "A cartridge image gives each sound archive in its files a folder of its own in the image's output folder, and so "
@@ -106,7 +161,10 @@ constexpr char kFoldersOfAnImage[] =
     "named "
     "after its file: au81. The sounds of Nintendo SPD's driver (sounddata.bin, as in Super Princess Peach) go in the "
     "folder spd, each named after its block and its sound: 01_000. The music files of Krawall on the DS (.mus, as in "
-    "M&M's Break 'Em) go in the folder krawall, each named after its file: 1_Menu. They get no SFZ files.";
+    "M&M's Break 'Em) go in the folder krawall, each named after its file: 1_Menu. The music of Amaze "
+    "Entertainment's module player (Sound/SoundData.rom, as in LEGO Star Wars II) goes in the folder amaze, a piece "
+    "for each state in which the game starts a music number, named after the number and the state: 10_SECTION1. "
+    "Neither gets SFZ files.";
 
 // The help of --dse-model (DseModelOption).
 const xsflib::cli::HelpOption kDseModelHelp{
@@ -390,34 +448,16 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
     // Universomo's songs, each folder of them with an output folder.
     std::vector<std::string> ums_warnings;
     const std::vector<ums::SongSet> ums_sets = ums::FindSongs(*rom, ums_warnings);
-    struct FoundGroup
-    {
-        std::string label;
-        std::string folder;
-        std::vector<Sequence> selected;
-    };
     std::vector<FoundGroup> found_ums;
     for (const ums::SongSet& set : ums_sets)
     {
         FoundGroup group{name + "/" + (set.folder.empty() ? "universomo" : set.folder.substr(0, set.folder.size() - 1)),
                          UniqueFolder("universomo", folders),
                          {}};
-        for (std::size_t i = 0; i < set.songs.size(); i++)
-        {
-            if (std::regex_search(set.songs[i].name, only))
-            {
-                group.selected.push_back({i, set.songs[i].name});
-            }
-        }
+        SelectItems(group, set.songs, &ums::SongInput::name, only);
         found_ums.push_back(std::move(group));
     }
-    if (!options.quiet)
-    {
-        for (const std::string& warning : ums_warnings)
-        {
-            std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
-        }
-    }
+    PrintWarnings(name, ums_warnings, options.quiet);
 
     // Nintendo SPD's sounds, with an output folder for the sound data. A file is a song with the branch flag that it
     // plays with: 0, or a variant of the game's profile. A song that only starts another song, and a section that only
@@ -480,13 +520,7 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         spd_files.push_back(std::move(files));
         spd_notes.push_back(std::move(notes));
     }
-    if (!options.quiet)
-    {
-        for (const std::string& warning : spd_warnings)
-        {
-            std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
-        }
-    }
+    PrintWarnings(name, spd_warnings, options.quiet);
 
     // Krawall's music files, with an output folder. Each is named after its file.
     std::vector<std::string> krawall_warnings;
@@ -501,23 +535,23 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             group.label.pop_back();
         }
 
-        for (std::size_t i = 0; i < krawall->files.size(); i++)
-        {
-            if (std::regex_search(krawall->files[i].name, only))
-            {
-                group.selected.push_back({i, krawall->files[i].name});
-            }
-        }
-
+        SelectItems(group, krawall->files, &ntdlib::krawall::NtrMusicFile::name, only);
         found_krawall.push_back(std::move(group));
     }
-    if (!options.quiet)
+    PrintWarnings(name, krawall_warnings, options.quiet);
+
+    // The pieces of Amaze Entertainment's module player, with an output folder. Each is named after its number and its
+    // state.
+    std::vector<std::string> amaze_warnings;
+    const std::optional<azs::Pieces> amaze = azs::FindPieces(*rom, amaze_warnings);
+    std::vector<FoundGroup> found_amaze;
+    if (amaze && !amaze->pieces.empty())
     {
-        for (const std::string& warning : krawall_warnings)
-        {
-            std::fprintf(stderr, "warning: %s: %s\n", name.c_str(), warning.c_str());
-        }
+        FoundGroup group{name + "/" + ntdlib::amaze::kSoundDataPath, UniqueFolder("amaze", folders), {}};
+        SelectItems(group, amaze->pieces, &azs::Piece::name, only);
+        found_amaze.push_back(std::move(group));
     }
+    PrintWarnings(name, amaze_warnings, options.quiet);
 
     if (options.list)
     {
@@ -530,9 +564,9 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             ListFolder(item.label, item.selected, several);
         }
         dse_input.List(several);
-        for (const std::vector<FoundGroup>* groups : {&found_ums, &found_spd, &found_krawall})
+        for (const std::vector<FoundGroup>* list : {&found_ums, &found_spd, &found_krawall, &found_amaze})
         {
-            for (const FoundGroup& group : *groups)
+            for (const FoundGroup& group : *list)
             {
                 ListFolder(group.label, group.selected, several);
             }
@@ -540,10 +574,16 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         return 0;
     }
 
-    if (std::ranges::none_of(found, [](const Found& item) { return !item.selected.empty(); }) && !dse_input.Selects() &&
-        std::ranges::none_of(found_ums, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
-        std::ranges::none_of(found_spd, [](const FoundGroup& group) { return !group.selected.empty(); }) &&
-        std::ranges::none_of(found_krawall, [](const FoundGroup& group) { return !group.selected.empty(); }))
+    const auto selects = [](const auto& item)
+    {
+        return !item.selected.empty();
+    };
+    const auto any_group_selects = [&](const std::vector<FoundGroup>* groups)
+    {
+        return std::ranges::any_of(*groups, selects);
+    };
+    const std::array<const std::vector<FoundGroup>*, 4> groups = {&found_ums, &found_spd, &found_krawall, &found_amaze};
+    if (std::ranges::none_of(found, selects) && !dse_input.Selects() && std::ranges::none_of(groups, any_group_selects))
     {
         std::fprintf(stderr, "error: %s: no sequences%s\n", name.c_str(), options.only.empty() ? "" : " match");
         return 1;
@@ -581,15 +621,6 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
 
     for (std::size_t g = 0; g < found_ums.size(); g++)
     {
-        const FoundGroup& group = found_ums[g];
-        if (group.selected.empty())
-        {
-            continue;
-        }
-
-        const fs::path folder =
-            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
-
         const ums::SongSet& set = ums_sets[g];
         const auto convert = [&](std::size_t index)
         {
@@ -597,7 +628,8 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
             const ums::PerformOptions perform{.loops = options.perform.loops, .loop = song.loop};
             return ums::ConvertSequence(song.song, set.bank, song.name, perform, converter.program);
         };
-        failed += ConvertAll<ums::Conversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
+        failed +=
+            ConvertGroup<ums::Conversion>(found_ums[g], out_dir, options.quiet, converter.samples_folder, convert);
     }
 
     for (std::size_t g = 0; g < found_spd.size(); g++)
@@ -640,22 +672,23 @@ std::optional<int> ConvertImage(const std::string& path, const Options<PerformOp
         failed += ConvertAll<sps::Conversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
     }
 
+    const auto convert_krawall = [&](std::size_t index)
+    {
+        return krs::ConvertNtrPiece(*rom, *krawall, index, options.perform.loops, converter.program);
+    };
     for (const FoundGroup& group : found_krawall)
     {
-        if (group.selected.empty())
-        {
-            continue;
-        }
-
-        const fs::path folder =
-            MakeOutputFolder(out_dir, group.folder, group.label, group.selected.size(), options.quiet);
-
-        const auto convert = [&](std::size_t index)
-        {
-            return krs::ConvertNtrPiece(*rom, *krawall, index, options.perform.loops, converter.program);
-        };
         failed +=
-            ConvertAll<krs::NtrConversion>(group.selected, folder, options.quiet, converter.samples_folder, convert);
+            ConvertGroup<krs::NtrConversion>(group, out_dir, options.quiet, converter.samples_folder, convert_krawall);
+    }
+
+    const auto convert_amaze = [&](std::size_t index)
+    {
+        return azs::ConvertPiece(*rom, *amaze, index, options.perform.loops, converter.program);
+    };
+    for (const FoundGroup& group : found_amaze)
+    {
+        failed += ConvertGroup<azs::Conversion>(group, out_dir, options.quiet, converter.samples_folder, convert_amaze);
     }
 
     return failed > 0 ? 1 : 0;

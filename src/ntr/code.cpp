@@ -174,6 +174,29 @@ std::optional<GameWord> MissingWord(const LoadedCode& code, std::span<const Game
     return found == words.end() ? std::nullopt : std::optional<GameWord>(*found);
 }
 
+bool PatchMatches(const LoadedCode& arm9, const GamePatch& patch)
+{
+    const std::optional<uint32_t> word = WordAt(arm9, patch.address & ~3u);
+    const uint32_t shift = 8 * (patch.address & 3);
+    const uint32_t mask = patch.bytes == 4 ? 0xFFFFFFFF : 0xFFFFu;
+
+    return word && (patch.bytes == 4 || patch.bytes == 2) && (patch.address % patch.bytes) == 0 &&
+           ((*word >> shift) & mask) == patch.expected;
+}
+
+void ApplyPatch(std::span<uint8_t> arm9, uint32_t base, const GamePatch& patch)
+{
+    uint8_t* at = &arm9[patch.address - base];
+    if (patch.bytes == 2)
+    {
+        xsflib::StoreLe16(at, static_cast<uint16_t>(patch.value));
+    }
+    else
+    {
+        xsflib::StoreLe32(at, patch.value);
+    }
+}
+
 std::vector<CodeFix> CodeFixesIn(const LoadedCode& code, std::span<const CodeFix> fixes)
 {
     std::vector<CodeFix> found;

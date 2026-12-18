@@ -2,11 +2,9 @@
 
 #include "ntdlib/krawall/walk.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -20,55 +18,33 @@ PieceWalk WalkPiece(Player& player, const WalkOptions& options,
                     const std::function<void(uint64_t time, size_t tick)>& on_tick)
 {
     using ntdlib::sequence_export::steps::LoopStart;
-    PieceWalk walk;
-    ntdlib::sequence_export::steps::LoopSearch<std::tuple<int, int, uint32_t, int, int>> search(
+    ntdlib::sequence_export::steps::ModuleWalker<std::tuple<int, int, uint32_t, int, int>> walker(
         options.loops, options.second_pass ? LoopStart::kSecondPass : LoopStart::kFirstPass);
-    size_t end = SIZE_MAX;
     const auto tick = [&](uint64_t time)
     {
-        if (walk.ticks > end)
+        if (walker.Done())
         {
             return;
         }
 
         // The first row that comes back to an earlier row's place starts the loop's second pass.
-        if (player.TickInRow() == 0 && end == SIZE_MAX)
-        {
-            const auto key = std::make_tuple(player.RowOrder(), player.RowNumber(), player.LoopState(), player.Speed(),
-                                             player.Tempo());
-            if (const std::optional<size_t> last = search.Visit(key, walk.ticks, walk.plan))
-            {
-                end = *last;
-            }
-        }
-
-        on_tick(time, walk.ticks);
-        walk.ticks++;
+        const size_t number = player.TickInRow() == 0
+                                  ? walker.Count(std::make_tuple(player.RowOrder(), player.RowNumber(),
+                                                                 player.LoopState(), player.Speed(), player.Tempo()))
+                                  : walker.Count();
+        on_tick(time, number);
     };
     player.OnTick(tick);
 
-    while (player.Playing() && walk.ticks <= end && player.Elapsed() < options.most_samples)
+    while (player.Playing() && !walker.Done() && player.Elapsed() < options.most_samples)
     {
         player.Frame();
     }
 
     player.OnTick(nullptr);
-    if (walk.ticks == 0)
-    {
-        return walk;
-    }
 
     // A piece that stops ends where it stops, and one that neither stops nor loops is cut off.
-    if (end == SIZE_MAX)
-    {
-        end = walk.ticks - 1;
-        walk.cut_off = player.Playing();
-    }
-
-    walk.ticks = std::min(walk.ticks, end + 1);
-    walk.plan.end = walk.ticks - 1;
-
-    return walk;
+    return walker.Finish(player.Playing());
 }
 
 PieceLength MeasurePiece(Player& player, uint64_t most_samples)
@@ -80,24 +56,9 @@ PieceLength MeasurePiece(Player& player, uint64_t most_samples)
     };
     const PieceWalk walk = WalkPiece(player, {.most_samples = most_samples}, record);
 
-    PieceLength length;
-    length.cut_off = walk.cut_off;
-    if (walk.ticks == 0)
-    {
-        return length;
-    }
+    const auto found = ntdlib::sequence_export::steps::LengthOf<uint64_t>(walk.plan, walk.ticks, walk.cut_off, times);
 
-    if (!walk.plan.loops || walk.plan.loop_end > walk.plan.end)
-    {
-        length.stopped = !walk.cut_off;
-        length.intro = times[walk.plan.end];
-        return length;
-    }
-
-    length.intro = times[walk.plan.loop_start];
-    length.pass = times[walk.plan.loop_end] - times[walk.plan.loop_start];
-
-    return length;
+    return {.intro = found.intro, .pass = found.pass, .stopped = found.ended, .cut_off = found.cut_off};
 }
 
 } // namespace ntdlib::krawall

@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-// The simulation of a Krawall module, its notes, and the MIDI file's timing. Only convert.cpp includes this header. Its
-// definitions therefore keep internal linkage.
+// The simulation of a Krawall module and its notes. Only convert.cpp includes this header. Its definitions therefore
+// keep internal linkage.
 
 #pragma once
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <map>
 #include <memory>
-#include <numeric>
-#include <set>
 #include <vector>
 
 #include "convert_internal.h"
@@ -42,7 +38,7 @@ Simulation Simulate(const MakePlayer& make_player, const PlayerInfo& info, const
     const std::unique_ptr<Player> made = make_player(song);
     Player& player = *made;
     sim.channels = player.Module().channels;
-    sim.mix_rate = info.mix_rate;
+    sim.rate = info.mix_rate;
     if (!player.Valid())
     {
         sim.warnings = player.Warnings();
@@ -89,14 +85,7 @@ Simulation Simulate(const MakePlayer& make_player, const PlayerInfo& info, const
         return sim;
     }
 
-    if (walk.cut_off)
-    {
-        sim.warnings.push_back("found no loop within an hour, so the module is cut off there");
-        sim.truncated = true;
-    }
-
-    sim.plan = walk.plan;
-    sim.ticks.resize(walk.ticks);
+    ntdlib::sequence_export::steps::FinishTickRun(sim, walk);
     sim.warnings.insert(sim.warnings.end(), player.Warnings().begin(), player.Warnings().end());
 
     return sim;
@@ -133,7 +122,6 @@ std::vector<Note> MakeNotes(xsflib::MappedBytes image, const PlayerInfo& info, c
 // therefore play unlike the later ones. `sim` has to contain two passes of the loop.
 bool FirstPassRepeats(xsflib::MappedBytes image, const PlayerInfo& info, const Simulation& sim)
 {
-    const Plan& plan = sim.plan;
     InstrumentSet instruments;
     std::vector<std::vector<Note>> notes;
     for (int c = 0; c < sim.channels; c++)
@@ -141,117 +129,7 @@ bool FirstPassRepeats(xsflib::MappedBytes image, const PlayerInfo& info, const S
         notes.push_back(MakeNotes(image, info, sim, c, instruments));
     }
 
-    const auto time_of = [](size_t tick)
-    {
-        return uint64_t(tick);
-    };
-    const auto length_of = [&](size_t tick)
-    {
-        return sim.ticks[tick].length;
-    };
-
-    return ntdlib::sequence_export::steps::PassesAlike(plan.loop_start, plan.loop_end - plan.loop_start, notes, time_of,
-                                                       length_of);
-}
-
-// Returns the key with the largest count, the first of those that tie.
-template <typename K>
-K Commonest(const std::map<K, size_t>& counts)
-{
-    K best{};
-    size_t most = 0;
-    for (const auto& [key, count] : counts)
-    {
-        if (count > most)
-        {
-            best = key;
-            most = count;
-        }
-    }
-
-    return best;
-}
-
-// Returns whether one speed is a power-of-two multiple of the other. These speeds share a beat grid: rows divide or
-// combine evenly.
-bool SameGrid(uint32_t speed, uint32_t main)
-{
-    const uint32_t high = std::max(speed, main), low = std::min(speed, main);
-    return low > 0 && high % low == 0 && ((high / low) & (high / low - 1)) == 0;
-}
-
-Timing MakeTiming(const Simulation& sim)
-{
-    // The rows at each speed, and the ticks of each length.
-    Timing t;
-    std::map<int, size_t> speeds;
-    std::map<uint32_t, size_t> lengths;
-    for (const TickData& d : sim.ticks)
-    {
-        lengths[d.length]++;
-        if (d.row)
-        {
-            speeds[d.speed]++;
-        }
-    }
-
-    const uint32_t main = uint32_t(std::max(Commonest(speeds), 1));
-
-    // Increase the MIDI resolution so rows at other speeds can be divided evenly into player ticks. The ticks per
-    // quarter note must fit in 15 bits. If a speed would require a higher resolution, leave its player ticks on the
-    // normal grid.
-    uint32_t scale = 1;
-    std::set<uint32_t> stretched;
-    for (const auto& entry : speeds)
-    {
-        const uint32_t s = uint32_t(entry.first);
-        const uint32_t need = std::lcm(scale, s / std::gcd(s, main));
-        if (!SameGrid(s, main) && 2 * kMaxBeatRows * main * need <= 32767)
-        {
-            scale = need;
-            stretched.insert(s);
-        }
-    }
-
-    // Each tick's MIDI tick.
-    uint32_t at = 0;
-    for (const TickData& d : sim.ticks)
-    {
-        t.ticks.push_back(at);
-        const uint32_t s = uint32_t(d.speed);
-        at += stretched.count(s) ? main * scale / s : scale;
-    }
-
-    t.ticks.push_back(at);
-
-    // The beat, from the commonest length of tick, and the bars. A row lasts its speed's count of ticks.
-    std::vector<ModuleStep> steps;
-    for (size_t i = 0; i < sim.ticks.size(); i++)
-    {
-        const TickData& d = sim.ticks[i];
-        steps.push_back({d.row, d.order, d.pattern_row, (t.ticks[i + 1] - t.ticks[i]) * uint32_t(d.speed)});
-    }
-
-    const std::vector<OrderRun> runs = OrderRuns(steps);
-    t.meter = ChooseMeter(t.ticks, runs, main * scale, double(Commonest(lengths)) / sim.mix_rate / scale);
-    t.bars = BarStarts(steps, t.ticks, runs, BarTicks(t.meter));
-
-    // A tempo that gives each tick its length.
-    uint32_t tempo = 0;
-    for (size_t i = 0; i < sim.ticks.size(); i++)
-    {
-        const uint32_t s = uint32_t(sim.ticks[i].speed);
-        const double stretch = stretched.count(s) ? double(s) / main : 1;
-        const double seconds = double(sim.ticks[i].length) / sim.mix_rate * t.meter.quarter_ticks / scale * stretch;
-        const uint32_t micros = uint32_t(std::lround(seconds * 1e6));
-        if (micros != tempo)
-        {
-            t.tempos.push_back({t.ticks[i], micros});
-            tempo = micros;
-        }
-    }
-
-    return t;
+    return ntdlib::sequence_export::steps::TickPassesAlike(sim, notes);
 }
 
 } // namespace

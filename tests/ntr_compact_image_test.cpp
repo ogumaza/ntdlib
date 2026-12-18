@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -209,6 +210,34 @@ void TestRefusals()
                  "file 99 lies past the FAT");
 }
 
+// Without patches, PatchedImage returns the image as it is, even one that WriteCompactImage refuses. With a patch, the
+// ARM9 binary is patched at its RAM address, and every file stays whole, the overlays included.
+void TestPatchedImage()
+{
+    nds_files::Image dsi = Spec();
+    dsi.unit_code = 2;
+    const auto [dsi_image, dsi_ids] = nds_files::BuildImage(dsi);
+    const nds_files::Image spec = Spec();
+    const auto [image, ids] = nds_files::BuildImage(spec);
+    const ntr::Rom rom = ntr::Rom::Parse(image);
+    const ntr::GamePatch patch{.address = 0x02000004, .expected = 0x99999999, .value = 0xE12FFF1E};
+
+    const Bytes patched = ntr::PatchedImage(rom, std::span(&patch, 1));
+
+    XSFLIB_CHECK(ntr::PatchedImage(rom, {}) == image);
+    XSFLIB_CHECK(ntr::PatchedImage(ntr::Rom::Parse(dsi_image), {}) == dsi_image);
+    XSFLIB_CHECK(ntr::EveryFile(rom) == std::set<uint32_t>({0, 1, ids[0], ids[1], ids[2]}));
+    const ntr::Rom cut = ntr::Rom::Parse(patched);
+    Bytes arm9 = spec.arm9;
+    xsflib::StoreLe32(&arm9[4], 0xE12FFF1E);
+    XSFLIB_CHECK(Of(cut.Arm9()) == arm9);
+    XSFLIB_CHECK(Of(cut.FileData(0)) == spec.arm9_overlay && Of(cut.FileData(1)) == spec.arm7_overlay);
+    for (std::size_t i = 0; i < ids.size(); ++i)
+    {
+        XSFLIB_CHECK(Of(cut.FileData(ids[i])) == spec.files[i].second);
+    }
+}
+
 } // namespace
 
 int main()
@@ -217,6 +246,7 @@ int main()
     TestDsiImage();
     TestDsiSectors();
     TestRefusals();
+    TestPatchedImage();
 
     return xsflib::testing::Summary("DS compact image");
 }

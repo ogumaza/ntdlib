@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "ntdlib/ntr/snd/driver.h"
 #include "ntdlib/universomo/formats.h"
 
 namespace ntdlib::universomo
@@ -89,8 +90,8 @@ struct HardwareVolume
 
 HardwareVolume HardwareVolumeOf(int volume, int song_volume);
 
-// The level of a channel at `volume` and `divider` against full level: volume / 128 over the divider's 1, 2, 4 or 16.
-double LevelOf(uint8_t volume, uint8_t divider);
+// The level of a channel at `volume` and `divider` against full level (ntr/snd/driver.h).
+using ntdlib::ntr::snd::LevelOf;
 
 // Plays one song. The song and the bank have to outlive the player.
 class Player

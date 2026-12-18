@@ -2,11 +2,7 @@
 
 #include "ntdlib/sequence_export/krawall/convert.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <cstdio>
-#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,224 +13,13 @@
 #include "convert_simulation.h"
 #include "converted_notes.h"
 #include "ntdlib/krawall/module.h"
-#include "ntdlib/sequence_export/steps/module_bars.h"
-#include "ntdlib/sequence_export/steps/module_midi.h"
 #include "ntdlib/sequence_export/steps/module_notes.h"
+#include "ntdlib/sequence_export/steps/module_ticks.h"
 
 namespace ntdlib::sequence_export::krawall
 {
 namespace
 {
-
-// The steps of CC10 or CC11, and the semitones of bend, by which two notes' settings can differ on one MIDI channel.
-constexpr int kSettingTolerance = 3;
-constexpr double kBendTolerance = 0.05;
-
-// What a track sets for a note at a tick: its key, its pan and expression, and its bend. A key of -1 means no note.
-struct TickState
-{
-    int key = -1;
-    int pan = 64;
-    int expression = 0;
-    double bend = 0;
-};
-
-// Returns the settings that the channel's notes set at each tick up to the module's end.
-std::vector<TickState> TickStates(const Simulation& sim, const std::vector<Note>& notes)
-{
-    std::vector<TickState> states(sim.plan.end);
-    for (const Note& n : notes)
-    {
-        for (const ModuleSound& s : n.sounds)
-        {
-            TickState& state = states[s.step];
-            state.key = n.key;
-            LevelsToControllers(s.left, s.right, state.pan, state.expression);
-            state.bend = s.bend;
-        }
-    }
-
-    return states;
-}
-
-// Returns whether two notes at a tick require settings that one MIDI channel can't give both: another pan, expression
-// or bend, or the same key, whose note off would end both.
-bool Clashes(const TickState& a, const TickState& b)
-{
-    return a.key == b.key || std::abs(a.pan - b.pan) > kSettingTolerance ||
-           std::abs(a.expression - b.expression) > kSettingTolerance || std::fabs(a.bend - b.bend) > kBendTolerance;
-}
-
-// Returns the mixer's samples in which two channels' notes sound at once with settings that clash.
-uint64_t Clash(const Simulation& sim, const std::vector<TickState>& a, const std::vector<TickState>& b)
-{
-    uint64_t total = 0;
-    for (size_t i = 0; i < a.size(); i++)
-    {
-        if (a[i].key >= 0 && b[i].key >= 0 && Clashes(a[i], b[i]))
-        {
-            total += sim.ticks[i + 1].time - sim.ticks[i].time;
-        }
-    }
-
-    return total;
-}
-
-// Returns the notes without the silence at their ends: the ticks from which the mixer contains both of a note's levels
-// at
-// 0. The game's output has nothing of the note then. On a shared MIDI channel, another track's expression would make
-// the note sound again. A note whose levels stay 0 throughout goes.
-std::vector<Note> WithoutFinalSilence(const std::vector<Note>& notes)
-{
-    std::vector<Note> kept;
-    for (Note n : notes)
-    {
-        size_t end = n.sounds.size();
-        while (end > 0 && n.sounds[end - 1].left == 0 && n.sounds[end - 1].right == 0)
-        {
-            end--;
-        }
-        if (end == 0)
-        {
-            continue;
-        }
-
-        if (end < n.sounds.size())
-        {
-            n.off = n.sounds[end].step;
-            n.sounds.resize(end);
-        }
-
-        kept.push_back(std::move(n));
-    }
-
-    return kept;
-}
-
-// Returns each channel's MIDI channel, from the channels other than the drum channel. With up to 15 channels that play
-// notes, each takes one. With more, channels share them. A MIDI channel's controllers and bend act on all its notes.
-// Each channel starts in a group of its own. The two groups that clash least then merge until 15 are left. A tie goes
-// to the lower channels. The groups take MIDI channels in the order of their lowest channels. `notes` contains the
-// notes without their final silence.
-std::vector<int> SharedMidiChannels(const Simulation& sim, const std::vector<std::vector<Note>>& notes)
-{
-    std::vector<size_t> playing;
-    std::vector<std::vector<TickState>> states;
-    for (size_t c = 0; c < notes.size(); c++)
-    {
-        if (!notes[c].empty())
-        {
-            playing.push_back(c);
-            states.push_back(TickStates(sim, notes[c]));
-        }
-    }
-
-    const size_t count = playing.size();
-    std::vector<std::vector<uint64_t>> clash(count, std::vector<uint64_t>(count));
-    for (size_t a = 0; a < count; a++)
-    {
-        for (size_t b = a + 1; b < count; b++)
-        {
-            clash[a][b] = clash[b][a] = Clash(sim, states[a], states[b]);
-        }
-    }
-
-    std::vector<std::vector<size_t>> groups(count);
-    for (size_t a = 0; a < count; a++)
-    {
-        groups[a] = {a};
-    }
-    while (groups.size() > kMelodicChannels)
-    {
-        size_t best_a = 0;
-        size_t best_b = 1;
-        uint64_t least = UINT64_MAX;
-        for (size_t a = 0; a < groups.size(); a++)
-        {
-            for (size_t b = a + 1; b < groups.size(); b++)
-            {
-                uint64_t added = 0;
-                for (size_t x : groups[a])
-                {
-                    for (size_t y : groups[b])
-                    {
-                        added += clash[x][y];
-                    }
-                }
-                if (added < least)
-                {
-                    best_a = a;
-                    best_b = b;
-                    least = added;
-                }
-            }
-        }
-
-        groups[best_a].insert(groups[best_a].end(), groups[best_b].begin(), groups[best_b].end());
-        groups.erase(groups.begin() + std::ptrdiff_t(best_b));
-    }
-
-    std::vector<int> midi(notes.size(), MelodicChannel(0));
-    for (size_t g = 0; g < groups.size(); g++)
-    {
-        for (size_t x : groups[g])
-        {
-            midi[playing[x]] = MelodicChannel(int(g));
-        }
-    }
-
-    return midi;
-}
-
-// Returns each channel's MIDI channel in a module where every channel that plays notes gets one. In a module with up to
-// 15 channels, channel c takes the c-th. In a module with more, the 15 channels whose notes last longest take one each,
-// in the channels' order.
-std::vector<int> SeparateMidiChannels(const Simulation& sim, const std::vector<std::vector<Note>>& notes)
-{
-    std::vector<int> midi(notes.size());
-    if (notes.size() <= kMelodicChannels)
-    {
-        for (size_t c = 0; c < notes.size(); c++)
-        {
-            midi[c] = MelodicChannel(int(c));
-        }
-
-        return midi;
-    }
-
-    std::vector<uint64_t> length(notes.size());
-    for (size_t c = 0; c < notes.size(); c++)
-    {
-        for (const Note& n : notes[c])
-        {
-            length[c] += sim.ticks[n.off].time - sim.ticks[n.on].time;
-        }
-    }
-
-    std::vector<size_t> order(notes.size());
-    std::iota(order.begin(), order.end(), size_t(0));
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return length[a] > length[b]; });
-
-    std::vector<size_t> first(order.begin(), order.begin() + kMelodicChannels);
-    std::sort(first.begin(), first.end());
-    for (size_t k = 0; k < first.size(); k++)
-    {
-        midi[first[k]] = MelodicChannel(int(k));
-    }
-
-    return midi;
-}
-
-// The MIDI file's bytes: a conductor track with the tempo map, then a track for each channel that plays notes, on the
-// MIDI channel that `channels` gives it. The levels follow `law`, and `levels` takes their tally by the MIDI file's
-// tracks.
-std::vector<uint8_t> MidiBytes(const std::string& title, const std::string& about, const Simulation& sim,
-                               const Timing& timing, const std::vector<std::vector<Note>>& notes,
-                               const std::vector<int>& channels, const LevelLaw& law, TrackLevels& levels)
-{
-    return ntdlib::sequence_export::steps::ModuleMidiBytes(title, about, sim.plan, timing, timing.ticks, timing.ticks,
-                                                           notes, channels, law, &levels);
-}
 
 // Plays a module as the conversion does: the model's ticks, the notes of each channel that the track mask picks, with
 // their instruments in `instruments`, and each channel's MIDI channel. Returns false where the model played no tick.
@@ -261,53 +46,14 @@ bool PlayModule(const MakePlayer& make_player, xsflib::MappedBytes image, const 
         return false;
     }
 
-    // The notes of each channel chosen.
+    // The notes of each channel chosen, and their MIDI channels. With more than 15 channels that play notes, channels
+    // share MIDI channels.
     const auto make = [&](size_t c)
     {
         return MakeNotes(image, info, sim, int(c), instruments);
     };
     report.tracks +=
-        ntdlib::sequence_export::steps::MakeChannelNotes(size_t(sim.channels), settings.track_mask, notes, make);
-
-    // With more than 15 channels that play notes, channels share MIDI channels.
-    const auto playing =
-        size_t(std::count_if(notes.begin(), notes.end(), [](const auto& list) { return !list.empty(); }));
-    if (playing <= kMelodicChannels)
-    {
-        midi = SeparateMidiChannels(sim, notes);
-    }
-    else
-    {
-        report.tracks = 0;
-        for (std::vector<Note>& list : notes)
-        {
-            list = WithoutFinalSilence(list);
-            report.tracks += list.empty() ? 0 : 1;
-        }
-
-        midi = SharedMidiChannels(sim, notes);
-        std::vector<std::vector<TickState>> states;
-        for (const std::vector<Note>& list : notes)
-        {
-            states.push_back(TickStates(sim, list));
-        }
-
-        for (size_t a = 0; a < notes.size(); a++)
-        {
-            for (size_t b = a + 1; b < notes.size(); b++)
-            {
-                const uint64_t clash = midi[a] == midi[b] ? Clash(sim, states[a], states[b]) : 0;
-                if (clash > 0)
-                {
-                    char text[128];
-                    std::snprintf(text, sizeof text,
-                                  "channels %zu and %zu share a MIDI channel, and their notes clash for %.1f s", a + 1,
-                                  b + 1, double(clash) / sim.mix_rate);
-                    report.warnings.push_back(text);
-                }
-            }
-        }
-    }
+        ntdlib::sequence_export::steps::MakeTickNotes(sim, settings.track_mask, make, notes, midi, report.warnings);
 
     return true;
 }
@@ -328,8 +74,8 @@ ConvertedPiece ConvertPiece(const MakePlayer& make_player, xsflib::MappedBytes i
     }
 
     report.played = true;
-    const Timing timing = MakeTiming(sim);
-    const double rate = sim.mix_rate;
+    const Timing timing = ntdlib::sequence_export::steps::MakeTickTiming(sim);
+    const double rate = sim.rate;
     report.seconds = double(sim.ticks[sim.plan.end].time) / rate;
     if (sim.plan.loops)
     {
@@ -343,7 +89,8 @@ ConvertedPiece ConvertPiece(const MakePlayer& make_player, xsflib::MappedBytes i
     if (!report.silent && text)
     {
         TrackLevels levels;
-        report.midi = MidiBytes(text->title, text->description, sim, timing, notes, midi, options.levels, levels);
+        report.midi = ntdlib::sequence_export::steps::TickMidiBytes(text->title, text->description, sim, timing, notes,
+                                                                    midi, options.levels, levels);
         if (levels.full > 0)
         {
             report.warnings.push_back(FullLevelsWarning(levels.full));
@@ -374,13 +121,13 @@ ConvertedModule ConvertedNotes(const MakePlayer& make_player, xsflib::MappedByte
         return out;
     }
 
-    const Timing timing = MakeTiming(sim);
+    const Timing timing = ntdlib::sequence_export::steps::MakeTickTiming(sim);
     const Plan& plan = sim.plan;
     out.valid = true;
     out.truncated = sim.truncated;
     out.ticks_per_quarter = uint32_t(timing.meter.quarter_ticks);
     out.end = timing.ticks[plan.end];
-    out.seconds = double(sim.ticks[plan.end].time) / sim.mix_rate;
+    out.seconds = double(sim.ticks[plan.end].time) / sim.rate;
     if (plan.loops)
     {
         out.loops = true;

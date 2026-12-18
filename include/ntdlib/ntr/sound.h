@@ -75,6 +75,9 @@ constexpr uint64_t kFrameLines = 263;
 constexpr uint64_t kFrameCycles = kLineCycles * kFrameLines;
 constexpr uint64_t kVblankLine = 192;
 
+// The frames of the screen in a second: about 59.83.
+constexpr double kFrameRate = static_cast<double>(kSystemClockHz) / static_cast<double>(kFrameCycles);
+
 // A channel's timer counts once each 2 system clocks. The unit makes an output sample each 512 counts.
 constexpr uint32_t kTicksPerSample = 512;
 
@@ -93,6 +96,28 @@ constexpr int32_t VolumeFactor(uint32_t value)
 {
     return value == 127 ? 128 : static_cast<int32_t>(value);
 }
+
+// The points that a channel with a timer period of `timer` plays in `cycles` of the system clock. The channel's timer
+// counts at half the system clock.
+constexpr double PointsPlayed(double cycles, int timer)
+{
+    return cycles / 2.0 / timer;
+}
+
+// A sample that a channel plays once: the points that the channel plays before it stops, and the points played.
+struct OnceSample
+{
+    // Adds the points that a channel with a timer period of `timer` plays in `cycles` of the system clock, and returns
+    // whether the channel has played the whole sample. A converter ends the note on the next step.
+    constexpr bool Play(double cycles, int timer)
+    {
+        played += PointsPlayed(cycles, timer);
+        return played >= length;
+    }
+
+    double length = 0;
+    double played = 0;
+};
 
 // The registers' addresses.
 constexpr uint32_t kSoundRegisters = 0x04000400;

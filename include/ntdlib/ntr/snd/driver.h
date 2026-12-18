@@ -21,8 +21,10 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -115,6 +117,51 @@ struct Command
 
 // The commands that the ARM9 sends at once. The driver runs each list whole, then counts it in the shared work.
 using CommandList = std::vector<Command>;
+
+// The most commands that a walk of a list in memory reads. A longer list is a cycle of links.
+constexpr std::size_t kMaxListCommands = 4096;
+
+// A command of a list in memory, and its address.
+struct ListedCommand
+{
+    friend bool operator==(const ListedCommand&, const ListedCommand&) = default;
+
+    uint32_t address = 0;
+    Command command;
+};
+
+// The commands of the list whose first command is at `address` in `memory`, a copy of the DS's main memory. Each
+// command is 6 little-endian words: the link to the next command, the id and the four arguments. The list ends at a
+// command whose 24 bytes aren't all in `memory`, such as at the link 0, or after kMaxListCommands commands.
+std::vector<ListedCommand> ListedCommands(std::span<const uint8_t> memory, uint32_t address);
+
+// The address of the first command of the list that the ARM9 sends with `word`, a word of the IPC's FIFO to the ARM7:
+// the word's bits from 6 on. Nothing for a word whose tag (its low 5 bits) isn't the sound's, 7.
+constexpr std::optional<uint32_t> SoundListAddress(uint32_t word)
+{
+    constexpr uint32_t kTagBits = 0x1F;
+    constexpr uint32_t kSoundTag = 7;
+    constexpr int kListShift = 6;
+    if ((word & kTagBits) != kSoundTag)
+    {
+        return std::nullopt;
+    }
+
+    return word >> kListShift;
+}
+
+// The list of commands that the ARM9 sends with `word`, a word of the IPC's FIFO to the ARM7 (SoundListAddress), read
+// from `memory`, a copy of the DS's main memory (ListedCommands). Nothing for a word with another tag.
+std::optional<CommandList> SoundCommands(std::span<const uint8_t> memory, uint32_t word);
+
+// The level of a channel at SOUNDxCNT's `volume` and `divider` against full level: the volume over 128, over the
+// divider's 1, 2, 4 or 16.
+constexpr double LevelOf(uint8_t volume, uint8_t divider)
+{
+    constexpr std::array<double, 4> kDividers = {1.0, 2.0, 4.0, 16.0};
+
+    return volume / 128.0 / kDividers[divider & 3];
+}
 
 // The first argument of kTrackParameter: the player in the low 24 bits, and the value's size in bytes from bit 24 on.
 constexpr uint32_t kTrackParameterPlayerBits = 0x00FFFFFF;
